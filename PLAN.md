@@ -20,7 +20,7 @@ recorded under "Findings" below, not assumed.
 | 5. Testing and debugging | done |
 | 6. Shipping | done except signing for other Macs |
 | adb | done; not tried with Android Studio or Flutter |
-| Google's Android Emulator | steps 1 (screen and input) and 2 (apps) done; step 3 not started |
+| Google's Android Emulator | done: screen and input, apps, controls; not apps in several files |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -195,7 +195,8 @@ Findings from this phase:
       side by side, own windows, quitting.
 - [x] 2. Apps (`src/emulator/apps.rs`): **Run in** sends a launch to apksim or a device, starting that first; the emulator is offered for
       an app that apksim cannot run. Stremio, which fails in apksim, was open in a device that was off 25 s after the click.
-- [ ] 3. Controls: clipboard, battery, location, logs, turning the device.
+- [x] 3. Controls (`src/emulator/device.rs`, `logcat.rs`): turning, battery, location, ⌘C/⌘X/⌘V with the Mac, the log of the app in front.
+      A copy takes 30 to 60 ms. A new place reached a program in about 0.3 s.
 
 Measured with emulator 37.3.10, Android 14 (API 34, ATD image), 1080×2340: 55 to 57 frames a second in a drag, about 5 ms from drawn to
 here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the first time; at rest 4 % of a core, and this app 0 %.
@@ -207,11 +208,19 @@ here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the firs
 47. ATD images do not draw apps until `setprop debug.hwui.drawing_enabled 1`, on every start, and only apps opened afterwards. It is set for
     the devices started here.
 48. Phones ignore `wheel` events, so a finger stands in. A touch cannot be cancelled, only lifted.
-49. Touches count in the device's upright pixels. Turning it is not handled.
-50. `sendKey` types ASCII only.
+49. Touches count in the device's upright pixels, also when it is turned, while the picture turns. So fingers are turned back.
+50. `sendKey` types ASCII only. Accents work as real keys: Alt and dead keys of Android's US keyboard. The rest is pasted.
 51. The adb server streams an install with `exec:cmd package install -r -t -S SIZE`, then the file: no `adb` program, nothing left behind.
     31 MB takes about 3 s, 78 MB 8 s. Android does not say which package it was; the newest `base.apk` of the same size tells.
 52. Whichever emulator starts first is `emulator-5554`. Checks that install or erase must find theirs by its name.
+53. `sendKey` with evdev codes is a trap: 102 and 107, Home and End on a keyboard, press the phone's HOME and ENDCALL, which turns the
+    screen off. Those, Page Up, Page Down and forward Delete go through `input keyevent`, about 40 ms.
+54. Two quick pastes both gave the second text, as an app reads the clipboard late. `dumpsys appops --op READ_CLIPBOARD` says when the app
+    has read it (about 21 ms a question), so the next one waits for that and not for a fixed time.
+55. Nothing says whether Ctrl+C copied. The phone's clipboard is emptied first, and put back when nothing was selected.
+56. `logcat --uid` follows an app through restarts; `--pid` does not. Old Androids only have the second.
+57. Apps in the background get a new location every 30 minutes.
+58. Typing into the sample app's Compose field loses letters near a paste. A plain `EditText` took 10 ms a key on a busy Mac.
 
 ## Findings
 

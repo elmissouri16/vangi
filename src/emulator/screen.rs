@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use rune::NativeSurface;
 use rune::native_surface::{ByteFrame, ColorInfo, Format, Matrix, PlaneRecycler, Transfer};
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use super::Facts;
 use super::grpc::{Conn, Fail};
 use super::wire::{In, Out};
@@ -36,17 +38,20 @@ fn size(image: &[u8]) -> (u32, u32) {
     (In::int(f, 3) as u32, In::int(f, 4) as u32)
 }
 
+/// How far it is turned, in quarters: 1 with the phone's top to the left, 3 to the right.
+fn turn(image: &[u8]) -> u8 { In::int(In::bytes(In::bytes(image, 1), 2), 1) as u8 & 3 }
+
 /// Shows the emulator's frames until the UI stops the feed (`Ok`) or the emulator ends it. Between frames it waits
 /// on the connection, so a still screen costs nothing.
-pub fn watch(conn: Conn, facts: &Facts, feed: &Feed) -> Result<(), String> {
+pub fn watch(conn: Conn, facts: &Facts, turned: &AtomicU8, feed: &Feed) -> Result<(), String> {
     let mut conn = conn;
     let socket = conn.socket().map_err(|e| e.to_string())?;
     if !feed.on_stop(move || { socket.shutdown(std::net::Shutdown::Both).ok(); }) { return Ok(()); }
-    let r = frames(&mut conn, facts, feed);
+    let r = frames(&mut conn, facts, turned, feed);
     if feed.link.stopped() { Ok(()) } else { r.and(Err("the emulator ended the stream".into())) }
 }
 
-fn frames(conn: &mut Conn, facts: &Facts, feed: &Feed) -> Result<(), String> {
+fn frames(conn: &mut Conn, facts: &Facts, turned: &AtomicU8, feed: &Feed) -> Result<(), String> {
     let say = |e: Fail| e.to_string();
     let shared = Shared::new(facts.px.0 as usize * facts.px.1 as usize * 4).map_err(|e| format!("no memory to share with the emulator: {e}"))?;
     let to = Out::default().int(1, 1).text(2, shared.name());
@@ -64,6 +69,7 @@ fn frames(conn: &mut Conn, facts: &Facts, feed: &Feed) -> Result<(), String> {
         while conn.ready().map_err(say)? { if let Some(newer) = conn.next().map_err(say)? { image = newer; } }
         let (w, h) = size(&image);
         if w == 0 || h == 0 { continue; }
+        turned.store(turn(&image), Ordering::Relaxed);
         let began = std::time::Instant::now();
         let mut pixels = pool.take(w as usize * h as usize * 4);
         if !shared.copy(&mut pixels) { return Err(format!("the emulator sent a larger picture than its display: {w}×{h}")); }
@@ -85,10 +91,11 @@ fn frames(conn: &mut Conn, facts: &Facts, feed: &Feed) -> Result<(), String> {
 }
 
 /// One picture, by itself.
-pub fn shot(conn: &mut Conn) -> Result<Shot, Fail> {
+pub fn shot(conn: &mut Conn, turned: &AtomicU8) -> Result<Shot, Fail> {
     let image = conn.call("getScreenshot", &Out::default().int(1, RGBA).0)?;
     let ((w, h), rgba) = (size(&image), In::bytes(&image, 4));
     if w == 0 || rgba.len() != w as usize * h as usize * 4 { return Err(Fail::Status(9, "the emulator’s display is off".into())); }
+    turned.store(turn(&image), Ordering::Relaxed);
     Ok(Shot::new(w, h, rgba.to_vec()))
 }
 

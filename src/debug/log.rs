@@ -12,6 +12,7 @@ use rune::tok::{self, radius, space, type_};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
 
 use crate::ctl::Backend;
+use crate::emulator::logcat::{self, App};
 use crate::model::{Msg, State};
 use crate::ui::{NOTE, Ui, choices};
 
@@ -28,6 +29,8 @@ const MAX_MSG: usize = 4096;
 const MAX_LINE: usize = 1 << 20;
 /// Before a stream that broke is tried again.
 const RETRY_SECS: f64 = 5.0;
+/// How often to look which app is in front, and so whose log to show.
+const FRONT_SECS: f64 = 3.0;
 const ROW: f32 = 20.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +56,12 @@ fn unescape(s: &str, most: usize) -> String {
         });
     }
     out
+}
+
+/// A message no longer than one is shown.
+pub fn cut(msg: &str) -> String {
+    if msg.len() <= MAX_MSG { return msg.to_owned(); }
+    format!("{}…", &msg[..msg.floor_char_boundary(MAX_MSG)])
 }
 
 /// How bad a level is, for the filter.
@@ -85,19 +94,23 @@ impl Tail {
 pub struct Watch(Arc<Tail>);
 impl Drop for Watch { fn drop(&mut self) { self.0.stop(); } }
 
+/// Where the lines come from.
+enum From { Apksim, Emulator(Option<App>) }
+
 /// Reads until the instance ends (`Ok`), the connection fails or the window lets go. `after`: the time of the
 /// newest line the window has, for apksim tells the whole of what it keeps to each new watcher.
-fn read(backend: &dyn Backend, port: u16, tail: &Tail, after: u64, deliver: &dyn Fn(Vec<Line>)) -> Result<(), String> {
-    let mut sock = backend.open(port)?;
+fn read(backend: &dyn Backend, port: u16, from: &From, tail: &Tail, after: u64, deliver: &dyn Fn(Vec<Line>)) -> Result<(), String> {
+    let mut sock = match from { From::Apksim => backend.open(port)?, From::Emulator(app) => backend.logcat(port, app.as_ref(), after)? };
+    let plain = matches!(from, From::Emulator(_));
     {
         let mut w = tail.wire.lock().unwrap();
         if w.stopped { return Ok(()); }
         w.sock = Some(sock.try_clone().map_err(|e| e.to_string())?);
     }
-    sock.write_all(b"logwatch\n").map_err(|e| e.to_string())?;
+    if !plain { sock.write_all(b"logwatch\n").map_err(|e| e.to_string())?; }
     let (mut buf, mut chunk) = (Vec::new(), vec![0; 64 << 10]);
     let mut batch: VecDeque<Line> = VecDeque::new();
-    let (mut greeted, mut old) = (false, after > 0);
+    let (mut greeted, mut old) = (plain, after > 0);
     let mut last: Option<Instant> = None; // the last delivery
     let mut due: Option<Instant> = None; // when `batch` must go
     loop {
@@ -121,22 +134,22 @@ fn read(backend: &dyn Backend, port: u16, tail: &Tail, after: u64, deliver: &dyn
         };
         if let Some(n) = got.filter(|n| *n > 0) {
             buf.extend_from_slice(&chunk[..n]);
-            let mut from = 0;
-            while let Some(len) = buf[from..].iter().position(|b| *b == b'\n') {
-                let raw = String::from_utf8_lossy(&buf[from..from + len]);
-                from += len + 1;
+            let mut at = 0;
+            while let Some(len) = buf[at..].iter().position(|b| *b == b'\n') {
+                let raw = String::from_utf8_lossy(&buf[at..at + len]);
+                at += len + 1;
                 if !greeted {
                     if raw != "ok logwatch" { return Err(raw.trim_start_matches("error:").trim().to_owned()); }
                     greeted = true;
                     continue;
                 }
-                let Some(line) = parse(&raw) else { continue };
+                let Some(line) = (if plain { logcat::parse(&raw) } else { parse(&raw) }) else { continue };
                 old &= line.nanos <= after;
                 if old { continue; }
                 if batch.len() == KEEP { batch.pop_front(); }
                 batch.push_back(line);
             }
-            buf.drain(..from);
+            buf.drain(..at);
             if buf.len() > MAX_LINE { buf.clear(); }
             if !batch.is_empty() && due.is_none() {
                 let soon = Instant::now() + GATHER;
@@ -286,6 +299,11 @@ fn holds(s: &str, needle: &str) -> bool {
 #[derive(Default)]
 pub struct Live {
     pub log: Log,
+    /// Of an emulator: all of its log, or that of `app`, the one that was last in front.
+    pub all: bool,
+    pub app: Option<App>,
+    looking: bool,
+    look: f64,
     watch: Option<Watch>,
     retry: f64,
     /// Up to when each simulator's log was cleared: apksim would tell it all again.
@@ -303,11 +321,21 @@ impl Live {
 /// Opens or closes the stream, as `wanted` says.
 pub fn sync(s: &mut State, wanted: bool) {
     if !wanted { s.debug.log.watch = None; return; }
-    let Some((port, apk)) = s.current().map(|i| (i.port, i.apk.clone())) else { return };
+    let Some((port, mut apk)) = s.current().map(|i| (i.port, i.apk.clone())) else { return };
     let now = s.now;
+    let mut from = From::Apksim;
+    if s.emulated() {
+        front(s, port);
+        let live = &s.debug.log;
+        from = match &live.app {
+            _ if live.all => From::Emulator(None),
+            Some(a) => { apk = a.package.clone(); From::Emulator(Some(a.clone())) }
+            None => return,
+        };
+    }
     let live = &mut s.debug.log;
     if live.watch.is_some() || live.log.ended || now < live.retry { return; }
-    if live.log.port != port { live.log = Log { port, apk, ..Log::default() }; }
+    if live.log.port != port { live.log = Log { port, apk, level: live.log.level, filter: std::mem::take(&mut live.log.filter), ..Log::default() }; }
     let after = live.log.newest.max(live.cleared.get(&port).copied().unwrap_or(0));
     let tail = Arc::new(Tail::default());
     live.watch = Some(Watch(tail.clone()));
@@ -324,7 +352,7 @@ pub fn sync(s: &mut State, wanted: bool) {
             inbox.lock().unwrap().push(Msg::Then(Box::new(move |s| arrived(s, &tail))));
             if let Some(w) = &waker { w() }
         };
-        let end = read(&*backend, port, &tail, after, &|lines| {
+        let end = read(&*backend, port, &from, &tail, after, &|lines| {
             let lines = std::cell::RefCell::new(lines);
             tell(&|p| {
                 p.lines.extend(lines.borrow_mut().drain(..));
@@ -336,6 +364,31 @@ pub fn sync(s: &mut State, wanted: bool) {
         if !tail.stopped() { tell(&|p| p.end = Some(end.clone())); }
     });
     if let Err(e) = spawned { s.debug.log.watch = None; s.debug.log.log.error = Some(e.to_string()); }
+}
+
+/// Looks now and then which app is in front, for its log is the one to show. When it has gone, its log stays: the last
+/// lines say why.
+fn front(s: &mut State, port: u16) {
+    let live = &mut s.debug.log;
+    if live.all || live.looking || s.now < live.look { return; }
+    (live.looking, live.look) = (true, s.now + FRONT_SECS);
+    s.background(move |b| b.front(port), move |s, app| {
+        s.debug.log.looking = false;
+        if s.selected != Some(port) || s.debug.log.all { return false; }
+        match app {
+            Ok(Some(app)) if s.debug.log.app.as_ref() != Some(&app) => { s.debug.log.app = Some(app); anew(s); true }
+            Err(e) if s.debug.log.app.is_none() => s.debug.log.log.error.replace(e.clone()) != Some(e),
+            _ => false,
+        }
+    });
+}
+
+/// Another app's log, or that of all of them.
+fn anew(s: &mut State) {
+    let live = &mut s.debug.log;
+    (live.watch, live.retry) = (None, 0.0);
+    live.log = Log { level: live.log.level, filter: std::mem::take(&mut live.log.filter), ..Log::default() };
+    super::sync(s);
 }
 
 fn arrived(s: &mut State, tail: &Arc<Tail>) -> bool {
@@ -365,7 +418,7 @@ pub fn switched(s: &mut State) {
         live.log.add(rest.into());
     }
     let mut old = std::mem::take(&mut live.log);
-    live.retry = 0.0;
+    (live.retry, live.app, live.look) = (0.0, None, 0.0);
     if gone && old.port != 0 {
         live.cleared.remove(&old.port);
         if old.paused() { old.pause(); }
@@ -434,6 +487,13 @@ pub fn view(s: &State, ui: Ui) -> El {
             .child(ui.note("log-ended", format!("{} has ended. This is its log.", log.apk)).grow(1.0).shrink())
             .child(ui.button("log-close", "Close", |s| { s.debug.log.past = None; super::sync(s); })));
     }
+    if s.emulated() && live.past.is_none() {
+        let name = if live.all { "Every program in it" } else { live.app.as_ref().map_or("No app is open", |a| &a.package) };
+        c = c.child(row().key("log-of").w_full().pl(space::S3).gap(space::S2).center_y()
+            .child(text(name.to_owned()).key("log-app").font(NOTE).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate_middle())
+            .child(ui.segmented(176.0, "segment", &[("log-one".to_owned(), "App"), ("log-all".to_owned(), "Everything")], Some(live.all.into()),
+                |s, i| if s.debug.log.all != (i == 1) { s.debug.log.all = i == 1; s.debug.log.look = 0.0; anew(s); })));
+    }
     if let Some((_, what)) = &log.crash {
         c = c.child(ui.notice("log-crash", "The app crashed").role("button").label("Show the crash").focusable(true).hover(ui.t.hover)
             .child(row().w_full().gap(space::S2).center_y()
@@ -452,7 +512,8 @@ pub fn view(s: &State, ui: Ui) -> El {
     if live.past.is_none() { tools = tools.child(ui.button("log-pause", if log.paused() { "Go On" } else { "Pause" }, |s| s.debug.log.on_show_mut().pause())); }
     c = c.child(tools.child(ui.button("log-clear", "Clear", clear)));
     if let Some(e) = &log.error { c = c.child(ui.error("log-error", format!("The log stopped: {e}")).pl(space::S3)); }
-    let why = if log.shown() > 0 { None } else if log.len() > 0 { Some("No line matches the filter.") }
+    let closed = s.emulated() && live.past.is_none() && !live.all && live.app.is_none();
+    let why = if log.shown() > 0 { None } else if closed { Some("Open an app in it to see that one’s log here.") } else if log.len() > 0 { Some("No line matches the filter.") }
         else if live.reading() { Some("No lines yet. The log starts when it is first opened.") } else { Some("No lines.") };
     if let Some(why) = why { return c.child(ui.note("log-empty", why).pl(space::S3)); }
 

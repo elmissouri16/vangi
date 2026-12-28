@@ -1,20 +1,22 @@
 //! Google's Android Emulator beside apksim's simulators. Each running one is an `Instance` like the others, known
-//! by its console port, and does what an apksim does for the screen, fingers and keys; what else the app can do is
-//! apksim's alone.
+//! by its console port, and does what an apksim does for the screen, fingers and keys, and what `device` has for the
+//! rest of a phone; what else the app can do is apksim's alone.
 //!
 //! An emulator announces itself in a file that only this user can read, with the port of its gRPC service and the
 //! token for it, whoever started it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub mod apps;
+pub mod device;
 pub mod fleet;
 pub mod grpc;
 pub mod input;
+pub mod logcat;
 pub mod screen;
 pub mod view;
 pub mod virt;
@@ -30,7 +32,7 @@ use crate::model::{Dev, Instance, Shot};
 
 /// Everything here is answered in milliseconds, so this long without an answer means a stuck emulator.
 const LIMIT: Duration = Duration::from_secs(4);
-/// What stands for an emulator's app until step two: which Android it is.
+/// What stands for which Android it is until that is up.
 const STARTING: &str = "Starting…";
 /// The wheel's finger lifts when the wheel has been still for this long: long enough that nothing is flung.
 const STILL: Duration = Duration::from_millis(140);
@@ -46,7 +48,7 @@ pub struct Facts { pub px: (u32, u32), pub dpi: u32, pub android: String }
 /// The finger that stands in for the wheel, while it is down.
 struct Scroll { at: (i32, i32), last: Instant }
 
-struct Known { pid: u32, grpc: u16, token: String, dir: PathBuf }
+struct Known { pid: u32, port: u16, grpc: u16, token: String, dir: PathBuf }
 
 /// A running emulator.
 struct Emulator {
@@ -57,6 +59,12 @@ struct Emulator {
     trouble: Mutex<Option<Trouble>>,
     /// Android has started. It stays so.
     up: AtomicBool,
+    /// How far the last picture was turned: `screen` says so, for the fingers.
+    turned: AtomicU8,
+    /// When something was last pasted.
+    pasted: Mutex<Option<Instant>>,
+    /// When a key was last pressed.
+    typed: Mutex<Option<Instant>>,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -116,11 +124,15 @@ impl Emulator {
         let booted = In::int(&status, 3) != 0;
         self.up.store(booted, Ordering::Relaxed);
         let dp = |px: u32| (px * 160).checked_div(facts.dpi).unwrap_or(px);
+        let turn = self.turned.load(Ordering::Relaxed);
+        let (w, h) = (dp(facts.px.0), dp(facts.px.1));
+        let set = if booted { self.device()? } else { Dev::default() };
         Ok(Dev {
             device: Some(if booted { called(&facts.android) } else { STARTING.into() }),
-            size: Some((dp(facts.px.0), dp(facts.px.1))),
+            size: Some(if turn % 2 == 1 { (h, w) } else { (w, h) }),
+            turn: Some(turn),
             booting: !booted,
-            ..Dev::default()
+            ..set
         })
     }
 
@@ -130,15 +142,30 @@ impl Emulator {
         held(&self.facts).clone().ok_or(Fail::TimedOut)
     }
 
-    fn fingers(&self, f: &[(i64, (i32, i32))], down: bool) -> Result<(), Fail> { self.call("sendTouch", &input::touches(f, down)).map(drop) }
+    fn fingers(&self, f: &[(i64, (i32, i32))], down: bool) -> Result<(), Fail> {
+        let turn = self.turned.load(Ordering::Relaxed);
+        if turn == 0 { return self.call("sendTouch", &input::touches(f, down)).map(drop); }
+        let (w, h) = self.facts()?.px;
+        let f: Vec<_> = f.iter().map(|(id, p)| (*id, input::upright(*p, turn, (w as i32, h as i32)))).collect();
+        self.call("sendTouch", &input::touches(&f, down)).map(drop)
+    }
 
     fn act(self: &Arc<Self>, act: Act) -> Result<(), Fail> {
         // Its finger must not be on the screen with a real one.
         if !matches!(act, Act::Wheel(..)) { self.still(true)?; }
+        if matches!(act, Act::Key(_) | Act::Type(_)) { self.settled(); *held(&self.typed) = Some(Instant::now()); }
         match act {
             Act::Fingers(f, down) => self.fingers(&f, down),
             Act::Key(k) => self.call("sendKey", &input::key(k)).map(drop),
-            Act::Text(t) => self.call("sendKey", &input::text(&t)).map(drop),
+            Act::Other(_) => Ok(()), // not by this way: `command` has it
+            Act::Type(parts) => parts.iter().try_for_each(|p| match p {
+                input::Typed::Text(t) => self.call("sendKey", &input::text(t)).map(drop),
+                input::Typed::Keys(keys) => keys.iter().try_for_each(|k| {
+                    let held: Vec<&str> = [("Alt", k.alt), ("Shift", k.shift)].into_iter().filter(|h| h.1).map(|h| h.0).collect();
+                    self.with_held(&held, &k.key.to_string())
+                }),
+            }),
+            Act::Paste(t) => self.paste(&t),
             Act::Wheel(at, amount) => self.wheel(at, amount * WHEEL_PX),
         }
     }
@@ -147,7 +174,8 @@ impl Emulator {
     /// when that rests.
     fn wheel(self: &Arc<Self>, at: (i32, i32), dy: f32) -> Result<(), Fail> {
         let facts = self.facts()?;
-        let (h, slop) = (facts.px.1 as i32, SLOP_DP * facts.dpi as f32 / 160.0);
+        let turned = self.turned.load(Ordering::Relaxed) % 2 == 1;
+        let (h, slop) = (if turned { facts.px.0 } else { facts.px.1 } as i32, SLOP_DP * facts.dpi as f32 / 160.0);
         let mut scroll = held(&self.scroll);
         // At the edge it starts again from the pointer.
         if let Some(s) = scroll.as_ref().filter(|s| !(1..h - 1).contains(&(s.at.1 + dy as i32))) {
@@ -213,7 +241,7 @@ fn read(path: &Path) -> Option<(Instance, Known)> {
     let config = std::fs::read_to_string(Path::new(&get("avd.dir")).join("config.ini")).ok();
     let name = config.map(|c| virt::title(&get("avd.id"), &c).0).or_else(|| Some(get("avd.name")).filter(|n| !n.is_empty())).unwrap_or_else(|| "Android Emulator".into());
     Some((Instance { pid, port, apk: name, device: STARTING.into(), owner: String::new(), dir: get("avd.dir").into(), emulated: true },
-        Known { pid, grpc: get("grpc.port").parse().unwrap_or(0), token: get("grpc.token"), dir: get("avd.dir").into() }))
+        Known { pid, port, grpc: get("grpc.port").parse().unwrap_or(0), token: get("grpc.token"), dir: get("avd.dir").into() }))
 }
 
 impl Emulators {
@@ -228,7 +256,7 @@ impl Emulators {
         let all: Vec<(Instance, Arc<Emulator>)> = found.into_iter().map(|(i, of)| {
             // The service comes a moment after the announcement.
             if known.get(&i.port).is_none_or(|e| e.of.grpc != of.grpc || e.of.token != of.token) {
-                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false) }));
+                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false), turned: AtomicU8::new(0), pasted: Mutex::default(), typed: Mutex::default() }));
             }
             let e = known[&i.port].clone();
             (i, e)
@@ -269,7 +297,13 @@ impl Emulators {
 
     pub fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
         let e = self.reach(port)?;
+        if let Some(done) = e.set(cmd) { return done.map_err(|e| e.to_string()); }
         let done = match (cmd, input::parse(cmd)) {
+            (_, Some(Ok(Act::Other(key)))) => {
+                e.still(true).map_err(|e| e.to_string())?;
+                e.settled();
+                return crate::manage::adb::shell(crate::manage::adb::server(), port, &format!("input keyevent {key}")).map(|_| "ok".into());
+            }
             (_, Some(act)) => e.act(act?),
             ("info", _) => e.look().map(drop),
             // As its own window's close button does. It may be gone before it answers.
@@ -279,12 +313,16 @@ impl Emulators {
         done.map(|()| "ok".into()).map_err(|e| e.to_string())
     }
 
-    pub fn screenshot(&self, port: u16) -> Result<Shot, String> { self.reach(port)?.with(screen::shot).map_err(|e| e.to_string()) }
+    pub fn screenshot(&self, port: u16) -> Result<Shot, String> { let e = self.reach(port)?; e.with(|c| screen::shot(c, &e.turned)).map_err(|e| e.to_string()) }
+
+    /// The app in front, unless that is Android's own.
+    pub fn front(&self, port: u16) -> Result<Option<logcat::App>, String> { self.reach(port)?; logcat::front(crate::manage::adb::server(), port) }
+    pub fn logcat(&self, port: u16, of: Option<&logcat::App>, after: u64) -> Result<std::net::TcpStream, String> { self.reach(port)?; logcat::open(crate::manage::adb::server(), port, of, after) }
 
     pub fn watch(&self, port: u16, feed: &Feed) -> Result<(), String> {
         let e = self.reach(port)?;
         let facts = e.facts().map_err(|e| e.to_string())?;
-        screen::watch(e.open().map_err(|e| e.to_string())?, &facts, feed)
+        screen::watch(e.open().map_err(|e| e.to_string())?, &facts, &e.turned, feed)
     }
 }
 

@@ -14,7 +14,8 @@ mod mocked;
 mod record;
 mod runs;
 
-pub use mocked::{command as mock, open as mock_open, spawn as mock_spawn};
+pub use log::{Line, cut};
+pub use mocked::{command as mock, logcat as mock_logcat, open as mock_open, spawn as mock_spawn};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub enum Part { #[default] Log, Events, Record, Tests }
@@ -36,10 +37,13 @@ impl Debug {
     pub fn keeps(&self) -> bool { self.log.past.is_some() || self.runs.run.is_some() }
 }
 
+/// The part on show. For an emulator there is only the log.
+fn part(s: &State) -> Part { if s.emulated() { Part::Log } else { s.debug.part } }
+
 /// Opens what the part on show needs and closes the rest. To be called when any of what it looks at changes.
 pub fn sync(s: &mut State) {
     let on = s.visible && s.detached.console() && s.on_show(Tab::Debug) && s.current().is_some();
-    let part = s.debug.part;
+    let part = part(s);
     log::sync(s, on && part == Part::Log && s.debug.log.past.is_none());
     if s.on_show(Tab::Debug) && !std::mem::replace(&mut s.debug.zone_asked, true) {
         s.background(|_| std::process::Command::new("/bin/date").arg("+%z").output().ok().and_then(|o| zone(&String::from_utf8_lossy(&o.stdout))),
@@ -77,6 +81,7 @@ pub fn switched(s: &mut State) {
 /// The Debug tab. It fills the panel and scrolls itself.
 pub fn view(s: &State, ui: Ui) -> El {
     const PARTS: [Part; 4] = [Part::Log, Part::Events, Part::Record, Part::Tests];
+    if s.emulated() { return col().key("debug-log").w_full().h_full().min_h(0.0).child(log::view(s, ui)); }
     let parts = ui.parts(&[("part-log", "App log"), ("part-events", "Events"), ("part-record", "Record"), ("part-tests", "Tests")],
         PARTS.iter().position(|p| *p == s.debug.part).unwrap_or(0), |s, i| { s.debug.part = PARTS[i]; sync(s); });
     let name = match s.debug.part { Part::Log => "debug-log", Part::Events => "debug-events", Part::Record => "debug-record", Part::Tests => "debug-tests" };
@@ -108,6 +113,7 @@ pub fn scene(s: &mut State, part: &str) {
             runs::start(s);
             |s| s.debug.runs.finished()
         }
+        "emulator" => |s| s.debug.log.log.len() > 0,
         _ => |s| s.debug.log.log.crash.is_some(),
     };
     sync(s);

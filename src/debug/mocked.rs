@@ -55,6 +55,30 @@ pub fn open() -> Result<TcpStream, String> {
     TcpStream::connect(at).map_err(|e| e.to_string())
 }
 
+/// The same as an emulator's `logcat` has it, or with the lines of other programs.
+pub fn logcat(all: bool) -> Result<TcpStream, String> {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+    let at = l.local_addr().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let Ok((mut s, _)) = l.accept() else { return };
+        s.write_all(if all { [LOGCAT, SYSTEM].concat() } else { LOGCAT.into() }.as_bytes()).ok();
+        s.read(&mut [0; 1]).ok();
+    });
+    TcpStream::connect(at).map_err(|e| e.to_string())
+}
+
+const LOGCAT: &str = "\
+--------- beginning of main
+         1798483838.267416107  1738  1738 I ksim.composeapp: Using CollectorTypeCC GC.
+         1798483838.346674440  1738  1738 D CompatibilityChangeReporter: Compat change id reported: 171979766; UID 10112; state: ENABLED
+         1798483838.401223718  1738  1752 W OpenGLRenderer: Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED, retrying without...
+         1798483839.118002551  1738  1738 I Choreographer: Skipped 41 frames!  The application may be doing too much work on its main thread.
+";
+const SYSTEM: &str = "\
+         1798483839.220000000   512   640 I ActivityTaskManager: Displayed dev.apksim.composeapp/.MainActivity: +871ms
+         1798483839.480000000   398   410 E SurfaceFlinger: Failed to find a layer with id 42
+";
+
 pub fn spawn(args: &[&str]) -> Result<Child, String> {
     if args.first() != Some(&"--headless") { return Err("not mocked".into()); }
     Command::new("/usr/bin/printf").args(["%s", include_str!("../../tests/fixtures/real-instrument.txt")])

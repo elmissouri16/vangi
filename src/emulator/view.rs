@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::tok::{radius, space};
-use rune::{El, PopupMenu, Tx, col, row, text};
+use rune::tok::{radius, space, type_};
+use rune::{ClipboardContent, El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, row, text, text_input};
 
 use super::apps::{Refusal, Step};
+use super::device::{MOST, TURNS, place};
 use super::virt::Virtual;
 use crate::manage::recent::Change;
 use crate::manage::{change_recent, rescue};
 use crate::model::{Instance, Msg, State, Tab};
-use crate::ui::{NOTE, Ui};
+use crate::queue::Kind;
+use crate::ui::{NOTE, Ui, choices as items};
 use crate::view::part;
 
 /// How often to look for new devices: a glance at one small folder.
@@ -29,6 +31,13 @@ pub struct Virtuals {
     opening: Vec<Opening>,
     replace: Option<Replace>,
     next: f64,
+    /// A text from a phone, on its way to the Mac's clipboard: only a window can put it there.
+    pub copied: Option<String>,
+    /// How the last use of a clipboard's button went, and whether it was to the phone.
+    clip: Option<(bool, Result<String, String>)>,
+    pub place_open: bool,
+    pub place: TextEdit,
+    place_error: Option<String>,
 }
 
 /// An app on its way into a device.
@@ -112,7 +121,7 @@ pub fn choices(s: &State) -> PopupMenu { menu(s, None, None) }
 
 fn menu(s: &State, first: Option<&str>, now: Option<&str>) -> PopupMenu {
     let places = places(s);
-    crate::ui::choices(first.map(|f| (f, f.to_owned())).into_iter().chain(places.iter().filter_map(|(d, n)| Some((d.to_str()?, label(n))))), now)
+    items(first.map(|f| (f, f.to_owned())).into_iter().chain(places.iter().filter_map(|(d, n)| Some((d.to_str()?, label(n))))), now)
 }
 
 /// Opens an APK in a device, which is started first if it has to be. What the app has stored there stays, unless the
@@ -205,22 +214,160 @@ pub fn sidebar(s: &State, ui: Ui) -> Option<El> {
     })))
 }
 
+// ── its clipboard ──────────────────────────────────────────────────────────
+
+/// Whether these keys are for the app in the phone: the Mac's Command is Android's Control.
+pub fn shortcut(k: &KeyEvent) -> bool { shortcut_of(k).is_some() }
+
+fn shortcut_of(k: &KeyEvent) -> Option<&'static str> {
+    if k.mods.shift || k.mods.alt || k.mods.ctrl { return None; }
+    Some(match k.key { Key::Command('v') => "paste", Key::Command('c') => "copy", Key::Command('x') => "cut", Key::Command('a') => "select-all", Key::Command('z') => "undo", _ => return None })
+}
+
+/// Keys pressed while the phone's screen has the focus. True when they went there.
+pub fn key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(what) = shortcut_of(k).filter(|_| s.emulated()) else { return false };
+    if what == "paste" { paste(s, tx, true); } else { s.input(what.into()); }
+    true
+}
+
+/// Puts what the Mac's clipboard has now into the phone's, and pastes it. The clipboards are not kept the same behind
+/// anyone's back: a password copied on the Mac stays there until it is pasted.
+fn paste(s: &mut State, tx: &mut Tx, typed: bool) {
+    let Some(port) = s.current().filter(|i| i.emulated).map(|i| i.port) else { return };
+    tx.read_clipboard(move |s: &mut State, held: &ClipboardContent, _: &mut Tx| pasted(s, port, held.text(), typed));
+}
+
+pub(super) fn pasted(s: &mut State, port: u16, text: &str, typed: bool) {
+    let why = if text.is_empty() { "The Mac’s clipboard has no text." } else if text.len() > MOST { "That is too long to paste into Android." } else {
+        return s.enqueue(port, format!("paste {text}"), if typed { Kind::Input } else { Kind::Command });
+    };
+    s.virtuals.clip = Some((true, Err(why.into())));
+}
+
+/// A command has been answered. Texts from a clipboard go where they are for, and not into the log.
+pub fn done(s: &mut State, port: u16, cmd: String, res: &mut Result<String, String>, typed: bool) -> String {
+    if !s.instances.iter().any(|i| i.emulated && i.port == port) { return cmd; }
+    let count = |n: usize| if n == 1 { "1 character".to_owned() } else { format!("{n} characters") };
+    match cmd.split(' ').next() {
+        Some("paste") => {
+            let n = cmd.chars().count() - "paste ".len();
+            if !typed { s.virtuals.clip = Some((true, res.clone().map(|_| format!("Pasted {}", count(n))))); }
+            "paste".into()
+        }
+        Some("copy" | "cut" | "clipboard") => {
+            if let Ok(text) = res {
+                let n = text.chars().count();
+                let text = std::mem::replace(text, count(n));
+                // With nothing selected in the phone the Mac's clipboard stays as it is.
+                if n > 0 { s.virtuals.copied = Some(text); }
+            }
+            if !typed { s.virtuals.clip = Some((false, res.as_ref().map_err(Clone::clone).and_then(|n| if n == "0 characters" { Err("The phone’s clipboard has no text.".into()) } else { Ok(format!("Copied {n}")) }))); }
+            cmd
+        }
+        _ => cmd,
+    }
+}
+
+// ── the panel ──────────────────────────────────────────────────────────────
+
 /// The panel's tabs for an emulator.
-pub const TABS: [(&str, &str, Tab); 2] = [("tab-emulator", "Emulator", Tab::Device), ("tab-log", "Log", Tab::Log)];
+pub const TABS: [(&str, &str, Tab); 3] = [("tab-emulator", "Device", Tab::Device), ("tab-debug", "App Log", Tab::Debug), ("tab-log", "Commands", Tab::Log)];
+
+const LEVELS: [u8; 6] = [100, 75, 50, 25, 15, 5];
+/// Where every emulator starts, then some on both sides of Greenwich and of the equator.
+const PLACES: [(&str, &str); 8] = [("37.4220, -122.0840", "Mountain View"), ("37.7749, -122.4194", "San Francisco"), ("40.7128, -74.0060", "New York"), ("51.5074, -0.1278", "London"), ("48.8566, 2.3522", "Paris"),
+    ("35.6762, 139.6503", "Tokyo"), ("-33.8688, 151.2093", "Sydney"), ("-23.5505, -46.6333", "São Paulo")];
+const CUSTOM: &str = "custom";
+
+fn same(a: (f64, f64), b: (f64, f64)) -> bool { (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4 }
+
+/// Which of the places on offer it is at.
+fn place_now(s: &State) -> Option<&'static (&'static str, &'static str)> { let now = s.dev.place?; PLACES.iter().find(|p| place(p.0).is_some_and(|p| same(p, now))) }
+
+/// Notes what was accepted, so that its control shows it at once.
+pub fn remember(s: &mut State, verb: &str, rest: &str) {
+    let d = &mut s.dev;
+    match (verb, &mut d.battery) {
+        ("rotate", _) => d.turn = TURNS.iter().find(|t| t.0 == rest).map(|t| t.1),
+        ("location", _) => d.place = place(rest),
+        ("battery", Some(b)) => match rest.strip_prefix("charging ") { Some(on) => b.charging = on == "on", None => b.level = rest.parse().unwrap_or(b.level) },
+        _ => {}
+    }
+}
+
+pub(super) fn go_there(s: &mut State) {
+    s.virtuals.place_error = match place(&s.virtuals.place.text) {
+        Some((lat, lon)) => { s.send(format!("location {lat}, {lon}")); None }
+        None => Some("Type latitude and longitude, like 48.8584, 2.2945".into()),
+    };
+}
+
+/// What it can be set to. Nothing until its Android is up.
+fn controls(s: &State, ui: Ui) -> Option<El> {
+    let d = &s.dev;
+    let at = d.place?;
+    let turns: Vec<_> = ["Upright", "Left", "Right"].iter().zip(TURNS).map(|(label, (name, _))| (format!("turn-{name}"), *label)).collect();
+    let mut rows = vec![ui.row("Rotation", None, ui.segmented(186.0, "segment", &turns, TURNS.iter().position(|t| Some(t.1) == d.turn), |s, i| s.send(format!("rotate {}", TURNS[i].0))))];
+    if let Some(b) = d.battery {
+        rows.push(ui.row("Battery", None, ui.menu("pick-battery", "Battery", &format!("{}%", b.level), |s| {
+            let now = s.dev.battery.map(|b| b.level.to_string());
+            choices_of(LEVELS.map(|l| (l.to_string(), format!("{l}%"))), now.as_deref())
+        }, |s, id| s.send(format!("battery {id}")))));
+        rows.push(ui.switch_row("charging", "Charging", b.charging, move |s| s.send(if b.charging { "battery charging off" } else { "battery charging on" })));
+    }
+    let name = place_now(s).map(|p| p.1);
+    rows.push(ui.row("Location", Some(ui.note("place", format!("{:.4}, {:.4}", at.0, at.1))), ui.menu("pick-place", "Location", name.unwrap_or("Custom"), |s| {
+        let now = place_now(s).map_or(CUSTOM, |p| p.0);
+        items(PLACES.iter().map(|(at, name)| (*at, (*name).to_owned())).chain([(CUSTOM, "Custom…".to_owned())]), Some(now))
+    }, |s, id| {
+        s.virtuals.place_open = id == CUSTOM;
+        s.virtuals.place_error = None;
+        if id != CUSTOM { s.send(format!("location {id}")); }
+    })));
+    if s.virtuals.place_open {
+        rows.push(col().key("place-row").w_full().px(space::S2).py(space::S2).gap(6.0)
+            .child(row().w_full().gap(space::S2)
+                .child(ui.field(false, text_input(&s.virtuals.place, type_::LABEL).key("place-typed").label("Latitude and longitude").single_line().grow(1.0).color(ui.t.text)
+                    .placeholder("Latitude, longitude", ui.t.text_secondary)
+                    .on_edit(|s: &mut State| &mut s.virtuals.place)
+                    .on_input_change(|s: &mut State, _| s.virtuals.place_error = None)
+                    .on_submit(|s: &mut State, _| go_there(s)), None))
+                .child(ui.button("place-set", "Set", go_there)))
+            .children(s.virtuals.place_error.as_ref().map(|e| ui.error("place-error", e.clone()))));
+    }
+    Some(ui.section("Device", rows, None).key("emulator-set"))
+}
+
+fn choices_of<const N: usize>(all: [(String, String); N], now: Option<&str>) -> PopupMenu { items(all.iter().map(|(id, name)| (id.as_str(), name.clone())), now) }
+
+fn clipboards(s: &State, ui: Ui) -> El {
+    let said = |to_phone: bool, hint: &str| match s.virtuals.clip.as_ref().filter(|c| c.0 == to_phone) {
+        Some((_, Ok(r))) => ui.note("clip-said", r.clone()),
+        Some((_, Err(e))) => ui.error("clip-said", e.clone()),
+        None => ui.note(if to_phone { "clip-paste-hint" } else { "clip-copy-hint" }, hint),
+    };
+    ui.section("Clipboard", vec![
+        ui.row("From the Mac", Some(said(true, "Or press ⌘V in the phone")), ui.button("clip-paste", "Paste", |_| {}).on_press(|s: &mut State, tx: &mut Tx| paste(s, tx, false))),
+        ui.row("From the phone", Some(said(false, "⌘C there copies what is selected")), ui.button("clip-copy", "Copy", |s| s.send("clipboard"))),
+    ], None).key("emulator-clipboard")
+}
 
 /// What there is to know of the selected emulator.
 pub fn panel(s: &State, ui: Ui) -> El {
     let Some(i) = s.current() else { return col() };
-    let mut rows = vec![ui.fact("Device", None, s.virtuals.list.iter().find(|v| v.dir == i.dir && !v.named).map_or(&i.apk, |v| &v.id)), ui.fact("System", None, s.device_of(i))];
-    if let (Some((_, w, h)), Some((dw, dh))) = (&s.shot, s.dev.size) { rows.push(ui.fact("Screen", None, &format!("{w} × {h} px, {dw} × {dh} dp"))); }
-    rows.push(ui.fact("In adb", None, &format!("emulator-{}", i.port)));
     let dir = i.dir.clone();
-    rows.push(ui.row("Open an app", None, ui.button("emulator-open", "Choose an APK…", |_| {}).on_press(move |s: &mut State, tx: &mut Tx| {
+    let open = ui.row("Open an app", None, ui.button("emulator-open", "Choose an APK…", |_| {}).on_press(move |s: &mut State, tx: &mut Tx| {
         s.virtuals.target = Some(dir.clone());
         s.choose_apk(true, tx);
-    })));
+    }));
+    let mut rows = vec![open, ui.fact("Name", None, s.virtuals.list.iter().find(|v| v.dir == i.dir && !v.named).map_or(&i.apk, |v| &v.id)), ui.fact("System", None, s.device_of(i))];
+    if let (Some((_, w, h)), Some((dw, dh))) = (&s.shot, s.dev.size) { rows.push(ui.fact("Screen", None, &format!("{w} × {h} px, {dw} × {dh} dp"))); }
+    rows.push(ui.fact("In adb", None, &format!("emulator-{}", i.port)));
     let bare = s.virtuals.list.iter().any(|v| v.bare && v.dir == i.dir);
     let bare = bare.then(|| ui.notice("bare", "Made for automated tests").child(text("Its Android has no home screen, so it stays blank until you open an app in it.").w_full().wrap().font(NOTE).color(ui.t.text)));
-    col().w_full().gap(space::S3).children(bare).child(ui.section("Google’s Android Emulator", rows,
-        Some(ui.note("emulator-note", "It runs all of Android, so it starts slower than apksim and takes much more memory. Its screen, touch and keys work here; settings, the inspector and debugging are for apksim’s simulators."))))
+    let controls = controls(s, ui);
+    let clipboards = controls.is_some().then(|| clipboards(s, ui));
+    col().w_full().gap(22.0).pb(space::S2).children(bare).children(controls).children(clipboards).child(ui.section("Google’s Android Emulator", rows,
+        Some(ui.note("emulator-note", "It runs all of Android, so it starts slower than apksim and takes much more memory. The inspector, network conditions and recordings are for apksim’s simulators."))).key("emulator-is"))
 }

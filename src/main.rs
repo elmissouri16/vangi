@@ -60,6 +60,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     detach::seen(s, own, tx.window_visible());
     s.tick(now); // sets the clock, and on the slow timer looks for instances
     let changed = s.drain();
+    if let Some(text) = s.virtuals.copied.take() { tx.copy(text); }
     if changed { tray::sync(s); }
     if let Some(port) = own { detach::name(s, port, tx); }
     if tx.window_visible() {
@@ -202,6 +203,14 @@ fn main() {
             // Google's emulator beside them: running and selected, one that is starting, and one that would not.
             ("emulator", |s| { emulated(s, true); s.select(mock::EMULATOR); }),
             ("emulator-beside", |s| { emulated(s, false); s.show_beside(mock::EMULATOR); emulator::view::start(s, "tests".into()); }),
+            // Turned on its side, unplugged and somewhere else; and the log of the app in it.
+            ("emulator-turned", |s| {
+                emulated(s, true);
+                s.select(mock::EMULATOR);
+                for c in ["rotate left", "battery 15", "battery charging off", "location 48.8584, 2.2945"] { s.send(c); }
+                (s.virtuals.place_open, s.virtuals.place) = (true, rune::TextEdit::new("48.8584, 2.2945"));
+            }),
+            ("emulator-log", |s| { emulated(s, true); s.select(mock::EMULATOR); debug::scene(s, "emulator"); }),
             // An app that apksim cannot run, to be opened in the emulator; and one in the way of another build there.
             ("emulator-offer", |s| { emulated(s, true); s.select(7400); manage::scene(s, "fallen"); }),
             ("emulator-replace", |s| {

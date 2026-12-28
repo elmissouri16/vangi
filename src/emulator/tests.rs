@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::grpc::{Conn, Fail};
-use super::input::{self, Act};
+use super::input::{self, Act, Stroke, Typed};
 use super::wire::{In, Out};
 use super::*;
 use crate::feed::Link;
@@ -106,15 +106,21 @@ fn commands_become_fingers_and_keys() {
     assert_eq!(of("touch second-up 7 8"), Act::Fingers(vec![(1, (7, 8))], false));
     assert_eq!(of("touch cancel 5 6"), Act::Fingers(vec![(1, (5, 6)), (0, (5, 6))], false));
     assert_eq!(of("wheel 5 6 -1.25"), Act::Wheel((5, 6), -1.25));
-    assert_eq!(of("type a b "), Act::Text("a b ".into()));
+    assert_eq!(of("type a b "), Act::Type(vec![Typed::Text("a b ".into())]));
     assert_eq!((of("key DEL"), of("back"), of("recents")), (Act::Key("Backspace"), Act::Key("GoBack"), Act::Key("AppSwitch")));
-    assert!(input::parse("type é").unwrap().is_err() && input::parse("touch down x").unwrap().is_err() && input::parse("key F13").unwrap().is_err());
+    let text = |t: &str| Typed::Text(t.into());
+    assert_eq!((of("type 日本"), of("paste a\nb")), (Act::Paste("日本".into()), Act::Paste("a\nb".into())));
+    let k = |alt, shift, key| Stroke { alt, shift, key };
+    assert_eq!(of("type Müñe È…"), Act::Type(vec![text("M"), Typed::Keys(vec![k(true, false, 'y')]), Typed::Keys(vec![k(true, false, 'n')]), text("e "),
+        Typed::Keys(vec![k(true, false, '`'), k(false, true, 'e')]), Typed::Keys(vec![k(true, true, '.')])]));
+    assert!(input::parse("touch down x").unwrap().is_err() && input::parse("key F13").unwrap().is_err());
     assert_eq!(input::parse("appearance dark"), None);
     // Every key the UI sends has a name there.
     use rune::Key::*;
     for k in [Text("a b".into()), Text(" ".into()), Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, Escape] {
         for c in crate::model::key_commands(&k.clone().into()) { assert!(matches!(input::parse(&c), Some(Ok(_))), "{k:?}: {c}"); }
     }
+    assert_eq!((of("key MOVE_END"), of("key PAGE_UP")), (Act::Other("MOVE_END"), Act::Other("PAGE_UP")));
     let lifted = input::touches(&[(0, (5, 0))], false);
     let t = In::bytes(&lifted, 1);
     assert_eq!((In::int(t, 1), In::int(t, 4), In::int(t, 7)), (5, 0, 1));
@@ -134,10 +140,11 @@ fn phone(seen: Arc<Mutex<Vec<(u64, u64, bool)>>>) -> u16 {
     })
 }
 
+/// Not at a port that a real one could have: what goes through adb must reach nobody.
 fn announced(name: &str, more: &str) -> (Emulators, PathBuf) {
     let dir = std::env::temp_dir().join(format!("apksim-ui-emus-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("pid_{}.ini", std::process::id())), format!("port.serial=5554\nport.adb=5555\navd.name=Pixel 9\navd.dir=/avd/p.avd\n{more}")).unwrap();
+    std::fs::write(dir.join(format!("pid_{}.ini", std::process::id())), format!("port.serial=6554\nport.adb=6555\navd.name=Pixel 9\navd.dir=/avd/p.avd\n{more}")).unwrap();
     // One that has gone without taking its file along.
     std::fs::write(dir.join("pid_99999999.ini"), "port.serial=5556\n").unwrap();
     (Emulators::at(Some(dir.clone())), dir)
@@ -147,22 +154,22 @@ fn announced(name: &str, more: &str) -> (Emulators, PathBuf) {
 fn a_running_emulator_is_found_and_looked_at() {
     let (e, dir) = announced("found", &format!("grpc.port={}\ngrpc.token=secret\n", phone(Default::default())));
     let all = e.instances();
-    assert_eq!(all.iter().map(|i| (i.port, i.apk.as_str(), i.emulated, i.dir.to_str().unwrap())).collect::<Vec<_>>(), [(5554, "Pixel 9", true, "/avd/p.avd")]);
+    assert_eq!(all.iter().map(|i| (i.port, i.apk.as_str(), i.emulated, i.dir.to_str().unwrap())).collect::<Vec<_>>(), [(6554, "Pixel 9", true, "/avd/p.avd")]);
     assert_eq!(all[0].device, "Android 14", "without having been selected");
-    let dev = e.look(5554).unwrap();
+    let dev = e.look(6554).unwrap();
     assert_eq!((dev.device.as_deref(), dev.size, dev.booting), (Some("Android 14"), Some((392, 850)), false));
-    assert_eq!((e.trouble(5554), e.has(5556)), (None, false));
-    assert!(e.command(5554, "appearance dark").is_err());
+    assert_eq!((e.trouble(6554), e.has(5556)), (None, false));
+    assert!(e.command(6554, "appearance dark").is_err());
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(e.instances().is_empty() && !e.has(5554));
+    assert!(e.instances().is_empty() && !e.has(6554));
 }
 
 #[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
     assert_eq!(e.instances()[0].device, "Android Emulator");
-    assert!(e.command(5554, "back").is_err());
-    assert!(matches!(e.trouble(5554), Some(Trouble::Locked(why)) if why.contains("Another program")));
+    assert!(e.command(6554, "back").is_err());
+    assert!(matches!(e.trouble(6554), Some(Trouble::Locked(why)) if why.contains("Another program")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -171,7 +178,7 @@ fn the_wheel_is_a_finger_that_lifts_when_it_rests() {
     let seen = Arc::new(Mutex::new(vec![]));
     let (e, dir) = announced("wheel", &format!("grpc.port={}\ngrpc.token=secret\n", phone(seen.clone())));
     e.instances();
-    for _ in 0..3 { e.command(5554, "wheel 500 1000 -0.5").unwrap(); }
+    for _ in 0..3 { e.command(6554, "wheel 500 1000 -0.5").unwrap(); }
     // Down, out of the slop of 24.75 px, and three times 64 px.
     assert_eq!(*seen.lock().unwrap(), [(2, 1000, true), (2, 975, true), (2, 911, true), (2, 847, true), (2, 783, true)]);
     let end = Instant::now() + Duration::from_secs(3);
@@ -179,9 +186,95 @@ fn the_wheel_is_a_finger_that_lifts_when_it_rests() {
     assert_eq!(seen.lock().unwrap().last(), Some(&(2, 783, false)));
     // A real finger does not come down beside it.
     seen.lock().unwrap().clear();
-    e.command(5554, "wheel 500 1000 0.5").unwrap();
-    e.command(5554, "touch down 1 2").unwrap();
+    e.command(6554, "wheel 500 1000 0.5").unwrap();
+    e.command(6554, "touch down 1 2").unwrap();
     assert_eq!(seen.lock().unwrap()[3..], [(2, 1089, false), (0, 2, true)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A service that keeps what it is set to, and notes keys and fingers. An app in it copies `selected` on Control and C.
+#[derive(Default)]
+struct Kept { set: std::collections::HashMap<String, Vec<u8>>, turn: i64, selected: String, seen: Vec<String>, control: bool }
+
+fn whole(k: Arc<Mutex<Kept>>) -> u16 {
+    serve(move |n, path, req| {
+        let mut k = k.lock().unwrap();
+        let entry = |k: &str, v: &str| Out::default().text(1, k).text(2, v);
+        let body = match path {
+            "getStatus" => Out::default().int(3, 1).message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340")).message(1, entry("hw.lcd.density", "440")))
+                .message(7, entry("androidVersion", "14.0 (U) - API 34")).0,
+            "getScreenshot" => {
+                let (w, h) = if k.turn % 2 == 1 { (2, 1) } else { (1, 2) };
+                Out::default().message(1, Out::default().message(2, Out::default().int(1, k.turn)).int(3, w).int(4, h)).bytes(4, &[0; 8]).0
+            }
+            "sendTouch" => { let t = In::bytes(req, 1); k.seen.push(format!("{} {}", In::int(t, 1), In::int(t, 2))); vec![] }
+            "sendKey" => {
+                let (kind, key) = (In::int(req, 2), String::from_utf8_lossy(In::bytes(req, 4)).into_owned());
+                if key == "Control" { k.control = kind == 0; }
+                else if k.control && key == "c" && !k.selected.is_empty() { let m = Out::default().text(1, &k.selected).0; k.set.insert("Clipboard".into(), m); }
+                k.seen.push(format!("{key} {kind}"));
+                vec![]
+            }
+            _ => match (path.strip_prefix("set"), path.strip_prefix("get")) {
+                (Some(what), _) => { k.set.insert(what.into(), req.to_vec()); vec![] }
+                (_, Some(what)) => k.set.get(what).cloned().unwrap_or_default(),
+                _ => vec![],
+            },
+        };
+        [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
+    })
+}
+
+#[test]
+fn a_finger_finds_its_place_on_a_turned_screen() {
+    // The corner at the top left of the picture, and the one across from it.
+    for (turn, first, last) in [(0, (0, 0), (9, 19)), (1, (9, 0), (0, 19)), (2, (9, 19), (0, 0)), (3, (0, 19), (9, 0))] {
+        let far = if turn % 2 == 1 { (19, 9) } else { (9, 19) };
+        assert_eq!((input::upright((0, 0), turn, (10, 20)), input::upright(far, turn, (10, 20))), (first, last), "{turn}");
+    }
+    let k = Arc::new(Mutex::new(Kept { turn: 1, ..Default::default() }));
+    let (e, dir) = announced("turned", &format!("grpc.port={}\ngrpc.token=secret\n", whole(k.clone())));
+    e.instances();
+    e.screenshot(6554).unwrap();
+    let dev = e.look(6554).unwrap();
+    assert_eq!((dev.turn, dev.size), (Some(1), Some((850, 392))));
+    e.command(6554, "touch down 300 100").unwrap();
+    // The wheel goes along what is up and down in the picture: across the display.
+    e.command(6554, "wheel 300 500 -1").unwrap();
+    assert_eq!(k.lock().unwrap().seen, ["979 300", "579 300", "604 300", "732 300"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn it_is_set_and_says_what_it_is_set_to() {
+    let k = Arc::new(Mutex::new(Kept::default()));
+    k.lock().unwrap().set.insert("Battery".into(), Out::default().int(1, 1).int(4, 80).int(6, 1).0);
+    let (e, dir) = announced("set", &format!("grpc.port={}\ngrpc.token=secret\n", whole(k.clone())));
+    e.instances();
+    assert_eq!(e.look(6554).unwrap().battery, Some(device::Battery { level: 80, charging: true }));
+    for c in ["battery 15", "battery charging off", "location 48.8584, -2.2945", "rotate right"] { assert_eq!(e.command(6554, c).as_deref(), Ok("ok"), "{c}"); }
+    let dev = e.look(6554).unwrap();
+    assert_eq!((dev.battery, dev.place), (Some(device::Battery { level: 15, charging: false }), Some((48.8584, -2.2945))));
+    let model = k.lock().unwrap().set["PhysicalModel"].clone();
+    assert_eq!((In::int(&model, 1), &In::bytes(In::bytes(&model, 3), 1)[8..]), (1, &(-90f32).to_le_bytes()[..]));
+    for bad in ["battery 101", "battery x", "location 91, 0", "location 1", "rotate over"] { assert!(e.command(6554, bad).is_err(), "{bad}"); }
+    assert_eq!((device::place(" 48.8584°, 2.2945° "), device::place("1 2 3"), device::place("a, b")), (Some((48.8584, 2.2945)), None, None));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn clipboards_go_both_ways_and_only_when_asked() {
+    let k = Arc::new(Mutex::new(Kept::default()));
+    let (e, dir) = announced("clip", &format!("grpc.port={}\ngrpc.token=secret\n", whole(k.clone())));
+    e.instances();
+    e.command(6554, "paste zwei\nZeilen für 日本").unwrap();
+    assert_eq!(e.command(6554, "clipboard").as_deref(), Ok("zwei\nZeilen für 日本"));
+    assert_eq!(k.lock().unwrap().seen, ["Control 0", "v 2", "Control 1"]);
+    // Nothing is selected: nothing is copied, and what was there is still there.
+    assert_eq!(e.command(6554, "copy").as_deref(), Ok(""));
+    assert_eq!(e.command(6554, "clipboard").as_deref(), Ok("zwei\nZeilen für 日本"));
+    k.lock().unwrap().selected = "a".into();
+    for _ in 0..2 { assert_eq!(e.command(6554, "copy").as_deref(), Ok("a"), "the same again as well"); }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -229,8 +322,8 @@ fn an_emulator_has_a_screen_and_keys_and_none_of_apksims_controls() {
     crate::beside::tests::settle(&mut rt);
     let n = mock.sent().len();
     assert!(!rt.state.pick_mode);
-    for gone in ["nav-restart", "nav-resume", "nav-pick", "tab-inspect", "tab-device", "tab-debug", "pane-inspect"] { assert!(rt.find(gone).is_none(), "{gone}"); }
-    for there in ["nav-back", "nav-recents", "pane-emulator"] { assert!(rt.find(there).is_some(), "{there}"); }
+    for gone in ["nav-restart", "nav-resume", "nav-pick", "tab-inspect", "tab-device", "pane-inspect"] { assert!(rt.find(gone).is_none(), "{gone}"); }
+    for there in ["nav-back", "nav-recents", "nav-rotate", "tab-debug", "pane-emulator"] { assert!(rt.find(there).is_some(), "{there}"); }
     click(&mut rt, "nav-recents");
     rt.update(|s, _| { s.refresh_view(); s.press((10.0, 10.0), (270.0, 585.0)); s.release((10.0, 10.0), (10.0, 10.0), (270.0, 585.0)); });
     // Nothing is asked of it that only an apksim can answer.
@@ -241,6 +334,109 @@ fn an_emulator_has_a_screen_and_keys_and_none_of_apksims_controls() {
     rt.update(|s, _| { s.tab = crate::model::Tab::Inspect; s.select(7400); });
     crate::beside::tests::settle(&mut rt);
     assert!(rt.find("pane-inspect").is_some() && rt.find("nav-pick").is_some());
+}
+
+/// The window with the emulator in it and selected.
+fn selected() -> (rune::Runtime<crate::model::State>, Arc<crate::mock::Mock>) {
+    let (mut rt, mock) = window();
+    mock.emulator(true);
+    rt.update(|s, _| { s.refresh_instances(); s.select(crate::mock::EMULATOR); });
+    crate::beside::tests::settle(&mut rt);
+    (rt, mock)
+}
+
+#[test]
+fn its_settings_are_shown_and_changed_in_the_panel() {
+    let (mut rt, mock) = selected();
+    let n = mock.sent().len();
+    click(&mut rt, "turn-right");
+    assert_eq!((rt.state.dev.turn, rt.state.dev.size), (Some(3), Some((585, 270))));
+    click(&mut rt, "nav-rotate");
+    assert_eq!(rt.state.dev.turn, Some(0), "turned already, it is set upright");
+    std::thread::sleep(Duration::from_millis(450)); // not a double click
+    click(&mut rt, "nav-rotate");
+    click(&mut rt, "charging");
+    assert_eq!(rt.state.dev.battery, Some(device::Battery { level: 80, charging: false }));
+    rt.update(|s, _| (s.virtuals.place_open, s.virtuals.place) = (true, rune::TextEdit::new("here")));
+    crate::beside::tests::settle(&mut rt);
+    click(&mut rt, "place-set");
+    assert!(rt.find("place-error").is_some());
+    rt.update(|s, _| s.virtuals.place = rune::TextEdit::new("-23.5505 -46.6333"));
+    std::thread::sleep(Duration::from_millis(450));
+    click(&mut rt, "place-set");
+    assert!(rt.find("place-error").is_none() && rt.state.dev.place == Some((-23.5505, -46.6333)));
+    assert_eq!(mock.sent()[n..], ["rotate right", "rotate upright", "rotate left", "battery charging off", "location -23.5505, -46.6333"]);
+    // Until Android is up there is nothing to set.
+    mock.emulator(false);
+    rt.update(|s, _| s.refresh_view());
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("turn-left").is_none() && rt.find("clip-paste").is_none() && rt.find("emulator-open").is_some());
+}
+
+#[test]
+fn a_clipboards_text_stays_out_of_the_log() {
+    let (mut rt, mock) = selected();
+    let port = crate::mock::EMULATOR;
+    rt.update(|s, _| { view::pasted(s, port, "geheim", false); view::pasted(s, port, "auch", true); view::pasted(s, port, "", true); });
+    assert_eq!(mock.sent().iter().filter(|c| c.starts_with("paste ")).collect::<Vec<_>>(), ["paste geheim", "paste auch"]);
+    click(&mut rt, "clip-copy");
+    assert_eq!(rt.state.virtuals.copied.take().as_deref(), Some("auch"));
+    let log: Vec<_> = rt.state.log.iter().map(|l| (l.cmd.as_str(), l.reply.clone())).collect();
+    assert_eq!(log, [("paste", Ok("ok".into())), ("clipboard", Ok("4 characters".into()))]);
+}
+
+#[test]
+fn command_is_control_for_the_app_in_the_phone() {
+    use rune::{Key, KeyEvent, Mods};
+    let press = |rt: &mut rune::Runtime<crate::model::State>, c, shift| { rt.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, shift, ..Mods::default() } }); rt.frame(0.02); };
+    let (mut rt, mock) = selected();
+    let n = mock.sent().len();
+    press(&mut rt, 'c', false);
+    assert_eq!(mock.sent().len(), n, "its screen has not got the focus");
+    crate::tests::tap(&mut rt, "screen");
+    let n = mock.sent().len();
+    for (c, shift) in [('a', false), ('c', false), ('x', false), ('z', false), ('c', true), ('k', false)] { press(&mut rt, c, shift); }
+    let sent = mock.sent()[n..].iter().filter(|c| *c != "info").cloned().collect::<Vec<_>>();
+    assert_eq!(sent, ["select-all", "copy", "cut", "undo"]);
+    // apksim has no such thing.
+    rt.update(|s, _| s.select(7400));
+    crate::beside::tests::settle(&mut rt);
+    crate::tests::tap(&mut rt, "screen");
+    press(&mut rt, 'x', false);
+    assert_eq!(mock.sent().iter().filter(|c| *c == "cut").count(), 1);
+}
+
+#[test]
+fn its_log_is_that_of_the_app_in_front() {
+    let (mut rt, mock) = selected();
+    let until = |rt: &mut rune::Runtime<crate::model::State>, what: &str, ok: &dyn Fn(&crate::model::State) -> bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !ok(&rt.state) { assert!(Instant::now() < end, "{what}"); std::thread::sleep(Duration::from_millis(5)); rt.update(|s, _| { s.drain(); }); }
+        crate::beside::tests::settle(rt);
+    };
+    let logs = |mock: &crate::mock::Mock| mock.sent().into_iter().filter(|c| c.starts_with("logcat ")).collect::<Vec<_>>();
+    mock.front_app(None);
+    click(&mut rt, "tab-debug");
+    assert!(rt.find("log-empty").is_some() && rt.find("part-events").is_none() && logs(&mock).is_empty());
+    mock.front_app(Some("com.example.one"));
+    rt.update(|s, _| { s.now += 5.0; crate::debug::tick(s); });
+    until(&mut rt, "the app's log", &|s| s.debug.log.log.len() == 4);
+    assert_eq!((rt.state.debug.log.log.apk.as_str(), logs(&mock)), ("com.example.one", vec!["logcat com.example.one 0".to_owned()]));
+    // It has crashed to the home screen: its last lines are what one wants to see.
+    mock.front_app(None);
+    rt.update(|s, _| { s.now += 5.0; crate::debug::tick(s); });
+    assert_eq!((rt.state.debug.log.log.len(), logs(&mock).len()), (4, 1));
+    mock.front_app(Some("com.example.two"));
+    rt.update(|s, _| { s.now += 5.0; crate::debug::tick(s); });
+    until(&mut rt, "the other's", &|s| s.debug.log.log.apk == "com.example.two" && s.debug.log.log.len() == 4);
+    click(&mut rt, "log-all");
+    until(&mut rt, "all", &|s| s.debug.log.log.len() == 6);
+    assert_eq!(logs(&mock)[1..], ["logcat com.example.two 0", "logcat - 0"]);
+    // Out of sight, nothing is read; back again, only what is new.
+    click(&mut rt, "tab-emulator");
+    assert!(!rt.state.debug.log.reading());
+    click(&mut rt, "tab-debug");
+    assert_eq!(logs(&mock)[3], "logcat - 1798483839480000000");
 }
 
 /// Launches a file in the device `Pixel 9`, which runs or not.
@@ -458,4 +654,93 @@ fn real_emulator_opens_apps() {
     std::fs::remove_file(&text).unwrap();
     open(&apk, Some(&package)).unwrap();
     assert!(e.look(port).is_some());
+}
+
+/// An app with a plain text field (`EditText`) is in front. Not the sample app: the Compose field in it loses letters
+/// near a paste when they come fast, though Android gets all of them.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_turns_copies_and_is_set() {
+    let (e, port) = real();
+    let adb = crate::manage::adb::server();
+    let sh = |line: &str| crate::manage::adb::shell(adb, port, line).unwrap();
+    let rest = |ms| std::thread::sleep(Duration::from_millis(ms));
+    // Six times as fast as anyone types.
+    let go = |c: &str| { rest(10); e.command(port, c).unwrap_or_else(|why| panic!("{c}: {why}")) };
+    let tap = |x: i32, y: i32| { go(&format!("touch down {x} {y}")); go(&format!("touch up {x} {y}")); rest(500); };
+    let app = e.front(port).unwrap().expect("open an app with a text field first");
+    sh(&format!("am force-stop {0}; am start -W -n $(cmd package resolve-activity --brief {0} | tail -1)", app.package));
+    // Where the search field is in the picture, whichever way it is turned.
+    let field = || {
+        let xml = sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
+        let at = xml.split("<node ").find(|n| n.contains("android.widget.EditText")).unwrap_or_else(|| panic!("no field: {xml}")).to_owned();
+        let of = |k: &str| at.split(&format!(" {k}=\"")).nth(1).unwrap().split('"').next().unwrap().to_owned();
+        let n: Vec<i32> = of("bounds").split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
+        ((n[0] + n[2]) / 2, (n[1] + n[3]) / 2, of("text"))
+    };
+    // From here on it is known which way up the picture is.
+    go("rotate upright");
+    rest(2500);
+    e.screenshot(port).unwrap();
+    for (way, (w, h)) in [("left", (2340, 1080)), ("right", (2340, 1080)), ("upright", (1080, 2340))] {
+        go(&format!("rotate {way}"));
+        let end = Instant::now() + Duration::from_secs(5);
+        while { let s = e.screenshot(port).unwrap(); (s.w, s.h) != (w, h) } { assert!(Instant::now() < end, "it does not turn {way}"); rest(50); }
+        rest(1500); // the app turns after its device
+        let (x, y, _) = field();
+        tap(x, y);
+        if way == "upright" { for word in ["áÁéÉíÍóÓúÚ", "äÄöÖüÜåÅøØ", "æÆñÑçÇðÐþÞ", "ß§©¢®µ¤£€¡", "¹²³¿«¶°×÷¥…", "àèìòùÀÈÌÒÙ", "âêîôûÂÊÎÔÛ", "ëïÿËÏãõÃÕýÝ"] {
+            go("select-all");
+            go("key DEL");
+            for c in word.chars() { go(&format!("type {c}")); }
+            rest(300);
+            assert_eq!(field().2, word);
+        } }
+        go("select-all");
+        go("key DEL");
+        for c in ["Z", "ü", "r", "i", "c", "h", " ", "日本", ",", " ", "ç", "a", " ", "v", "a", "?"] { go(&if c == " " { "key SPACE".to_owned() } else { format!("type {c}") }); }
+        rest(300);
+        assert_eq!(field().2, "Zürich 日本, ça va?", "turned {way}, field at {x}, {y}");
+        go("select-all");
+        rest(300);
+        for _ in 0..2 {
+            let t = Instant::now();
+            let got = go("copy");
+            println!("turned {way}, copied in {:?}", t.elapsed());
+            assert_eq!(got, "Zürich 日本, ça va?");
+        }
+        go("key MOVE_HOME"); go("type ("); go("key MOVE_END"); go("type )");
+        rest(300);
+        assert_eq!(field().2, "(Zürich 日本, ça va?)");
+        go("key DEL"); go("key MOVE_HOME"); go("key FORWARD_DEL");
+        rest(300);
+        assert_eq!(go("copy"), "", "nothing is selected");
+        assert_eq!(go("clipboard"), "Zürich 日本, ça va?");
+        go("select-all");
+        assert_eq!(go("cut"), "Zürich 日本, ça va?");
+        go("paste zwei"); go("paste mal");
+        rest(300);
+        assert_eq!(field().2, "zweimal");
+    }
+
+    let was = e.look(port).unwrap();
+    for c in ["battery 15", "battery charging off", "location 48.8584, 2.2945"] { go(c); }
+    rest(1500);
+    let said = sh("dumpsys battery");
+    assert!(said.contains("level: 15") && said.contains("AC powered: false") && said.contains("status: 3"), "{said}");
+    let dev = e.look(port).unwrap();
+    assert_eq!((dev.battery, dev.place), (Some(device::Battery { level: 15, charging: false }), Some((48.8584, 2.2945))));
+    let b = was.battery.unwrap();
+    go(&format!("battery {}", b.level)); go(&format!("battery charging {}", if b.charging { "on" } else { "off" }));
+
+    // Its log, from two programs of which one is the app.
+    for (of, others) in [(Some(&app), false), (None, true)] {
+        let mut log = e.logcat(port, of, 0).unwrap();
+        log.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+        let (mut raw, mut chunk) = (vec![], [0; 65536]);
+        while raw.len() < 4_000_000 { match log.read(&mut chunk) { Ok(n) if n > 0 => raw.extend_from_slice(&chunk[..n]), _ => break } }
+        let lines: Vec<_> = String::from_utf8_lossy(&raw).lines().filter_map(logcat::parse).collect();
+        println!("{} lines{}", lines.len(), if others { " in all" } else { " of the app" });
+        assert!(!lines.is_empty() && lines.iter().any(|l| l.tag == "ActivityTaskManager") == others);
+    }
 }

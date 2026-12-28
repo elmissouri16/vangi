@@ -249,8 +249,13 @@ fn real_rescue_starts_apps_that_fail_the_first_time() {
     }
     s.apk = Some(from.join("needs.apk"));
     crate::manage::launch(&mut s);
-    until(&mut s, "it is given up", |s| matches!(&s.note, Some(Err(e)) if e.contains("did not help")));
-    println!("needs.apk: {:?}", s.note);
+    let t = Instant::now(); // two launches, so longer than `until` waits
+    while !matches!(&s.note, Some(Err(e)) if e.contains("did not help")) {
+        assert!(t.elapsed() < Duration::from_secs(30), "never given up: {:?}", s.note);
+        std::thread::sleep(Duration::from_millis(50));
+        s.drain();
+    }
+    println!("needs.apk: given up after {:?}: {:?}", t.elapsed(), s.note);
 }
 
 fn until_up(s: &mut State, says: &str) {

@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::beside::{Kept, Phone};
 use crate::ctl::{Backend, Trouble};
+use crate::emulator::device::Battery;
 use crate::feed::{Feed, Link};
 use crate::queue::{Job, Kind, Queue};
 use crate::skin::{self, Skin, SkinInfo};
@@ -176,6 +177,10 @@ pub struct Dev {
     pub rebuilt: Option<Result<String, String>>,
     /// The memory warning last sent, or how that failed.
     pub memory: Option<Result<String, String>>,
+    /// Of an emulator: how far its picture is turned, in quarters; its battery; and where it is.
+    pub turn: Option<u8>,
+    pub battery: Option<Battery>,
+    pub place: Option<(f64, f64)>,
     /// An emulator whose Android is not up yet.
     pub booting: bool,
     /// Who may change anything (`claim status`): `free`, `owned` by this window, or `busy` with another program.
@@ -594,9 +599,9 @@ impl State {
     }
 
     /// Whether this tab can be seen, so that what it shows has to be read.
-    pub fn on_show(&self, tab: Tab) -> bool { self.panel && self.tab == tab && !(self.emulated() && tab != Tab::Log) }
+    pub fn on_show(&self, tab: Tab) -> bool { self.panel && self.tab == tab && !(self.emulated() && !matches!(tab, Tab::Log | Tab::Debug)) }
 
-    /// Whether the selected one is Google's emulator, which has a screen, fingers and keys and none of the rest.
+    /// Whether the selected one is Google's emulator, which has a screen, fingers and keys, and little of the rest.
     pub fn emulated(&self) -> bool { self.current().is_some_and(|i| i.emulated) }
 
     fn is_mine(&self, link: &Arc<Link>) -> bool { self.stream.as_ref().is_some_and(|s| Arc::ptr_eq(&s.link, link)) }
@@ -784,7 +789,7 @@ impl State {
     }
 
     /// Input from the screen: like `send`, but only failures reach the log.
-    fn input(&mut self, cmd: String) {
+    pub(crate) fn input(&mut self, cmd: String) {
         // It would only be refused, key by key; the panel says so.
         let Some(port) = self.selected.filter(|_| !crate::manage::busy(self)) else { return };
         self.enqueue(port, cmd, Kind::Input);
@@ -941,7 +946,7 @@ impl State {
                     _ => false,
                 }
             }
-            Msg::Done { port, cmd, res, quiet } => {
+            Msg::Done { port, cmd, mut res, quiet } => {
                 if res.is_ok() && self.selected == Some(port) { self.remember(&cmd); }
                 let refused = res.as_ref().is_err_and(|e| crate::manage::refused(e));
                 if refused && self.selected == Some(port) { self.dev.lease = Some("busy".into()); }
@@ -951,6 +956,7 @@ impl State {
                 if let (Some(level), true) = (cmd.strip_prefix("memory "), self.selected == Some(port)) {
                     self.dev.memory = Some(res.clone().map(|_| level.to_owned()));
                 }
+                let cmd = crate::emulator::view::done(self, port, cmd, &mut res, quiet);
                 if told { self.log.push(LogLine { cmd, reply: res }); }
                 if self.selected == Some(port) {
                     if quiet { self.next_poll = self.next_poll.min(self.now + ASK_SECS); }
@@ -1084,6 +1090,7 @@ impl State {
             "animscale" => self.dev.anim = arg,
             // Gone at once, so that a second click cannot answer the request after it unseen.
             "permission" if matches!(arg.as_deref(), Some("allow" | "deny")) => self.dev.waiting.clear(),
+            "rotate" | "battery" | "location" => crate::emulator::view::remember(self, verb, cmd[verb.len()..].trim()),
             "lock" | "home" => self.dev.behind = Some(verb.to_owned()),
             "unlock" | "resume" => { self.dev.behind = None; self.start_stream(); }
             _ => {}

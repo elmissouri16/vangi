@@ -10,6 +10,8 @@ use std::sync::atomic::AtomicBool;
 
 use crate::ctl::Backend;
 use crate::emulator::apps::{Refusal, Step};
+use crate::emulator::device::{self, Battery};
+use crate::emulator::logcat::App;
 use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
@@ -29,7 +31,14 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone> }
+
+/// What the emulator is set to, its clipboard, and the app in front of it.
+struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
+
+impl Default for Phone {
+    fn default() -> Self { Phone { turn: 0, battery: Battery { level: 80, charging: true }, place: (37.421998, -122.084), clipboard: String::new(), front: Some(App { package: "dev.apksim.composeapp".into(), uid: 10112 }) } }
+}
 
 impl Mock {
     pub fn new() -> Self {
@@ -40,6 +49,7 @@ impl Mock {
             copies: Mutex::default(),
             leases: Mutex::default(),
             emulators: Mutex::default(),
+            phone: Mutex::default(),
         }
     }
 
@@ -48,6 +58,10 @@ impl Mock {
 
     /// One of the two virtual devices runs in Google's emulator, and whether its Android is up yet.
     pub fn emulator(&self, up: bool) { *self.emulators.lock().unwrap() = (true, up); }
+
+    /// Another app comes to the front in the emulator, or none.
+    #[cfg(test)]
+    pub fn front_app(&self, package: Option<&str>) { self.phone.lock().unwrap().front = package.map(|p| App { package: p.into(), uid: 10113 }); }
 
     /// This simulator runs the same app as the first one.
     pub fn copy(&self, port: u16) { self.copies.lock().unwrap().push(port); }
@@ -61,6 +75,22 @@ impl Mock {
     /// Every command the UI has sent, in order, for tests.
     #[cfg(test)]
     pub fn sent(&self) -> Vec<String> { self.sent.lock().unwrap().clone() }
+}
+
+impl Mock {
+    fn phone(&self, cmd: &str) -> Result<String, String> {
+        let mut p = self.phone.lock().unwrap();
+        let (verb, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        match verb {
+            "rotate" => p.turn = device::TURNS.iter().find(|t| t.0 == rest).ok_or("not understood")?.1,
+            "battery" => match rest.strip_prefix("charging ") { Some(on) => p.battery.charging = on == "on", None => p.battery.level = rest.parse().map_err(|_| "not understood")? },
+            "location" => p.place = device::place(rest).ok_or("not understood")?,
+            "paste" => p.clipboard = rest.to_owned(),
+            "copy" | "cut" | "clipboard" => return Ok(p.clipboard.clone()),
+            _ => {}
+        }
+        Ok("ok".into())
+    }
 }
 
 impl Dev {
@@ -91,7 +121,16 @@ impl Backend for Mock {
 
     fn look(&self, port: u16) -> Option<Option<crate::model::Dev>> {
         let (_, up) = *self.emulators.lock().unwrap();
-        (port == EMULATOR).then(|| Some(crate::model::Dev { device: Some(if up { "Android 16" } else { "Starting…" }.into()), size: Some((270, 585)), booting: !up, ..Default::default() }))
+        let p = self.phone.lock().unwrap();
+        (port == EMULATOR).then(|| Some(crate::model::Dev { device: Some(if up { "Android 16" } else { "Starting…" }.into()), size: Some(if p.turn % 2 == 1 { (585, 270) } else { (270, 585) }), booting: !up,
+            turn: Some(p.turn), battery: up.then_some(p.battery), place: up.then_some(p.place), ..Default::default() }))
+    }
+
+    fn front(&self, _: u16) -> Result<Option<App>, String> { Ok(self.phone.lock().unwrap().front.clone()) }
+
+    fn logcat(&self, _: u16, of: Option<&App>, after: u64) -> Result<std::net::TcpStream, String> {
+        self.sent.lock().unwrap().push(format!("logcat {} {after}", of.map_or("-", |a| &a.package)));
+        crate::debug::mock_logcat(of.is_none())
     }
 
     fn virtuals(&self) -> Vec<Virtual> {
@@ -116,7 +155,7 @@ impl Backend for Mock {
 
     fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
         self.sent.lock().unwrap().push(cmd.to_owned());
-        if port == EMULATOR { if cmd == "quit" { self.emulators.lock().unwrap().0 = false; } return Ok("ok".into()); }
+        if port == EMULATOR { if cmd == "quit" { self.emulators.lock().unwrap().0 = false; } return self.phone(cmd); }
         if let Some(r) = crate::manage::mock_lease(self.leases.lock().unwrap().entry(port).or_default(), cmd) { return r; }
         let mut w = cmd.split_whitespace();
         let (verb, arg) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
@@ -207,7 +246,11 @@ impl Backend for Mock {
     }
 
     fn screenshot(&self, i: &Instance) -> Result<Shot, String> {
-        Ok(draw(self.dev.lock().unwrap().entry(i.port).or_insert_with(|| Dev::of(i.port))))
+        let shot = draw(self.dev.lock().unwrap().entry(i.port).or_insert_with(|| Dev::of(i.port)));
+        if i.port != EMULATOR || self.phone.lock().unwrap().turn == 0 { return Ok(shot); }
+        // On its left side, with an app that does not turn: what was at the top is at the left.
+        let px = (0..shot.w).flat_map(|y| (0..shot.h).map(move |x| (shot.w - 1 - y, x))).flat_map(|(x, y)| { let at = ((y * shot.w + x) * 4) as usize; shot.rgba[at..at + 4].iter().copied() }).collect();
+        Ok(Shot::new(shot.h, shot.w, px))
     }
 
     fn apksim(&self, args: &[&str]) -> Result<String, String> {

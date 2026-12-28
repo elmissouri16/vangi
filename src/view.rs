@@ -175,7 +175,8 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
     let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
         .child(chip(t, dark, "nav-back".into(), "Back", false, |s| s.send("back")))
         .child(chip(t, dark, "nav-home".into(), "Home", s.dev.behind.as_deref() == Some("home"), |s| s.send("home")))
-        .children(if s.emulated() { vec![chip(t, dark, "nav-recents".into(), "Recents", false, |s| s.send("recents"))] } else { vec![
+        .children(if s.emulated() { vec![chip(t, dark, "nav-recents".into(), "Recents", false, |s| s.send("recents")),
+            chip(t, dark, "nav-rotate".into(), "Rotate", s.dev.turn.is_some_and(|n| n > 0), |s| s.send(if s.dev.turn == Some(0) { "rotate left" } else { "rotate upright" }))] } else { vec![
             chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")),
             chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")),
             chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode)] })
@@ -294,7 +295,10 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
         .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel_over(port, (e.x, e.y), e.dy, size); true })
         .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| { s.select(port); s.magnify(&e, size) })
         // In its own window what is typed is for it, whichever has been selected since.
-        .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| { if s.detached.has(port) && !key_commands(k).is_empty() { s.select(port); } s.key(k) });
+        .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| {
+            if s.detached.has(port) && (!key_commands(k).is_empty() || crate::emulator::view::shortcut(k)) { s.select(port); }
+            s.key(k) || crate::emulator::view::key(s, k, tx)
+        });
     if let (true, Some((_, a)), Some(b)) = (p.on, s.touch, s.second) {
         for (key, p) in [("finger-1", a), ("finger-2", b)] {
             screen = screen.child(el().key(key).absolute(p.0 as f32 * k - 11.0, p.1 as f32 * k - 11.0).size(22.0, 22.0).radius(11.0)
@@ -395,14 +399,14 @@ fn panel(s: &State, ui: Ui) -> El {
     } else {
         let (key, pane) = match s.tab {
             Tab::Log => ("pane-log", log(s, ui)),
-            _ if s.emulated() => ("pane-emulator", crate::emulator::view::panel(s, ui)),
+            _ if s.emulated() && s.tab != Tab::Debug => ("pane-emulator", crate::emulator::view::panel(s, ui)),
             Tab::Device => ("pane-device", crate::settings::view(s, ui)),
             Tab::App => ("pane-manage", crate::manage::view(s, ui)),
             Tab::Inspect => ("pane-inspect", crate::inspect::view(s, ui)),
             Tab::Debug => ("pane-debug", crate::debug::view(s, ui)),
         };
         // These may be long, so they show only the rows in sight and scroll themselves.
-        if s.tab == Tab::Log || !s.emulated() && matches!(s.tab, Tab::Inspect | Tab::Debug) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
+        if matches!(s.tab, Tab::Log | Tab::Debug) || !s.emulated() && s.tab == Tab::Inspect { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
         col().key(key).w_full().child(pane)
     };
     frame

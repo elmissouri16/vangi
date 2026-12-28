@@ -14,7 +14,7 @@ shows the live screen, and drives the instance over its `--control` channel:
 - **Debug**: the app's log, events and failed requests, recordings, and instrumented tests.
 - **Log**: every command sent and what apksim answered.
 
-Google's Android Emulator can stand beside them, for its screen, touch and keys: see [below](#googles-android-emulator).
+Google's Android Emulator can stand beside them, with its screen, apps, settings and log: see [below](#googles-android-emulator).
 
 ## Run
 
@@ -103,14 +103,24 @@ first. Launch, the recent APKs and dropped files then all go there, until **Run 
 device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,
 the sidebar offers **Open in** a virtual device under the reason. An app that crashes within four seconds says why.
 
+**Its panel:**
+
+- **Device:** turn it upright, left or right (**Rotate** under the screen does the same), battery level, charging, and location: a city
+  or your own `latitude, longitude`. All of it is read back from the device.
+- **Clipboard:** click the phone, then ⌘C, ⌘X and ⌘V work between it and the Mac, ⌘A and ⌘Z inside it. The buttons do the same. Nothing
+  is shared until you ask, and what you copy is not written to the log. Up to 200,000 characters.
+- **App Log:** the log of the app in front, following along when that changes, or **Everything**; with search, level, pause and clear.
+
+Accented letters are typed as keys. Other scripts and emoji go through the phone's clipboard.
+
 - **Names:** one that nobody named goes by its Android, "Android 14 Emulator", with its id under it or in its tooltip.
 - **It is a whole Android**, so it costs more than an apksim: 14 to 50 seconds to start and about 2 GB of memory. At rest it
   uses a few percent of one core.
 - **One started elsewhere** is listed and says that its owner keeps control. Quit it there and start it here.
 - **Devices for automated tests** ("ATD" images) have no home screen. They stay blank until an app is opened, and one that was open
   before Android had fully started has to be opened again.
-- **Not yet:** apps in several files (`.apks`, `.xapk`), settings, the clipboard, turning the device, and typing
-  anything but plain English letters, digits and signs.
+- **Location:** Android itself gives apps in the background a new place only every half hour.
+- **Not yet:** apps in several files (`.apks`, `.xapk`). The inspector, network conditions and recordings are for apksim's simulators.
 
 ## adb
 
@@ -134,6 +144,8 @@ APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 rea
 The emulator checks install and erase apps, so they take only the running device named in `APKSIM_UI_REAL_AVD`, started with
 `-grpc-use-token` and with `dev.apksim.composeapp` open in it: `cargo test -- --ignored --test-threads=1 real_emulator`. They also need
 `APKSIM_UI_REAL_OTHER_KEY`, the same APK signed with another key, and `APKSIM_UI_REAL_ELSEWHERE`, an app that only Android runs.
+`real_emulator_turns_copies_and_is_set` is run by itself, with an app in front that has a plain Android text field (`EditText`): the
+sample app's own search field loses letters typed right after a paste.
 
 The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

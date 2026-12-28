@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::manage::launch::Failure;
 use crate::feed::Feed;
 use crate::emulator::apps::{Refusal, Step};
+use crate::emulator::logcat::App;
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
@@ -70,6 +71,10 @@ pub trait Backend: Send + Sync {
     fn start(&self, args: &[String], _failed: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> { self.launch(args.last().map_or("", String::as_str)) }
     /// The write lease that connections to this port are to use, or none.
     fn hold(&self, _port: u16, _lease: Option<String>) {}
+    /// The app in front in an emulator, unless that is Android's own.
+    fn front(&self, _port: u16) -> Result<Option<App>, String> { Err("no Android Emulator".into()) }
+    /// An emulator's log, as `logcat` writes it: this app's, or all of it, from the line with the time `after` on.
+    fn logcat(&self, _port: u16, _of: Option<&App>, _after: u64) -> Result<TcpStream, String> { Err("no Android Emulator".into()) }
     /// The virtual devices Google's emulator could run here.
     fn virtuals(&self) -> Vec<Virtual> { vec![] }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.

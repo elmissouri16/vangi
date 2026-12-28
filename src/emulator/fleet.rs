@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::Emulators;
 use super::apps::{self, Refusal, Step};
+use super::logcat::App;
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::Feed;
@@ -54,6 +55,8 @@ impl Backend for Fleet {
     fn screenshot(&self, i: &Instance) -> Result<Shot, String> { if i.emulated { self.emulators.screenshot(i.port) } else { self.sims.screenshot(i) } }
     fn watch(&self, i: &Instance, feed: &Feed) -> Result<(), String> { if i.emulated { self.emulators.watch(i.port, feed) } else { self.sims.watch(i, feed) } }
     fn trouble(&self, port: u16) -> Option<Trouble> { if self.emulators.has(port) { self.emulators.trouble(port) } else { self.sims.trouble(port) } }
+    fn front(&self, port: u16) -> Result<Option<App>, String> { self.emulators.front(port) }
+    fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
     fn virtuals(&self) -> Vec<Virtual> { virt::list() }
     fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         // Those of others are left as they are: a test may count on it.
