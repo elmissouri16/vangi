@@ -63,7 +63,7 @@ impl Fake {
             while self.mode.load(Ordering::SeqCst) == HANG { std::thread::sleep(Duration::from_millis(5)); }
             let answer = match line.strip_prefix("shot ") {
                 Some(file) => {
-                    let p = self.mock.screenshot(&Instance { pid: 0, port: 7400, apk: String::new(), device: String::new(), owner: String::new(), dir: PathBuf::new() }).unwrap();
+                    let p = self.mock.screenshot(&Instance { pid: 0, port: 7400, apk: String::new(), device: String::new(), owner: String::new(), dir: PathBuf::new(), emulated: false }).unwrap();
                     let mut enc = png::Encoder::new(std::fs::File::create(file).unwrap(), p.w, p.h);
                     enc.set_color(png::ColorType::Rgba);
                     enc.write_header().unwrap().write_image_data(&p.rgba).unwrap();

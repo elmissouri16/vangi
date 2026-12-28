@@ -1,0 +1,48 @@
+//! apksim's simulators and Google's emulators as one: what is asked of a port goes to whichever is there.
+
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::Child;
+
+use super::Emulators;
+use super::virt::{self, Virtual};
+use crate::ctl::{Backend, Live, Trouble};
+use crate::feed::Feed;
+use crate::manage::launch::Failure;
+use crate::model::{Dev, Instance, Shot};
+use crate::skin::SkinInfo;
+
+pub struct Fleet { sims: Live, emulators: Emulators }
+
+impl Fleet { pub fn new() -> Self { Fleet { sims: Live::new(), emulators: Emulators::default() } } }
+
+impl Backend for Fleet {
+    fn instances(&self) -> Vec<Instance> { let mut all = self.sims.instances(); all.extend(self.emulators.instances()); all }
+    fn command(&self, port: u16, cmd: &str) -> Result<String, String> { if self.emulators.has(port) { self.emulators.command(port, cmd) } else { self.sims.command(port, cmd) } }
+    fn ask(&self, port: u16, cmds: &[&str]) -> Vec<Result<String, String>> {
+        if self.emulators.has(port) { cmds.iter().map(|c| self.emulators.command(port, c)).collect() } else { self.sims.ask(port, cmds) }
+    }
+    fn look(&self, port: u16) -> Option<Option<Dev>> { self.emulators.has(port).then(|| self.emulators.look(port)) }
+    fn screenshot(&self, i: &Instance) -> Result<Shot, String> { if i.emulated { self.emulators.screenshot(i.port) } else { self.sims.screenshot(i) } }
+    fn watch(&self, i: &Instance, feed: &Feed) -> Result<(), String> { if i.emulated { self.emulators.watch(i.port, feed) } else { self.sims.watch(i, feed) } }
+    fn trouble(&self, port: u16) -> Option<Trouble> { if self.emulators.has(port) { self.emulators.trouble(port) } else { self.sims.trouble(port) } }
+    fn virtuals(&self) -> Vec<Virtual> { virt::list() }
+    fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        // Those of others are left as they are: a test may count on it.
+        if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }
+        virt::start(id, failed)
+    }
+
+    // apksim's alone.
+    fn launch(&self, apk: &str) -> Result<String, String> { self.sims.launch(apk) }
+    fn open(&self, port: u16) -> Result<TcpStream, String> { self.sims.open(port) }
+    fn apksim(&self, args: &[&str]) -> Result<String, String> { self.sims.apksim(args) }
+    fn spawn(&self, args: &[&str]) -> Result<Child, String> { self.sims.spawn(args) }
+    fn state(&self) -> Option<PathBuf> { self.sims.state() }
+    fn skins(&self) -> Result<Vec<SkinInfo>, String> { self.sims.skins() }
+    fn skin_picture(&self, s: &SkinInfo) -> Result<Shot, String> { self.sims.skin_picture(s) }
+    fn program(&self) -> Result<PathBuf, String> { self.sims.program() }
+    fn running(&self, i: &Instance) -> bool { self.sims.running(i) }
+    fn start(&self, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> { self.sims.start(args, failed) }
+    fn hold(&self, port: u16, lease: Option<String>) { self.sims.hold(port, lease); }
+}

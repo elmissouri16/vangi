@@ -8,11 +8,14 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::ctl::Backend;
+use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
 
 const W: u32 = 540;
 const H: u32 = 1170;
+/// The console port of the emulator, when there is one.
+pub const EMULATOR: u16 = 5554;
 
 #[derive(Clone)]
 struct Dev { dark: bool, device: String, font: String, locale: String, behind: &'static str, scroll: i32, finger: Option<i32>,
@@ -24,7 +27,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)> }
 
 impl Mock {
     pub fn new() -> Self {
@@ -34,11 +37,15 @@ impl Mock {
             gone: Mutex::default(),
             copies: Mutex::default(),
             leases: Mutex::default(),
+            emulators: Mutex::default(),
         }
     }
 
     /// Another program takes control of a simulator, or gives it up.
     pub fn others(&self, port: u16, control: bool) { self.leases.lock().unwrap().insert(port, control.then_some(false)); }
+
+    /// One of the two virtual devices runs in Google's emulator, and whether its Android is up yet.
+    pub fn emulator(&self, up: bool) { *self.emulators.lock().unwrap() = (true, up); }
 
     /// This simulator runs the same app as the first one.
     pub fn copy(&self, port: u16) { self.copies.lock().unwrap().push(port); }
@@ -66,7 +73,7 @@ impl Dev {
 impl Default for Mock { fn default() -> Self { Self::new() } }
 
 fn inst(pid: u32, port: u16, apk: &str, device: &str, owner: &str) -> Instance {
-    Instance { pid, port, apk: apk.into(), device: device.into(), owner: owner.into(), dir: PathBuf::from("/nonexistent") }
+    Instance { pid, port, apk: apk.into(), device: device.into(), owner: owner.into(), dir: PathBuf::from("/nonexistent"), emulated: false }
 }
 
 impl Backend for Mock {
@@ -76,11 +83,28 @@ impl Backend for Mock {
             inst(48377, 7401, "rn-demo-release.apk", "phone", ""),
             inst(48590, 7402, "flutter-gallery.apk", "tablet", "claude · session 3f9a"),
         ].into_iter().filter(|i| !self.gone.lock().unwrap().contains(&i.port))
-            .map(|i| if self.copies.lock().unwrap().contains(&i.port) { Instance { apk: "ComposeApp-debug.apk".into(), ..i } } else { i }).collect()
+            .map(|i| if self.copies.lock().unwrap().contains(&i.port) { Instance { apk: "ComposeApp-debug.apk".into(), ..i } } else { i })
+            .chain(self.emulators.lock().unwrap().0.then(|| Instance { dir: "/avd/pixel_9.avd".into(), emulated: true, ..inst(48900, EMULATOR, "Pixel 9", "Starting…", "") })).collect()
+    }
+
+    fn look(&self, port: u16) -> Option<Option<crate::model::Dev>> {
+        let (_, up) = *self.emulators.lock().unwrap();
+        (port == EMULATOR).then(|| Some(crate::model::Dev { device: Some(if up { "Android 16" } else { "Starting…" }.into()), size: Some((270, 585)), booting: !up, ..Default::default() }))
+    }
+
+    fn virtuals(&self) -> Vec<Virtual> {
+        [("pixel_9", "Pixel 9", false), ("tests", "Tests on API 34", true)].map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), dir: format!("/avd/{id}.avd").into(), bare }).into()
+    }
+
+    fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        if id != "pixel_9" { return Err("Running multiple emulators with the same AVD is an experimental feature".into()); }
+        self.emulator(false);
+        Ok(())
     }
 
     fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
         self.sent.lock().unwrap().push(cmd.to_owned());
+        if port == EMULATOR { if cmd == "quit" { self.emulators.lock().unwrap().0 = false; } return Ok("ok".into()); }
         if let Some(r) = crate::manage::mock_lease(self.leases.lock().unwrap().entry(port).or_default(), cmd) { return r; }
         let mut w = cmd.split_whitespace();
         let (verb, arg) = (w.next().unwrap_or(""), w.next().unwrap_or(""));

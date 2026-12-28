@@ -1,5 +1,6 @@
 //! A native console for apksim, built with Rune: running simulators, a live screen, device
-//! controls, a UI-tree inspector and a command log, all over apksim's `--control` channel.
+//! controls, a UI-tree inspector and a command log, all over apksim's `--control` channel. Google's
+//! emulators stand beside them with their screens and input.
 //!
 //! `cargo run` opens the window. Headless, with no simulator needed:
 //! `cargo run -- --snap out.png --scene device` (see `--list-scenes`).
@@ -10,6 +11,7 @@ mod beside;
 mod ctl;
 mod debug;
 mod detach;
+mod emulator;
 mod feed;
 mod ffi;
 mod inspect;
@@ -39,6 +41,15 @@ fn mocked(s: &mut State) {
     s.sync = true;
     s.auto = false;
     s.refresh_instances();
+}
+
+/// The same with one of Google's emulators running, and whether its Android is up.
+fn emulated(s: &mut State, up: bool) {
+    let mock = mock::Mock::new();
+    mock.emulator(up);
+    (s.backend, s.sync, s.auto) = (Arc::new(mock), true, false);
+    s.refresh_instances();
+    emulator::view::look(s);
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -188,6 +199,9 @@ fn main() {
             ("several", |s| { mocked(s); s.show_all(); let _ = s.backend.command(7402, "lock"); s.look_beside(); }),
             ("several-wide", |s| { mocked(s); s.show_all(); s.select(7401); (s.sidebar, s.panel) = (false, false); }),
             ("two", |s| { mocked(s); s.show_beside(7401); s.send("skin galaxy-s25"); s.manage.options_open = true; manage::scene(s, "recent"); }),
+            // Google's emulator beside them: running and selected, one that is starting, and one that would not.
+            ("emulator", |s| { emulated(s, true); s.select(mock::EMULATOR); }),
+            ("emulator-beside", |s| { emulated(s, false); s.show_beside(mock::EMULATOR); emulator::view::start(s, "tests".into()); }),
             ("no-sidebar", |s| { mocked(s); s.sidebar = false; }),
             ("no-panel", |s| { mocked(s); s.panel = false; }),
             ("drop", |s| { mocked(s); s.dropping = true; }),

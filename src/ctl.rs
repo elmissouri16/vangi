@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::manage::launch::Failure;
 use crate::feed::Feed;
-use crate::model::{Instance, Shot};
+use crate::emulator::virt::Virtual;
+use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
 use crate::token::{self, Token};
 
@@ -28,8 +29,8 @@ pub enum Trouble {
     Locked(String),
 }
 
-/// What the UI needs from apksim. `Live` is the real thing; `crate::mock::Mock` stands in for
-/// headless checks on a machine with no simulator.
+/// What the UI needs from apksim. `Live` is the real thing, `crate::emulator::fleet::Fleet` that and Google's
+/// emulators; `crate::mock::Mock` stands in for headless checks on a machine with no simulator.
 pub trait Backend: Send + Sync {
     fn instances(&self) -> Vec<Instance>;
     /// One control command, answered with the reply line (without its newline).
@@ -37,6 +38,8 @@ pub trait Backend: Send + Sync {
     /// Several questions at once, for the price of little more than one. Only for reads that are answered at
     /// once: if the connection breaks they are all asked again, and they are given up on after `READ_LIMIT`.
     fn ask(&self, port: u16, cmds: &[&str]) -> Vec<Result<String, String>> { cmds.iter().map(|c| self.command(port, c)).collect() }
+    /// The settings of one that is not an apksim, if this port is one's: they are not read with commands.
+    fn look(&self, _port: u16) -> Option<Option<Dev>> { None }
     fn screenshot(&self, inst: &Instance) -> Result<Shot, String>;
     fn launch(&self, apk: &str) -> Result<String, String>;
     /// Shows the instance's frames as it draws them, until the feed is stopped (`Ok`) or fails. Blocks:
@@ -66,6 +69,10 @@ pub trait Backend: Send + Sync {
     fn start(&self, args: &[String], _failed: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> { self.launch(args.last().map_or("", String::as_str)) }
     /// The write lease that connections to this port are to use, or none.
     fn hold(&self, _port: u16, _lease: Option<String>) {}
+    /// The virtual devices Google's emulator could run here.
+    fn virtuals(&self) -> Vec<Virtual> { vec![] }
+    /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.
+    fn start_virtual(&self, _id: &str, _failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> { Err("no Android Emulator".into()) }
 }
 
 pub const INSTALL: &str = "brew install aglose/apksim/apksim";
@@ -372,7 +379,7 @@ impl Backend for Live {
             if line.pid != pid { *line = Line { pid, ..Line::default() }; }
             line.apk = path;
             drop(lines);
-            Some(Instance { pid, port, apk, device, owner: get("owner"), dir: e.path() })
+            Some(Instance { pid, port, apk, device, owner: get("owner"), dir: e.path(), emulated: false })
         }).collect();
         found.sort_by_key(|i| i.pid);
         self.lines.lock().unwrap().retain(|port, _| found.iter().any(|i| i.port == *port));

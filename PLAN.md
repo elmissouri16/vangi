@@ -20,6 +20,7 @@ recorded under "Findings" below, not assumed.
 | 5. Testing and debugging | done |
 | 6. Shipping | done except signing for other Macs |
 | adb | done; not tried with Android Studio or Flutter |
+| Google's Android Emulator | step 1 done (screen and input); steps 2 and 3 not started |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -187,6 +188,26 @@ Findings from this phase:
 40. `--adb auto` is not in `adb devices` until `adb connect localhost:PORT`. `--adb emulator` lists itself.
 41. `adb install` and a force-stop change the process, not the port. The new one runs a copy, `cache/updates/ID/base.apk`.
 42. Debuggers cannot attach over it: `jdwp` fails.
+
+## Google's Android Emulator
+
+- [x] 1. Screen and input (`src/emulator/`): virtual devices in the sidebar, started without a window; live screen, fingers, wheel, keys;
+      side by side, own windows, quitting.
+- [ ] 2. Apps: launch an APK on either, and offer the emulator for one that apksim cannot run.
+- [ ] 3. Controls: clipboard, battery, location, logs, turning the device.
+
+Measured with emulator 37.3.10, Android 14 (API 34, ATD image), 1080×2340: 55 to 57 frames a second in a drag, about 5 ms from drawn to
+here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the first time; at rest 4 % of a core, and this app 0 %.
+
+44. A running emulator writes `~/Library/Caches/TemporaryItems/avd/running/pid_PID.ini` with its gRPC port and, started with
+    `-grpc-use-token`, the token. Without a token this app does not control it.
+45. `streamScreenshot` can put its frames into POSIX shared memory; its messages then carry only sizes and times.
+46. Without a window, `-gpu auto` picks software graphics: about 20 frames a second on nearly 4 cores. So `-gpu host`.
+47. ATD images do not draw apps until `setprop debug.hwui.drawing_enabled 1`, on every start, and only apps opened afterwards. It is set for
+    the devices started here.
+48. Phones ignore `wheel` events, so a finger stands in. A touch cannot be cancelled, only lifted.
+49. Touches count in the device's upright pixels. Turning it is not handled.
+50. `sendKey` types ASCII only.
 
 ## Findings
 

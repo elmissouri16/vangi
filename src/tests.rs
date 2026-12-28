@@ -302,8 +302,7 @@ fn the_live_backend_drives_a_fake_simulator_end_to_end_off_the_ui_thread() {
 
     std::thread::spawn(move || {
         let screen = Mock::new().screenshot(&crate::model::Instance {
-            pid: 0, port, apk: String::new(), device: String::new(), owner: String::new(), dir: Default::default(),
-        }).unwrap();
+            pid: 0, port, apk: String::new(), device: String::new(), owner: String::new(), dir: Default::default(), emulated: false }).unwrap();
         for conn in server.incoming() {
             let Ok(mut s) = conn else { return };
             let mut line = String::new();
@@ -334,7 +333,7 @@ fn the_live_backend_drives_a_fake_simulator_end_to_end_off_the_ui_thread() {
     assert_eq!(s.shot.as_ref().map(|(_, w, h)| (*w, *h)), Some((540, 1170)), "screenshot written, read back and decoded");
     assert_eq!(s.tree.as_ref().map(|t| t.nodes.len()), Some(parse_tree(&crate::mock::tree_json(0)).unwrap().unwrap().nodes.len()));
     // This one has no `surfacewatch`, so the UI said so once and went on with screenshots.
-    assert_eq!(s.log.iter().map(|l| l.cmd.as_str()).collect::<Vec<_>>(), ["surfacewatch"]);
+    assert_eq!(s.log.iter().map(|l| l.cmd.as_str()).collect::<Vec<_>>(), ["frames"]);
 }
 
 #[test]
@@ -1592,7 +1591,7 @@ fn a_refused_stream_falls_back_to_screenshots_says_so_once_and_is_tried_again() 
     let mut s = State { backend: slow.clone(), ..State::default() };
     s.tick(0.0);
     until(&mut s, "a screenshot", |s| matches!(s.shot, Some((Picture::Still(_), ..))) && s.inflight == 0);
-    let told = |s: &State| s.log.iter().filter(|l| l.cmd == "surfacewatch").count();
+    let told = |s: &State| s.log.iter().filter(|l| l.cmd == "frames").count();
     assert_eq!(told(&s), 1);
     s.tick(1.0);
     assert!(s.stream.is_none(), "not hammered every second");

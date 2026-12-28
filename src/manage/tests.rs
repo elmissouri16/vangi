@@ -30,6 +30,7 @@ fn quitting_takes_a_second_click_that_is_neither_a_double_click_nor_late() {
     tap(&mut rt, "quit-7401");
     assert_eq!(rt.state.selected, Some(7400), "the row under it is not clicked");
     assert!(matches!(rt.state.manage.leaving[&48377], Leaving::Asked(_)));
+    ago(&mut rt, 48377, Duration::ZERO); // on a busy machine the first click alone can take that long
     tap(&mut rt, "quit-7401");
     assert_eq!(quits(&mock), 0, "a double click quits nothing");
 

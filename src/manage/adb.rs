@@ -75,8 +75,7 @@ pub struct Adb {
 
 impl Default for Adb {
     fn default() -> Self {
-        let server = std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037);
-        Adb { look: None, error: None, busy: false, reading: false, sure: None, copied: false, ours: HashMap::new(), server }
+        Adb { look: None, error: None, busy: false, reading: false, sure: None, copied: false, ours: HashMap::new(), server: server() }
     }
 }
 
@@ -110,6 +109,25 @@ fn ask(server: u16, what: &str, limit: Duration) -> Result<Option<String>, Strin
     let said = String::from_utf8_lossy(&said).trim().to_owned();
     match &ok { b"OKAY" => Ok(Some(said)), b"FAIL" => Err(said), _ => Err("the adb server gave an odd answer".into()) }
 }
+
+/// Runs a line in the shell of the emulator with this console port, and waits until it has ended.
+pub fn shell(server: u16, console: u16, line: &str) -> Result<String, String> {
+    let told = |e: std::io::Error| format!("adb server: {e}");
+    let mut s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, server)), Duration::from_secs(1)).map_err(told)?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    for what in [format!("host:transport:emulator-{console}"), format!("shell:{line}")] {
+        s.write_all(format!("{:04x}{what}", what.len()).as_bytes()).map_err(told)?;
+        let mut ok = [0; 4];
+        s.read_exact(&mut ok).map_err(told)?;
+        if &ok != b"OKAY" { return Err(format!("adb refused {what}")); }
+    }
+    let mut said = String::new();
+    s.read_to_string(&mut said).map_err(told)?;
+    Ok(said)
+}
+
+/// The adb server's port.
+pub fn server() -> u16 { std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037) }
 
 fn listed(server: u16, serial: &str) -> Listed {
     match ask(server, "host:devices", Duration::from_secs(2)) {

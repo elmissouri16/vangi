@@ -14,6 +14,8 @@ shows the live screen, and drives the instance over its `--control` channel:
 - **Debug**: the app's log, events and failed requests, recordings, and instrumented tests.
 - **Log**: every command sent and what apksim answered.
 
+Google's Android Emulator can stand beside them, for its screen, touch and keys: see [below](#googles-android-emulator).
+
 ## Run
 
 ```sh
@@ -89,6 +91,21 @@ A fix that keeps the app running for 30 seconds is used at once the next time, u
 Erasing the app's data, and starting it in Google's own simulator (`--engine droidsim`, which needs Google's Android CLI), are
 offered where they may help, and done only after a second click.
 
+## Google's Android Emulator
+
+The virtual devices made with Android Studio or `avdmanager` are listed under **Android Emulator** in the sidebar. A click starts one
+without a window of its own, and it joins the simulators here: live screen, taps, drags, pinch, wheel, typing, Back, Home and Recents,
+several at once, a window of its own, and Quit. It needs the SDK's `emulator`, looked for where Android Studio puts it and in
+`ANDROID_HOME`.
+
+- **It is a whole Android**, so it costs more than an apksim: 14 to 50 seconds to start and about 2 GB of memory. At rest it
+  uses a few percent of one core.
+- **One started elsewhere** is listed and says that its owner keeps control. Quit it there and start it here.
+- **Devices for automated tests** ("ATD" images) have no home screen. They stay blank until an app is opened, and one that was open
+  before Android had fully started has to be opened again.
+- **Not yet:** installing or launching an APK from here (use `adb install`), settings, the clipboard, turning the device, and typing
+  anything but plain English letters, digits and signs.
+
 ## adb
 
 Simulators launched here can be reached with adb. **Connect** in the App tab adds one to `adb devices` as `localhost:PORT`;
@@ -107,6 +124,9 @@ Opt in; each launches and quits its own instance:
 ```sh
 APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
 ```
+
+The emulator checks need a running one started with `-grpc-use-token` and `dev.apksim.composeapp` open in it:
+`cargo test -- --ignored --test-threads=1 real_emulator`.
 
 The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

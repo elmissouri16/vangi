@@ -1,6 +1,6 @@
-//! The only unsafe code here: `kill(pid, 0)`, and apksim's C client for `surfacewatch`
-//! (native/surfaceclient.h), which hands over an instance's screen as IOSurfaces. Rune imports
-//! those as textures, so a frame reaches the window with no pixel copied by this process.
+//! The only unsafe code here: `kill(pid, 0)`, file locks, memory shared with Google's emulator, and apksim's C
+//! client for `surfacewatch` (native/surfaceclient.h), which hands over an instance's screen as IOSurfaces. Rune
+//! imports those as textures, so a frame reaches the window with no pixel copied by this process.
 
 #![allow(unsafe_code)]
 
@@ -35,6 +35,72 @@ pub fn lock_holder(f: &std::fs::File) -> Option<u32> {
 
 /// Locks a file open for writing, until any handle this process has on it is closed. False: someone else has it.
 pub fn lock(f: &std::fs::File) -> bool { write_lock(f, if cfg!(target_os = "macos") { 8 } else { 6 }).is_some() } // F_SETLK
+
+unsafe extern "C" {
+    fn shm_open(name: *const std::ffi::c_char, flags: i32, ...) -> i32;
+    fn shm_unlink(name: *const std::ffi::c_char) -> i32;
+    fn mmap(at: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
+    fn munmap(at: *mut std::ffi::c_void, len: usize) -> i32;
+}
+
+/// Memory that another program writes pictures into. It has a name until `unname`, by which this user's programs
+/// can open it; it is no file, so nothing of it reaches the disk.
+pub struct Shared { name: std::ffi::CString, at: std::ptr::NonNull<u8>, len: usize, named: std::sync::atomic::AtomicBool }
+
+// SAFETY: `at` is a mapping of its own that lives until Drop, and is only ever read, by copying.
+unsafe impl Send for Shared {}
+
+impl Shared {
+    pub fn new(len: usize) -> std::io::Result<Shared> {
+        use std::io::Error;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        // At most 31 characters on a Mac.
+        let name = std::ffi::CString::new(format!("/apksim-ui-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))?;
+        let (create, excl) = if cfg!(target_os = "macos") { (0x200, 0x800) } else { (0o100, 0o200) };
+        // SAFETY: a NUL-terminated name; with O_CREAT the mode is read, as an int.
+        let fd = unsafe { shm_open(name.as_ptr(), 2 | create | excl, 0o600i32) }; // O_RDWR
+        if fd < 0 { return Err(Error::last_os_error()); }
+        // SAFETY: a descriptor just opened, that nothing else owns.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        // SAFETY: a new shared, readable mapping of an open descriptor, wherever the system likes.
+        let made = file.set_len(len as u64).and_then(|()| match unsafe { mmap(std::ptr::null_mut(), len, 1, 1, file.as_raw_fd(), 0) } {
+            at if at as isize == -1 => Err(Error::last_os_error()),
+            at => std::ptr::NonNull::new(at.cast::<u8>()).ok_or_else(|| Error::other("no memory to share")),
+        });
+        match made {
+            Ok(at) => Ok(Shared { name, at, len, named: true.into() }),
+            // SAFETY: a NUL-terminated name.
+            Err(e) => { unsafe { shm_unlink(name.as_ptr()) }; Err(e) }
+        }
+    }
+
+    pub fn name(&self) -> &str { self.name.to_str().unwrap_or("") }
+
+    /// Takes the name away once the other side has it open: the memory then goes with the two programs, however they end.
+    pub fn unname(&self) {
+        // SAFETY: a NUL-terminated name, given away once.
+        if self.named.swap(false, std::sync::atomic::Ordering::Relaxed) { unsafe { shm_unlink(self.name.as_ptr()) }; }
+    }
+
+    /// Fills `out` from the start of the memory. False when it is not that long. The other program may be writing: then
+    /// part of what is copied is from its next picture.
+    pub fn copy(&self, out: &mut [u8]) -> bool {
+        if out.len() > self.len { return false; }
+        // SAFETY: both are valid for this length and apart; any bytes are valid ones.
+        unsafe { std::ptr::copy_nonoverlapping(self.at.as_ptr().cast_const(), out.as_mut_ptr(), out.len()) };
+        true
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.unname();
+        // SAFETY: mapped in `new` with this length, and never used after this.
+        unsafe { munmap(self.at.as_ptr().cast(), self.len) };
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub use mac::watch;

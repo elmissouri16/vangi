@@ -470,7 +470,7 @@ fn real_debug_instrumented_tests_run_stop_and_explain() {
     let dir = crate::tests::scratch("a3-tests");
     std::fs::write(dir.join("launch.info"), format!("apk={app}\ndevice=phone\n")).unwrap();
     let mut s = State { backend: Arc::new(crate::ctl::Live::new()), auto: false, ..State::default() };
-    s.instances = vec![Instance { pid: 0, port: 1, apk: "app.apk".into(), device: "phone".into(), owner: String::new(), dir: dir.clone() }];
+    s.instances = vec![Instance { pid: 0, port: 1, apk: "app.apk".into(), device: "phone".into(), owner: String::new(), dir: dir.clone(), emulated: false }];
     s.selected = Some(1);
     let mut run = |tests: &str, stop: bool| {
         s.debug.runs.apk = Some(tests.into());

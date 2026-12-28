@@ -9,7 +9,7 @@ use rune::{FileDialogOptions, Key, KeyEvent, NativeSurface, Pixels, TextEdit, Tx
 use serde_json::Value;
 
 use crate::beside::{Kept, Phone};
-use crate::ctl::{Backend, Live, Trouble};
+use crate::ctl::{Backend, Trouble};
 use crate::feed::{Feed, Link};
 use crate::queue::{Job, Kind, Queue};
 use crate::skin::{self, Skin, SkinInfo};
@@ -23,6 +23,8 @@ pub struct Instance {
     pub owner: String,
     /// The instance's own state folder (`<state>/tmp/<pid>`), where its screenshots land.
     pub dir: PathBuf,
+    /// Google's emulator, known by its console port. `apk` is then the device's name and `dir` its folder.
+    pub emulated: bool,
 }
 
 pub struct Shot { pub w: u32, pub h: u32, pub rgba: Vec<u8>, pub hash: u64 }
@@ -174,6 +176,8 @@ pub struct Dev {
     pub rebuilt: Option<Result<String, String>>,
     /// The memory warning last sent, or how that failed.
     pub memory: Option<Result<String, String>>,
+    /// An emulator whose Android is not up yet.
+    pub booting: bool,
     /// Who may change anything (`claim status`): `free`, `owned` by this window, or `busy` with another program.
     pub lease: Option<String>,
 }
@@ -396,6 +400,7 @@ pub struct State {
     pub(crate) numbers: HashMap<u32, usize>,
     pub inspect: crate::inspect::Inspect,
     pub manage: crate::manage::Manage,
+    pub virtuals: crate::emulator::view::Virtuals,
     pub debug: crate::debug::Debug,
     pub skins: Vec<SkinInfo>,
     /// The `Dev::stored` for which `skins` was read (or is being).
@@ -411,14 +416,14 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
-            backend: Arc::new(Live::new()), inbox: Default::default(), waker: None, sync: false, auto: true, next_poll: 0.0,
+            backend: Arc::new(crate::emulator::fleet::Fleet::new()), inbox: Default::default(), waker: None, sync: false, auto: true, next_poll: 0.0,
             instances: vec![], selected: None, apk: None, note: None, tab: Tab::Device,
             dev: Dev::default(), tree: None, collapsed: HashSet::new(), picked: None, shot: None, shot_hash: 0,
             stash: HashMap::new(), stage: vec![], sidebar: true, panel: true, log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
-            inspect: Default::default(), manage: Default::default(), debug: Default::default(),
+            inspect: Default::default(), manage: Default::default(), virtuals: Default::default(), debug: Default::default(),
             presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(), numbers: HashMap::new(), icon: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
@@ -475,6 +480,7 @@ pub fn key_commands(k: &KeyEvent) -> Vec<String> {
 const READS: [&str; 6] = ["info", "network", "permission", "timezone", "skin", "claim status"];
 
 pub(crate) fn read_info(b: &dyn Backend, port: u16) -> Option<Dev> {
+    if let Some(dev) = b.look(port) { return dev; }
     let [info, network, permission, zone, skin, lease] = <[_; 6]>::try_from(b.ask(port, &READS)).ok()?;
     let mut dev = parse_info(&info.ok()?)?;
     dev.lease = lease.ok();
@@ -588,7 +594,10 @@ impl State {
     }
 
     /// Whether this tab can be seen, so that what it shows has to be read.
-    pub fn on_show(&self, tab: Tab) -> bool { self.panel && self.tab == tab }
+    pub fn on_show(&self, tab: Tab) -> bool { self.panel && self.tab == tab && !(self.emulated() && tab != Tab::Log) }
+
+    /// Whether the selected one is Google's emulator, which has a screen, fingers and keys and none of the rest.
+    pub fn emulated(&self) -> bool { self.current().is_some_and(|i| i.emulated) }
 
     fn is_mine(&self, link: &Arc<Link>) -> bool { self.stream.as_ref().is_some_and(|s| Arc::ptr_eq(&s.link, link)) }
 
@@ -676,7 +685,7 @@ impl State {
 
     /// Asks the selected instance once which devices it can be.
     fn load_presets(&mut self) {
-        let Some(port) = self.selected.filter(|p| !self.presets.contains_key(p)) else { return };
+        let Some(port) = self.selected.filter(|p| !self.emulated() && !self.presets.contains_key(p)) else { return };
         self.presets.insert(port, vec![]);
         self.post(move |b| Msg::Presets(port, b.command(port, "device")));
     }
@@ -716,6 +725,7 @@ impl State {
         let shoot = !streamed && self.watched;
         self.inflight = if shoot { 2 } else { 1 };
         if shoot { self.post(move |b| Msg::Shot(port, b.screenshot(&inst))); }
+        if self.emulated() { return self.post(move |b| Msg::Tree(port, Ok(None), read_info(b, port))); }
         // Revision 0 is no tree's: this one lacks something, and is asked for whole.
         let since = self.tree.as_ref().filter(|t| t.rev > 0);
         let ask = match since { Some(t) => format!("ui tree since={}", t.rev), None => "ui tree".into() };
@@ -746,6 +756,7 @@ impl State {
                 stream: self.stream.take(), retry: self.stream_retry, looking: false, trouble: self.trouble.take() });
         }
         self.selected = Some(port);
+        self.pick_mode &= !self.emulated();
         self.watched = self.in_sight(port);
         let k = self.stash.remove(&port).unwrap_or_default();
         (self.shot, self.shot_hash, self.tree, self.dev) = (k.shot, k.hash, k.tree, k.dev);
@@ -918,7 +929,7 @@ impl State {
                     if let Some(next) = self.stage.first().copied().or(self.instances.first().map(|i| i.port)) { self.select(next); }
                 }
                 if others { crate::detach::look(self); }
-                if others { crate::manage::listed(self); }
+                if others { crate::manage::listed(self); crate::emulator::view::listed(self); }
                 changed
             }
             Msg::Looked(port, dev, list) => {
@@ -1050,7 +1061,7 @@ impl State {
     /// Logs, once for each instance, that its frames do not come. True when it did.
     fn stream_failed(&mut self, port: u16, why: String) -> bool {
         let told = self.backend.trouble(port).is_none() && self.stream_told.insert(port);
-        if told { self.log.push(LogLine { cmd: "surfacewatch".into(), reply: Err(format!("{why}; polling screenshots instead")) }); }
+        if told { self.log.push(LogLine { cmd: "frames".into(), reply: Err(format!("{why}; polling screenshots instead")) }); }
         told
     }
 
@@ -1085,6 +1096,7 @@ impl State {
         if !self.auto || !self.visible || now < self.next_poll { return false; }
         self.next_poll = now + 1.0;
         self.refresh_instances();
+        crate::emulator::view::tick(self);
         self.sync_stage();
         self.look_beside();
         // Nothing else is asked of a simulator that does not answer.

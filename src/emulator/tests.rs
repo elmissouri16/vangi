@@ -1,0 +1,348 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::grpc::{Conn, Fail};
+use super::input::{self, Act};
+use super::wire::{In, Out};
+use super::*;
+use crate::feed::Link;
+use crate::model::Msg;
+
+// ── a stand-in for the emulator's service ──────────────────────────────────
+
+fn frame(kind: u8, flags: u8, stream: u32, body: &[u8]) -> Vec<u8> {
+    let mut out = (body.len() as u32).to_be_bytes()[1..].to_vec();
+    out.extend([kind, flags]);
+    out.extend(stream.to_be_bytes());
+    out.extend(body);
+    out
+}
+
+fn message(m: &[u8]) -> Vec<u8> { let mut b = vec![0]; b.extend((m.len() as u32).to_be_bytes()); b.extend(m); b }
+
+fn trailers(stream: u32, status: &str) -> Vec<u8> {
+    let mut b = vec![0x40, 11];
+    b.extend(b"grpc-status");
+    b.push(status.len() as u8);
+    b.extend(status.as_bytes());
+    frame(1, 5, stream, &b)
+}
+
+/// Takes one connection and answers each call with what `answer` makes of its number, path and request.
+fn serve(answer: impl Fn(u32, &str, &[u8]) -> Vec<u8> + Send + 'static) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || for s in l.incoming() {
+        let mut s = s.unwrap();
+        let mut hello = [0; 24];
+        if s.read_exact(&mut hello).is_err() { continue; }
+        assert_eq!(&hello, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        s.write_all(&frame(4, 0, 0, &[])).unwrap();
+        let mut path = String::new();
+        loop {
+            let mut h = [0; 9];
+            if s.read_exact(&mut h).is_err() { break; }
+            let mut body = vec![0; u32::from_be_bytes([0, h[0], h[1], h[2]]) as usize];
+            s.read_exact(&mut body).unwrap();
+            let stream = u32::from_be_bytes([h[5], h[6], h[7], h[8]]);
+            match h[3] {
+                1 => { let t = String::from_utf8_lossy(&body).into_owned(); assert!(t.contains("Bearer secret")); path = t.split("EmulatorController/").nth(1).unwrap().split(['\u{0}', '\u{10}']).next().unwrap().to_owned(); }
+                0 => { let out = answer(stream, &path, &body[5..]); if out.is_empty() || s.write_all(&out).is_err() { break; } }
+                _ => {}
+            }
+        }
+    });
+    port
+}
+
+fn conn(port: u16) -> Conn { Conn::open(port, "secret", Duration::from_secs(2)).unwrap() }
+
+#[test]
+fn calls_follow_each_other_on_one_connection() {
+    let port = serve(|n, path, req| {
+        assert_eq!(path, "echo");
+        // In pieces, with a ping and an answer to nothing between them.
+        let m = message(req);
+        [frame(1, 4, n, &[0x88]), frame(0, 0, n, &m[..3]), frame(6, 0, 0, &[7; 8]), frame(0, 0, 98, b"stray"), frame(0, 0, n, &m[3..]), trailers(n, "0")].concat()
+    });
+    let mut c = conn(port);
+    for i in 0..300u32 { assert_eq!(c.call("echo", &i.to_be_bytes()), Ok(i.to_be_bytes().to_vec())); }
+}
+
+#[test]
+fn a_stream_says_when_a_newer_message_is_there() {
+    let port = serve(|n, _, _| [message(b"one"), message(b"two"), message(b"three")].iter().map(|m| frame(0, 0, n, m)).chain([trailers(n, "0")]).flatten().collect());
+    let mut c = conn(port);
+    c.start("s", &[]).unwrap();
+    assert_eq!(c.next().unwrap().unwrap(), b"one");
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut last = vec![];
+    while last != b"three" && Instant::now() < end { if c.ready().unwrap() { last = c.next().unwrap().unwrap(); } else { last = c.next().unwrap().unwrap(); } }
+    assert_eq!((last.as_slice(), c.next()), (&b"three"[..], Ok(None)));
+    assert!(c.idle());
+}
+
+#[test]
+fn failures_are_told_apart() {
+    let mut c = conn(serve(|n, _, _| trailers(n, "3")));
+    assert_eq!(c.call("x", &[]), Err(Fail::Status(3, String::new())));
+    assert!(c.idle(), "it can go on after a refusal");
+    assert!(matches!(conn(serve(|_, _, _| vec![])).call("x", &[]), Err(Fail::Gone(_))));
+    let mut c = Conn::open(serve(|_, _, _| { std::thread::sleep(Duration::from_secs(1)); vec![] }), "secret", Duration::from_millis(80)).unwrap();
+    assert_eq!(c.call("x", &[]), Err(Fail::TimedOut));
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(matches!(Conn::open(nobody, "", Duration::from_secs(1)).map(drop), Err(Fail::Gone(_))));
+}
+
+// ── input ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn commands_become_fingers_and_keys() {
+    let of = |c: &str| input::parse(c).unwrap().unwrap();
+    assert_eq!(of("touch down 5 6"), Act::Fingers(vec![(0, (5, 6))], true));
+    assert_eq!(of("touch move 5 6 1 7 8"), Act::Fingers(vec![(0, (5, 6)), (1, (7, 8))], true));
+    assert_eq!(of("touch second-up 7 8"), Act::Fingers(vec![(1, (7, 8))], false));
+    assert_eq!(of("touch cancel 5 6"), Act::Fingers(vec![(1, (5, 6)), (0, (5, 6))], false));
+    assert_eq!(of("wheel 5 6 -1.25"), Act::Wheel((5, 6), -1.25));
+    assert_eq!(of("type a b "), Act::Text("a b ".into()));
+    assert_eq!((of("key DEL"), of("back"), of("recents")), (Act::Key("Backspace"), Act::Key("GoBack"), Act::Key("AppSwitch")));
+    assert!(input::parse("type é").unwrap().is_err() && input::parse("touch down x").unwrap().is_err() && input::parse("key F13").unwrap().is_err());
+    assert_eq!(input::parse("appearance dark"), None);
+    // Every key the UI sends has a name there.
+    use rune::Key::*;
+    for k in [Text("a b".into()), Text(" ".into()), Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, PageUp, PageDown, Tab, Escape] {
+        for c in crate::model::key_commands(&k.clone().into()) { assert!(matches!(input::parse(&c), Some(Ok(_))), "{k:?}: {c}"); }
+    }
+    let lifted = input::touches(&[(0, (5, 0))], false);
+    let t = In::bytes(&lifted, 1);
+    assert_eq!((In::int(t, 1), In::int(t, 4), In::int(t, 7)), (5, 0, 1));
+}
+
+/// A service with a phone's display that notes the fingers it is sent.
+fn phone(seen: Arc<Mutex<Vec<(u64, u64, bool)>>>) -> u16 {
+    serve(move |n, path, req| {
+        let entry = |k: &str, v: &str| Out::default().text(1, k).text(2, v);
+        let body = match path {
+            "getStatus" => Out::default().int(3, 1).message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340")).message(1, entry("hw.lcd.density", "440")))
+                .message(7, entry("androidVersion", "14.0 (U) - API 34")).0,
+            "sendTouch" => { let t = In::bytes(req, 1); seen.lock().unwrap().push((In::int(t, 3), In::int(t, 2), In::int(t, 4) > 0)); vec![] }
+            _ => vec![],
+        };
+        [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
+    })
+}
+
+fn announced(name: &str, more: &str) -> (Emulators, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("apksim-ui-emus-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("pid_{}.ini", std::process::id())), format!("port.serial=5554\nport.adb=5555\navd.name=Pixel 9\navd.dir=/avd/p.avd\n{more}")).unwrap();
+    // One that has gone without taking its file along.
+    std::fs::write(dir.join("pid_99999999.ini"), "port.serial=5556\n").unwrap();
+    (Emulators::at(Some(dir.clone())), dir)
+}
+
+#[test]
+fn a_running_emulator_is_found_and_looked_at() {
+    let (e, dir) = announced("found", &format!("grpc.port={}\ngrpc.token=secret\n", phone(Default::default())));
+    let all = e.instances();
+    assert_eq!(all.iter().map(|i| (i.port, i.apk.as_str(), i.emulated, i.dir.to_str().unwrap())).collect::<Vec<_>>(), [(5554, "Pixel 9", true, "/avd/p.avd")]);
+    let dev = e.look(5554).unwrap();
+    assert_eq!((dev.device.as_deref(), dev.size, dev.booting), (Some("Android 14"), Some((392, 850)), false));
+    assert_eq!((e.trouble(5554), e.has(5556)), (None, false));
+    assert!(e.command(5554, "appearance dark").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(e.instances().is_empty() && !e.has(5554));
+}
+
+#[test]
+fn one_whose_owner_keeps_it_says_so() {
+    let (e, dir) = announced("kept", "grpc.port=8554\n");
+    e.instances();
+    assert!(e.command(5554, "back").is_err());
+    assert!(matches!(e.trouble(5554), Some(Trouble::Locked(why)) if why.contains("Another program")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_wheel_is_a_finger_that_lifts_when_it_rests() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (e, dir) = announced("wheel", &format!("grpc.port={}\ngrpc.token=secret\n", phone(seen.clone())));
+    e.instances();
+    for _ in 0..3 { e.command(5554, "wheel 500 1000 -0.5").unwrap(); }
+    // Down, out of the slop of 24.75 px, and three times 64 px.
+    assert_eq!(*seen.lock().unwrap(), [(2, 1000, true), (2, 975, true), (2, 911, true), (2, 847, true), (2, 783, true)]);
+    let end = Instant::now() + Duration::from_secs(3);
+    while seen.lock().unwrap().last().unwrap().2 && Instant::now() < end { std::thread::sleep(Duration::from_millis(10)); }
+    assert_eq!(seen.lock().unwrap().last(), Some(&(2, 783, false)));
+    // A real finger does not come down beside it.
+    seen.lock().unwrap().clear();
+    e.command(5554, "wheel 500 1000 0.5").unwrap();
+    e.command(5554, "touch down 1 2").unwrap();
+    assert_eq!(seen.lock().unwrap()[3..], [(2, 1089, false), (0, 2, true)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ── in the window ──────────────────────────────────────────────────────────
+
+fn window() -> (rune::Runtime<crate::model::State>, Arc<crate::mock::Mock>) {
+    let mock = Arc::new(crate::mock::Mock::new());
+    let mut s = crate::model::State { backend: mock.clone(), sync: true, auto: false, ..Default::default() };
+    s.refresh_instances();
+    view::look(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1160.0, 720.0), rune::Env { system_dark: true, scale: 1.0 });
+    crate::beside::tests::settle(&mut rt);
+    (rt, mock)
+}
+
+fn click(rt: &mut rune::Runtime<crate::model::State>, key: &str) {
+    crate::tests::tap(rt, key);
+    crate::beside::tests::settle(rt);
+}
+
+#[test]
+fn a_device_is_started_from_the_sidebar() {
+    let (mut rt, mock) = window();
+    click(&mut rt, "virtual-pixel_9");
+    rt.update(|s, _| s.refresh_instances());
+    crate::beside::tests::settle(&mut rt);
+    let port = crate::mock::EMULATOR;
+    assert_eq!((rt.state.selected, rt.state.stage.as_slice()), (Some(port), &[7400, port][..]), "it came on the stage by itself");
+    assert!(rt.find("booting").is_some() && rt.find("virtual-pixel_9").is_none() && rt.find("virtual-tests").is_some());
+    mock.emulator(true);
+    rt.update(|s, _| s.refresh_instances());
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("booting").is_none());
+    // One that cannot start says why in its place, and can be tried again.
+    click(&mut rt, "virtual-tests");
+    assert!(rt.find("virtual-error-tests").is_some() && rt.find("virtual-tests").is_some());
+}
+
+#[test]
+fn an_emulator_has_a_screen_and_keys_and_none_of_apksims_controls() {
+    let (mut rt, mock) = window();
+    mock.emulator(true);
+    rt.update(|s, _| { s.pick_mode = true; s.tab = crate::model::Tab::Inspect; s.refresh_instances(); s.select(crate::mock::EMULATOR); });
+    crate::beside::tests::settle(&mut rt);
+    let n = mock.sent().len();
+    assert!(!rt.state.pick_mode);
+    for gone in ["nav-restart", "nav-resume", "nav-pick", "tab-inspect", "tab-device", "tab-debug", "pane-inspect"] { assert!(rt.find(gone).is_none(), "{gone}"); }
+    for there in ["nav-back", "nav-recents", "pane-emulator"] { assert!(rt.find(there).is_some(), "{there}"); }
+    click(&mut rt, "nav-recents");
+    rt.update(|s, _| { s.refresh_view(); s.press((10.0, 10.0), (270.0, 585.0)); s.release((10.0, 10.0), (10.0, 10.0), (270.0, 585.0)); });
+    // Nothing is asked of it that only an apksim can answer.
+    assert_eq!(mock.sent()[n..], ["recents", "touch down 20 20", "touch up 20 20"]);
+    click(&mut rt, "tab-log");
+    assert!(rt.find("pane-log").is_some());
+    // Back on an apksim, everything is there again.
+    rt.update(|s, _| { s.tab = crate::model::Tab::Inspect; s.select(7400); });
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("pane-inspect").is_some() && rt.find("nav-pick").is_some());
+}
+
+#[test]
+fn quitting_one_closes_its_window_and_offers_the_device_again() {
+    let (mut rt, mock) = window();
+    mock.emulator(true);
+    let port = crate::mock::EMULATOR;
+    rt.update(|s, tx| { s.refresh_instances(); s.show_beside(port); crate::detach::detach(s, port, tx); });
+    crate::beside::tests::settle(&mut rt);
+    assert_eq!(rt.state.detached.ports().collect::<Vec<_>>(), [port]);
+    assert!(rt.find("virtual-pixel_9").is_none());
+    let quit = format!("quit-{port}");
+    click(&mut rt, &quit);
+    std::thread::sleep(Duration::from_millis(450)); // not a double click
+    click(&mut rt, &quit);
+    assert_eq!(mock.sent().iter().filter(|c| *c == "quit").count(), 1);
+    assert_eq!(rt.state.detached.ports().count(), 0);
+    assert!(rt.find(&format!("inst-{port}")).is_none() && rt.find("virtual-pixel_9").is_some());
+}
+
+// ── against a running emulator ─────────────────────────────────────────────
+
+fn real() -> (Emulators, u16) {
+    let e = Emulators::default();
+    let port = e.instances().first().expect("start an emulator with -grpc-use-token first").port;
+    let end = Instant::now() + Duration::from_secs(60);
+    while e.look(port).is_none_or(|d| d.booting) { assert!(Instant::now() < end, "it does not start: {:?}", e.trouble(port)); std::thread::sleep(Duration::from_millis(500)); }
+    (e, port)
+}
+
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_screen_touch_keys_and_wheel() {
+    let (e, port) = real();
+    let e = Arc::new(e);
+    let rest = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let save = |name: &str, s: &Shot| if let Some(dir) = std::env::var_os("EMU_SHOTS") {
+        let f = std::fs::File::create(PathBuf::from(dir).join(name)).unwrap();
+        let mut p = png::Encoder::new(f, s.w, s.h);
+        p.set_color(png::ColorType::Rgba);
+        p.write_header().unwrap().write_image_data(&s.rgba).unwrap();
+    };
+    eprintln!("{:?}", e.look(port));
+    let (link, inbox) = (Arc::new(Link::default()), Arc::new(Mutex::new(vec![])));
+    let feed = Feed { link: link.clone(), inbox: inbox.clone(), waker: None, frames: Default::default() };
+    let (e2, watching) = (e.clone(), Instant::now());
+    let reader = std::thread::spawn(move || e2.watch(port, &feed));
+    let end = Instant::now() + Duration::from_secs(5);
+    while inbox.lock().unwrap().is_empty() && Instant::now() < end { rest(2); }
+    let Some(Msg::Screen(_, surface, w, h)) = inbox.lock().unwrap().pop() else { panic!("no frame came") };
+    eprintln!("first frame after {:?}, {w}x{h}", watching.elapsed());
+    let sent = Instant::now();
+    for _ in 0..200 { e.look(port).unwrap(); }
+    eprintln!("a question: {:.2} ms", sent.elapsed().as_secs_f64() * 5.0);
+
+    // The sample app is in front, as `adb shell am start` leaves it: a list, a search field over it, tabs below.
+    let shot = |name: &str| { let s = e.screenshot(port).unwrap(); save(name, &s); s };
+    let first = shot("1-first.png");
+    for c in ["touch down 540 770", "touch up 540 770"] { e.command(port, c).unwrap(); }
+    rest(900);
+    for c in ["type Item 42", "key DEL", "type 3"] { e.command(port, c).unwrap(); }
+    rest(900);
+    let typed = shot("2-typed.png");
+    assert_ne!(typed.hash, first.hash, "nothing was typed");
+    for _ in 0..7 { e.command(port, "key DEL").unwrap(); }
+    rest(900);
+    let first = shot("3-cleared.png");
+    let (start, began) = (surface.revision(), Instant::now());
+    let mut lag = None;
+    e.command(port, "touch down 540 1900").unwrap();
+    for i in 1..=120 {
+        let y = 1900 - 600 * (i % 60) / 60;
+        e.command(port, &format!("touch move 540 {y}")).unwrap();
+        if lag.is_none() && surface.revision() != start { lag = Some(began.elapsed()); }
+        rest(15);
+    }
+    e.command(port, "touch up 540 1900").unwrap();
+    eprintln!("first frame {lag:?} after the finger, {:.0} frames/s in the drag", (surface.revision() - start) as f64 / began.elapsed().as_secs_f64());
+    rest(1200);
+    for _ in 0..12 { e.command(port, "wheel 540 1500 -0.6").unwrap(); rest(16); }
+    rest(900);
+    let wheeled = shot("4-wheeled.png");
+    assert_ne!(first.hash, wheeled.hash, "the wheel did nothing");
+    link.stop();
+    assert_eq!(reader.join().unwrap(), Ok(()));
+}
+
+/// The wheel in small steps with a rest after each must scroll and never tap.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_slow_wheel_is_no_tap() {
+    let (e, port) = real();
+    let count = || {
+        let xml = crate::manage::adb::shell(crate::manage::adb::server(), port, "uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml").unwrap();
+        (xml.split("text=\"Saved ").nth(1).and_then(|r| r.split('"').next()).unwrap_or("?").to_owned(), xml.split("text=\"Item ").nth(1).and_then(|r| r.split('"').next()).unwrap_or("?").to_owned())
+    };
+    let wheel = |by: f32, n: u32, rest: u64| for _ in 0..n { e.command(port, &format!("wheel 540 1500 {by}")).unwrap(); std::thread::sleep(Duration::from_millis(rest)); };
+    let top = || { for _ in 0..12 { if count().0 != "?" { return count(); } wheel(6.0, 12, 20); std::thread::sleep(Duration::from_millis(500)); } panic!("the top never came") };
+    let before = top();
+    wheel(-0.4, 30, 210);
+    let after = count();
+    wheel(0.2, 20, 210);
+    let back = top();
+    eprintln!("saved and first item: {before:?}, after slow steps {after:?}, back {back:?}");
+    assert_eq!(before.0, back.0, "a step was taken for a tap");
+    assert_ne!(before.1, after.1, "it did not scroll");
+}

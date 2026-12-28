@@ -78,6 +78,7 @@ fn sidebar(s: &State, ui: Ui) -> El {
     let mut list = col().w_full().gap(2.0);
     for i in &s.instances { list = list.child(instance(s, i, several, ui)).children(crate::manage::row_note(s, i, ui)); }
     if s.instances.is_empty() { list = list.child(ui.note("none-running", "Nothing is running yet.").px(space::S2).py(6.0)); }
+    list = list.children(crate::emulator::view::sidebar(s, ui));
     col().w(SIDEBAR).h_full().fill(ui.t.card)
         .child(row().w_full().h(BAND).pr(9.0).center_y().window_drag().child(el().grow(1.0)).child(sidebar_button(ui)))
         .child(col().w_full().px(space::S2).gap(space::S1).grow(1.0).shrink().min_h(0.0)
@@ -91,7 +92,7 @@ fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
     let port = i.port;
     let (on, staged, out) = (s.selected == Some(port), s.stage.contains(&port), s.detached.has(port));
     let name = s.name_of(i);
-    let sub = if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
+    let sub = if i.emulated { format!("{} · emulator-{port}", s.device_of(i)) } else if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
     let trouble = s.phone(port).is_some_and(|p| p.trouble.is_some());
     // The only one on the stage stays there, so it has no switch for that.
     let beside = (!out && several && (!staged || s.stage.len() > 1)).then(|| ui.glyph(format!("beside-{port}"), &BESIDE, if staged { "Take off the stage" } else { "Show beside the others" },
@@ -174,9 +175,10 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
     let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
         .child(chip(t, dark, "nav-back".into(), "Back", false, |s| s.send("back")))
         .child(chip(t, dark, "nav-home".into(), "Home", s.dev.behind.as_deref() == Some("home"), |s| s.send("home")))
-        .child(chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")))
-        .child(chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")))
-        .child(chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode))
+        .children(if s.emulated() { vec![chip(t, dark, "nav-recents".into(), "Recents", false, |s| s.send("recents"))] } else { vec![
+            chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")),
+            chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")),
+            chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode)] })
         // Under each screen when it is not clear which one this would be.
         .children((!several && out.is_none()).then(|| chip(t, dark, "nav-detach".into(), "Detach", false, |_| {}).on_press(crate::detach::toggle)));
     let whose = || s.selected.map_or_else(|| "the marked one".into(), |p| s.name(p));
@@ -313,6 +315,11 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
             .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
             .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::LABEL).color(Color::WHITE.alpha(0.7))));
     }
+    else if dev.booting {
+        screen = screen.child(col().key("booting").absolute(0.0, 0.0).size(fw, fh).center().gap(6.0).px(20.0).fill(Color::BLACK.alpha(0.82)).on_press(move |s: &mut State| s.select(port))
+            .child(text("Android is starting…").font(type_::TITLE.lh(20.0)).color(Color::WHITE))
+            .child(text("This can take a minute").font(type_::LABEL).color(Color::WHITE.alpha(0.7))));
+    }
     // A headless apksim leaves the app's last frame up when it is locked or sent home.
     else if let Some(b) = &dev.behind {
         let locked = b == "lock";
@@ -373,8 +380,10 @@ fn panel(s: &State, ui: Ui) -> El {
     let t = ui.t;
     const TABS: [(&str, &str, Tab); 5] = [("tab-device", "Device", Tab::Device), ("tab-manage", "App", Tab::App), ("tab-inspect", "Inspector", Tab::Inspect),
         ("tab-debug", "Debug", Tab::Debug), ("tab-log", "Log", Tab::Log)];
-    let tabs = ui.segmented(PANEL - 32.0, "tab", &TABS.map(|(key, label, _)| (key.to_owned(), label)), TABS.iter().position(|x| x.2 == s.tab), |s, i| {
-        s.tab = TABS[i].2;
+    let tabs: &'static [(&str, &str, Tab)] = if s.emulated() { &crate::emulator::view::TABS } else { &TABS };
+    let at = tabs.iter().position(|x| x.2 == s.tab).or(s.emulated().then_some(0));
+    let tabs = ui.segmented(PANEL - 32.0, "tab", &tabs.iter().map(|(key, label, _)| ((*key).to_owned(), *label)).collect::<Vec<_>>(), at, move |s, i| {
+        s.tab = tabs[i].2;
         crate::inspect::sync(s);
         crate::manage::shown(s);
         crate::debug::sync(s);
@@ -385,14 +394,15 @@ fn panel(s: &State, ui: Ui) -> El {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
+            Tab::Log => ("pane-log", log(s, ui)),
+            _ if s.emulated() => ("pane-emulator", crate::emulator::view::panel(s, ui)),
             Tab::Device => ("pane-device", crate::settings::view(s, ui)),
             Tab::App => ("pane-manage", crate::manage::view(s, ui)),
             Tab::Inspect => ("pane-inspect", crate::inspect::view(s, ui)),
             Tab::Debug => ("pane-debug", crate::debug::view(s, ui)),
-            Tab::Log => ("pane-log", log(s, ui)),
         };
         // These may be long, so they show only the rows in sight and scroll themselves.
-        if matches!(s.tab, Tab::Inspect | Tab::Debug | Tab::Log) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
+        if s.tab == Tab::Log || !s.emulated() && matches!(s.tab, Tab::Inspect | Tab::Debug) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
         col().key(key).w_full().child(pane)
     };
     frame
