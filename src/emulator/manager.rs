@@ -11,6 +11,7 @@ use super::camera::Access;
 use super::disk::{Device, Held, Version, What};
 use super::editor::{self, Editor};
 use super::getting::{self, Gets};
+use super::left::Left;
 use crate::manage::data::human;
 use crate::model::State;
 use crate::ui::{NOTE, SET, TRASH, Ui};
@@ -114,10 +115,10 @@ pub fn delete(s: &mut State) {
         s.android.going = None;
         match res {
             Ok(freed) => {
-                let gone = match &what { What::Data(_) => vec![], What::Device(id) => vec![id.clone()], What::Version { with, .. } => with.clone() };
+                let gone = match &what { What::Data(_) | What::Left(_) => vec![], What::Device(id) => vec![id.clone()], What::Version { with, .. } => with.clone() };
                 s.virtuals.starting.retain(|id, _| !gone.contains(id));
                 let does = if matches!(what, What::Data(_)) { "Erased the data of" } else { "Deleted" };
-                s.android.done = Some(format!("{does} {name}. {} are free again.", human(freed)));
+                s.android.done = Some(if freed == 0 { format!("{does} {name}.") } else { format!("{does} {name}. {} are free again.", human(freed)) });
                 // Now all of it can be changed.
                 if let What::Data(id) = &what { if s.android.edit.is_some() { let done = s.android.done.take(); editor::open(s, id); s.android.done = done; } }
             }
@@ -133,11 +134,12 @@ fn name_of(s: &State, what: &What) -> String {
     match what {
         What::Device(id) | What::Data(id) => held.and_then(|h| h.devices.iter().find(|d| d.id == *id)).map(|d| d.name.clone()),
         What::Version { path, .. } => held.and_then(|h| h.versions.iter().find(|v| v.path == *path)).map(|v| format!("{} ({})", v.name, v.kind)),
+        What::Left(what) => held.and_then(|h| h.left.iter().find(|r| r.what == *what)).map(|r| r.it.clone()),
     }.unwrap_or_else(|| "it".into())
 }
 
 /// `A`, `A and B`, `A, B and C`.
-fn list(names: &[&str]) -> String {
+pub(super) fn list(names: &[&str]) -> String {
     match names { [] => String::new(), [one] => (*one).into(), [most @ .., last] => format!("{} and {last}", most.join(", ")) }
 }
 
@@ -152,7 +154,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(_) if m.edit.is_some() && !m.get.open => page.children(m.edit.as_ref().map(|e| editor::view(s, e, ui))),
         Some(_) if m.get.open => page.child(getting::view(s, ui)),
         None => page.child(ui.note("android-looking", "Looking…").px(space::S3)),
-        Some(h) => page.child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")),
+        Some(h) => page.child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")).children((!h.left.is_empty()).then(|| left(s, h, ui).key("left"))),
     };
     let (title, back) = if let Some(e) = m.edit.as_ref().filter(|_| !m.get.open) { (e.of.as_ref().map_or("New Device", |o| o.1.name.as_str()), Some(ui.step("editor-back", "Back", true, editor::close))) } else if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
     let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).gap(space::S2).center_y().window_drag().children(back)
@@ -211,6 +213,15 @@ fn versions(s: &State, h: &Held, ui: Ui) -> El {
     ui.section_with("Android Versions", Some(side), rows, foot)
 }
 
+/// What nothing uses. Not there when there is none.
+fn left(s: &State, h: &Held, ui: Ui) -> El {
+    let rows = h.left.iter().map(|r| {
+        let key = match &r.what { Left::Emulator(n) => format!("left-{n}"), Left::Device(n) => format!("left-device-{n}"), Left::Broken => "left-broken".into(), Left::Downloads => "left-downloads".into(), Left::Folders(_) => "left-folders".into() };
+        entry(s, ui, Entry { sub: ui.note(&format!("{key}-sub"), r.is.clone()), key, name: &r.name, bytes: r.bytes, does: None, error: None, what: What::Left(r.what.clone()), says: Ok((r.sure.clone(), "Delete")) })
+    }).collect();
+    ui.section_with("Leftovers", sum(ui, "left-size", h.left.iter().map(|r| r.bytes)), rows, Some(ui.note("left-note", "Nothing uses these. They are deleted only when you say so.")))
+}
+
 /// With `~` for the home folder.
 fn home_short(p: &std::path::Path) -> String {
     std::env::var_os("HOME").map(PathBuf::from).and_then(|h| Some(format!("~/{}", p.strip_prefix(h).ok()?.display()))).unwrap_or_else(|| p.display().to_string())
@@ -243,7 +254,7 @@ struct Entry<'a> {
 
 /// Whether both are about the same thing, whichever devices go with it.
 fn same(a: &What, b: &What) -> bool {
-    match (a, b) { (What::Device(a), What::Device(b)) | (What::Data(a), What::Data(b)) => a == b, (What::Version { path: a, .. }, What::Version { path: b, .. }) => a == b, _ => false }
+    match (a, b) { (What::Device(a), What::Device(b)) | (What::Data(a), What::Data(b)) => a == b, (What::Version { path: a, .. }, What::Version { path: b, .. }) => a == b, (What::Left(a), What::Left(b)) => a == b, _ => false }
 }
 
 fn entry(s: &State, ui: Ui, e: Entry) -> El {
@@ -251,7 +262,7 @@ fn entry(s: &State, ui: Ui, e: Entry) -> El {
     let on = |w: &Option<What>| w.as_ref().is_some_and(|w| same(w, &e.what));
     let end = if on(&m.going) { text("Deleting…").key(format!("{key}-going")).font(NOTE).color(ui.t.text_secondary).pr(6.0) }
         else { ui.glyph(format!("{key}-delete"), &TRASH, &format!("Delete {}", e.name), ui.t.text_secondary, move |s| ask(s, what.clone())) };
-    let side = row().gap(space::S2).center_y().child(text(human(e.bytes)).font(NOTE).color(ui.t.text_secondary)).children(e.does).child(end);
+    let side = row().gap(space::S2).center_y().children((e.bytes > 0).then(|| text(human(e.bytes)).font(NOTE).color(ui.t.text_secondary))).children(e.does).child(end);
     let mut c = col().key(key.clone()).w_full().child(ui.row(e.name, Some(e.sub), side));
     if let Some(why) = e.error { c = c.child(ui.error(&format!("{key}-error"), why).px(space::S2).pb(space::S2)); }
     if let Some((_, why)) = m.failed.as_ref().filter(|f| same(&f.0, &e.what)) { c = c.child(ui.error(&format!("{key}-failed"), why.clone()).px(space::S2).pb(space::S2)); }

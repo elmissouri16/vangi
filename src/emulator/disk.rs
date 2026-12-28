@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::left::{self, Left, Rest};
 use super::store::{self, Part};
 use super::virt::{self, value};
 use crate::ffi;
@@ -43,7 +44,7 @@ pub struct Device {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part> }
+pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part>, pub left: Vec<Rest> }
 
 /// What to delete. A version that devices need goes only with them: those the user was told of.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +53,8 @@ pub enum What {
     /// All that a device has stored. It stays, as new.
     Data(String),
     Version { path: String, with: Vec<String> },
+    /// Something that nothing uses.
+    Left(Left),
 }
 
 pub(super) fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
@@ -65,7 +68,7 @@ pub(super) fn folders(dir: &Path) -> Vec<String> {
 }
 
 /// What it takes of the disk, which can be far less than its length: an image is mostly holes. Links count as themselves.
-fn size(p: &Path) -> u64 {
+pub(super) fn size(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     let Ok(m) = fs::symlink_metadata(p) else { return 0 };
     let own = m.blocks() * 512;
@@ -95,7 +98,7 @@ pub fn read(sdk: Option<&Path>, home: Option<&Path>) -> Held {
     let versions = sdk.map(|s| versions(&s.join("system-images"))).unwrap_or_default();
     let devices = home.map(|h| devices(h, sdk)).unwrap_or_default();
     let parts = sdk.map(|s| store::parts(&s.join("system-images"))).unwrap_or_default();
-    Held { sdk: sdk.map(Path::to_owned), versions, devices, parts }
+    Held { sdk: sdk.map(Path::to_owned), versions, devices, parts, left: left::read(sdk, home) }
 }
 
 fn versions(images: &Path) -> Vec<Version> {
@@ -138,7 +141,7 @@ fn devices(home: &Path, sdk: Option<&Path>) -> Vec<Device> {
 
 /// Whether an emulator has it open, also one that does not announce itself. The file with its process stays after a
 /// crash, and the number may be another program's by then.
-fn running(dir: &Path) -> bool {
+pub(super) fn running(dir: &Path) -> bool {
     let pid = fs::read_to_string(dir.join("hardware-qemu.ini.lock")).ok().and_then(|p| p.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().ok());
     pid.is_some_and(|p| ffi::alive(p) && std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &p.to_string()]).output()
         .map_or(true, |o| { let o = String::from_utf8_lossy(&o.stdout); let name = o.trim().rsplit('/').next().unwrap_or(""); name.starts_with("qemu-system") || name.starts_with("emulator") }))
@@ -151,9 +154,11 @@ const GOING: &str = ".apksim-ui-deleting-";
 
 /// Deletes it and gives the bytes that are free again. `open`: the folders of the devices known to run.
 pub fn delete(sdk: Option<&Path>, home: Option<&Path>, what: &What, open: &[PathBuf]) -> Result<u64, String> {
+    if let What::Left(what) = what { return left::delete(sdk, home, what); }
     let home = home.ok_or("there is no folder with virtual devices")?;
     let all = devices(home, sdk);
     match what {
+        What::Left(_) => unreachable!("done above"),
         What::Device(id) => {
             let d = all.iter().find(|d| d.id == *id).ok_or("It is no longer there.")?;
             may_go(home, &all, d, open)?;
@@ -233,7 +238,7 @@ fn data(home: &Path, d: &Device) -> Result<u64, String> {
 }
 
 /// Deletes a folder by way of another name in `under`, which is on the same disk.
-fn remove(under: &Path, dir: &Path, name: &str) -> Result<u64, String> {
+pub(super) fn remove(under: &Path, dir: &Path, name: &str) -> Result<u64, String> {
     sweep(under);
     let (bytes, going) = (size(dir), under.join(format!("{GOING}{}-{name}", std::process::id())));
     fs::rename(dir, &going).map_err(|e| format!("could not delete it: {e}"))?;
@@ -261,13 +266,15 @@ pub(super) fn busy(sdk: &Path, home: Option<&Path>, path: &str, open: &[PathBuf]
 }
 
 /// What an earlier run of this app was deleting when it ended.
-fn sweep(dir: &Path) {
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+pub(super) fn unfinished(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| {
         let name = e.file_name().into_string().unwrap_or_default();
         let pid = name.strip_prefix(GOING).and_then(|n| n.split('-').next()?.parse::<u32>().ok());
-        if pid.is_some_and(|p| p != std::process::id() && !ffi::alive(p)) && is_real_dir(&e.path()) { fs::remove_dir_all(e.path()).ok(); }
-    }
+        pid.is_some_and(|p| p != std::process::id() && !ffi::alive(p)) && is_real_dir(&e.path())
+    }).map(|e| e.path()).collect()
 }
+
+fn sweep(dir: &Path) { for d in unfinished(dir) { fs::remove_dir_all(d).ok(); } }
 
 #[cfg(test)]
 mod tests;

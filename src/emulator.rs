@@ -21,6 +21,7 @@ pub mod fleet;
 pub mod getting;
 pub mod grpc;
 pub mod input;
+pub mod left;
 pub mod logcat;
 pub mod make;
 pub mod manager;

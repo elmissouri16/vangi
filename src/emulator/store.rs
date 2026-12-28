@@ -242,6 +242,17 @@ pub fn parts(images: &Path) -> Vec<Part> {
     all
 }
 
+/// What was being unpacked when an earlier run ended, with the lock that keeps everyone else from it. `None` while someone is at it.
+pub(super) fn unfinished(images: &Path) -> Option<(PathBuf, Option<File>)> {
+    let way = images.join(WAY);
+    let new = way.join("new");
+    if !is_real_dir(&way) || !is_real_dir(&new) { return None; }
+    match File::open(way.join("lock")) {
+        Ok(lock) => lock.try_lock().is_ok().then_some((new, Some(lock))),
+        Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then_some((new, None)),
+    }
+}
+
 /// Throws away what has arrived of a version.
 pub fn discard(sdk: &Path, path: &str) -> Result<(), String> {
     for (file, _) in arrived(&sdk.join("system-images")).filter(|p| p.1.path == path) { fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?; }

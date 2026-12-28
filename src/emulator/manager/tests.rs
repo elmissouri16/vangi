@@ -97,3 +97,20 @@ fn a_device_without_its_version_says_so_and_can_go() {
 
 #[test]
 fn names_are_listed_as_people_do() { assert_eq!([list(&[]), list(&["A"]), list(&["A", "B"]), list(&["A", "B", "C"])], ["", "A", "A and B", "A, B and C"]); }
+
+#[test]
+fn leftovers_go_one_by_one() {
+    let (mut rt, mock) = own(false);
+    assert!(rt.find("left-size").is_some() && rt.find("left-folders").is_some());
+    click(&mut rt, "left-emulator-2-delete");
+    assert!(rt.find("left-emulator-2-sure").is_some() && deleted(&mock).is_empty());
+    click(&mut rt, "left-emulator-2-go");
+    assert_eq!(rt.state.android.done.as_deref(), Some("Deleted the second copy of the emulator. 1.2 GB are free again."));
+    assert!(rt.find("left-emulator-2").is_none());
+    click(&mut rt, "left-folders-delete");
+    click(&mut rt, "left-folders-go");
+    assert_eq!(rt.state.android.done.as_deref(), Some("Deleted the empty folders."));
+    assert_eq!(deleted(&mock).len(), 2);
+    // With none left there is nothing to say.
+    assert!(rt.find("left").is_none() && rt.find("left-note").is_none());
+}

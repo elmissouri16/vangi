@@ -230,6 +230,7 @@ fn main() {
             ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
             ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
             ("android-new", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); }),
+            ("android-left", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::manager::ask(s, emulator::disk::What::Left(emulator::left::Left::Emulator("emulator-2".into()))); }),
             ("android-edit", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, true); }),
             ("android-camera", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); emulator::editor::refused(s); }),
             ("android-delete", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::manager::scene(s); }),

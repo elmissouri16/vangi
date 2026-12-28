@@ -22,7 +22,7 @@ recorded under "Findings" below, not assumed.
 | adb | done; works with `flutter run`; not tried with Android Studio |
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
-| Android versions and devices, folding sidebar | done, except clearing up leftovers |
+| Android versions and devices, folding sidebar | done |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -249,8 +249,9 @@ What was asked for: fold the Launch part of the sidebar away; get, manage and de
       storage, keyboard, cameras, sound, full start or quick start. Edit, Duplicate, Erase Data, Show in Finder. Changes count from the next start.
       Left out: foldables, and the Mac's microphone (the emulator passes on silence unless started with a flag that lets it listen).
 - [x] **The Mac's camera** (`src/emulator/camera.rs`, `native/camera.m`), asked for on the way: front, back or both, each set for itself.
-- [ ] E. **Leftovers.** Versions no device uses, devices whose version is gone, broken downloads, a second copy of the emulator: listed with their
-      sizes, deleted one by one, never by themselves.
+- [x] E. **Leftovers.** (`src/emulator/left.rs`) A second copy of the emulator, folders with nothing in them, what is left of devices that are none,
+      broken downloads: a list of their own with sizes, deleted one by one after a question, never by themselves. Versions no device uses and
+      devices whose version is gone stand in the two lists above it already, and can be deleted there.
 
 How: without Google's `sdkmanager`. It needs Java, shows no usable progress and unpacks to full size. The lists are public XML, the packages
 zip files with a SHA-1. macOS has `curl` and `tar`. `package.xml` is written as Google's tools write it, so Android Studio sees the same versions.
@@ -290,6 +291,13 @@ user's own versions and devices are only ever read by checks.
     app has quit, and can close and open it again. Not settled: whether macOS asks again after a new build, as the signature for this
     Mac only changes with it.
 80. A webcam's number goes by its ID, so an iPhone nearby can be `webcam0`. A start looks up the built-in one and passes its number.
+
+81. Google's tools put an update beside the emulator as `emulator-2` when they cannot replace it. On this Mac both are the same build, but only
+    the second has the `package.xml` by which Google's tools know it. With just the first left, `sdkmanager` would list no emulator. So the file is
+    handed over before the copy goes, if both are the same build. Tried on clones: listed in its proper place then, without the two warnings.
+82. What counts as left over is looked up again at the moment of deleting. Not among them: anything a running program comes from, what changed in
+    the last ten minutes (Google's downloads, devices without their file), devices on a disk that is not there, links, and folders with any file in
+    them. Finding it all takes 13 ms.
 
 Measured before planning:
 - Lists for arm64: four XML files, about 850 KB, 0.3 s each. Android 14 plain is a 705 MB download, Google Play versions up to 2.4 GB. Google's

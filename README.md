@@ -120,6 +120,10 @@ is quit. An installed version that Google has newer images of offers **Update**;
 without their zeros, so some take a fraction of what Android Studio makes of them. For all this, `dl.google.com` is asked for its lists when the window
 is opened, at most once a day.
 
+**Leftovers** are listed below the versions when there are any: a second copy of the emulator, broken downloads, what is left of devices that
+no longer work, and folders with nothing in them. Each is deleted only when you say so. If Android Studio knows the emulator only by its second
+copy, the one in use gets the file that says so first.
+
 **New Device…** makes one: its name, its Android version (one that is not installed is downloaded first) and its model, a phone or tablet or a
 screen of your own. Memory, processor cores, storage, keyboard, sound, cameras and quick start can be set there too. The sliders beside a device
 change the same things later; changes count from its next start. The Android version and the storage can only change after **Erase…** has

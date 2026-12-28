@@ -13,6 +13,7 @@ use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::camera::Access;
 use crate::emulator::device::{self, Battery};
 use crate::emulator::disk::{Device, Held, Version, What};
+use crate::emulator::left::{Left, Rest};
 use crate::emulator::logcat::App;
 use crate::emulator::make::Setup;
 use crate::emulator::store::{self, Ended, Licence, Offer, Shop, Step as Getting};
@@ -167,15 +168,19 @@ impl Backend for Mock {
                 version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path))
                 .chain(self.got.lock().unwrap().iter().map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
             parts: self.breaks.lock().unwrap().iter().map(|o| store::Part { path: o.path.clone(), name: o.name.clone(), kind: o.kind.clone(), api: o.api.clone(), have: o.bytes / 3, all: o.bytes }).collect(),
+            left: vec![
+                Rest { what: Left::Emulator("emulator-2".into()), name: "Second Copy of the Emulator".into(), it: "the second copy of the emulator".into(), is: "In emulator-2 · the same version as the one in use, 37.3.10".into(), sure: "This deletes the folder emulator-2 in the Android SDK. The emulator in use stays, and so do the devices. Android Studio knows the emulator only by this copy, so the other one gets the file that says so first.".into(), bytes: 1_250_000_000 },
+                Rest { what: Left::Folders(vec!["android-26".into()]), name: "Empty Folders".into(), it: "the empty folders".into(), is: "For Android 8, with nothing in them".into(), sure: "This deletes only folders that have nothing in them. The versions can be downloaded at any time.".into(), bytes: 0 },
+            ].into_iter().filter(|r| !deleted.contains(&format!("{:?}", r.what))).collect(),
             devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); let n = self.made.lock().unwrap().iter().find(|m| m.0 == v.id).map_or(n.to_owned(), |m| m.1.version.clone()); Device { needs: vec![n], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
         }
     }
 
     fn delete(&self, what: &What) -> Result<u64, String> {
-        self.sent.lock().unwrap().push(match what { What::Data(id) => format!("erase {id}"), What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")) });
+        self.sent.lock().unwrap().push(match what { What::Data(id) => format!("erase {id}"), What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")), What::Left(l) => format!("delete {l:?}") });
         let mut deleted = self.deleted.lock().unwrap();
         if let What::Version { path, .. } = what { self.got.lock().unwrap().retain(|o| o.path != *path); }
-        match what { What::Data(id) => self.fresh.lock().unwrap().push(id.clone()), What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
+        match what { What::Left(l) => { deleted.push(format!("{l:?}")); return Ok(if matches!(l, Left::Folders(_)) { 0 } else { 1_250_000_000 }); } What::Data(id) => self.fresh.lock().unwrap().push(id.clone()), What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
         Ok(3_020_000_000)
     }
 
