@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::Emulators;
 use super::apps::{self, Refusal, Step};
+use super::camera::{self, Access};
 use super::disk::{self, Held, What};
 use super::logcat::App;
 use super::make::{self, Setup};
@@ -83,10 +84,15 @@ impl Backend for Fleet {
     fn setup(&self, id: &str) -> Option<(Setup, bool)> { make::read(&virt::home()?, virt::sdk().as_deref(), id) }
     fn make(&self, s: &Setup) -> Result<String, String> { make::make(&virt::home().ok_or(NO_HOME)?, s) }
     fn change(&self, id: &str, old: &Setup, new: &Setup) -> Result<(), String> { make::change(&virt::home().ok_or(NO_HOME)?, virt::sdk().as_deref(), id, old, new) }
-    fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+    fn camera(&self, ask: bool) -> Access { camera::access(ask) }
+    fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<Option<&'static str>, String> {
+        let device = virt::list().into_iter().find(|v| v.id == id);
+        let config = device.as_ref().and_then(|v| std::fs::read_to_string(v.dir.join("config.ini")).ok()).unwrap_or_default();
+        let of = |k| virt::value(&config, k).unwrap_or_default();
+        let (cameras, lacks) = camera::at_start(&of("hw.camera.back"), &of("hw.camera.front"), device.as_ref().is_some_and(|v| camera::scene(&v.dir)), || camera::access(true), crate::ffi::camera_own, virt::webcams);
         // Those of others are left as they are: a test may count on it.
-        if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }
-        virt::start(id, failed)
+        if let Some(v) = device.filter(|v| v.bare) { self.emulators.wake(v.dir); }
+        virt::start(id, &cameras, failed).map(|()| lacks)
     }
     fn open_app(&self, dir: &Path, apk: &Path, replace: Option<&str>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Refusal> {
         let port = self.up(dir, stop)?;

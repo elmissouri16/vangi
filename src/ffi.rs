@@ -1,4 +1,4 @@
-//! The only unsafe code here: `kill(pid, 0)`, file locks, memory shared with Google's emulator, and apksim's C
+//! The only unsafe code here: `kill(pid, 0)`, file locks, the camera's permission (native/camera.m), memory shared with Google's emulator, and apksim's C
 //! client for `surfacewatch` (native/surfaceclient.h), which hands over an instance's screen as IOSurfaces. Rune
 //! imports those as textures, so a frame reaches the window with no pixel copied by this process.
 
@@ -101,6 +101,43 @@ impl Drop for Shared {
         unsafe { munmap(self.at.as_ptr().cast(), self.len) };
     }
 }
+
+#[cfg(target_os = "macos")]
+mod camera {
+    unsafe extern "C" {
+        pub safe fn apksim_ui_camera_status() -> i32;
+        pub safe fn apksim_ui_camera_can_ask() -> i32;
+        pub safe fn apksim_ui_camera_ask();
+        pub fn apksim_ui_camera_own(out: *mut std::ffi::c_char, len: usize) -> i32;
+    }
+}
+
+/// What macOS says to this app using the camera. 0: not asked yet, 3: allowed, others: refused.
+#[cfg(target_os = "macos")]
+pub fn camera_status() -> i32 { camera::apksim_ui_camera_status() }
+/// Whether this process may ask at all.
+#[cfg(target_os = "macos")]
+pub fn camera_can_ask() -> bool { camera::apksim_ui_camera_can_ask() != 0 }
+/// Asks the user, and waits for the answer.
+#[cfg(target_os = "macos")]
+pub fn camera_ask() { camera::apksim_ui_camera_ask() }
+/// The unique ID of the camera built into this Mac.
+#[cfg(target_os = "macos")]
+pub fn camera_own() -> Option<String> {
+    let mut id = [0u8; 256];
+    // SAFETY: the buffer is valid for its length, and is filled with a NUL-terminated string when this answers yes.
+    (unsafe { camera::apksim_ui_camera_own(id.as_mut_ptr().cast(), id.len()) } != 0).then_some(())?;
+    Some(std::ffi::CStr::from_bytes_until_nul(&id).ok()?.to_str().ok()?.to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn camera_status() -> i32 { 3 }
+#[cfg(not(target_os = "macos"))]
+pub fn camera_can_ask() -> bool { false }
+#[cfg(not(target_os = "macos"))]
+pub fn camera_ask() {}
+#[cfg(not(target_os = "macos"))]
+pub fn camera_own() -> Option<String> { None }
 
 #[cfg(target_os = "macos")]
 pub use mac::watch;

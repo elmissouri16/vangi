@@ -126,6 +126,11 @@ change the same things later; changes count from its next start. The Android ver
 emptied the device. **Duplicate…** makes another with the same settings and nothing in it. Android raises too little memory or storage to what it needs,
 so the menus start at that. With quick start a device goes on where it was within 2 to 3 seconds, and keeps 2 to 3 GB on the Mac for it.
 
+**This Mac's camera** can be the front camera, the back camera or both (**Cameras**, when making or changing a device). macOS asks once
+whether apksim UI may use it; if that was refused, **Allow…** opens the page in System Settings. The camera is on only while an app in
+the device uses it. The front camera's preview is mirrored, as on a phone. With more than one camera connected, the built-in one is
+used, except for the back one of two: there the emulator takes its first.
+
 **Opening an app in one:** choose it under **Run in**, above Launch, or **Choose an APK…** in its panel. A device that is off is started
 first. Launch, the recent APKs and dropped files then all go there, until **Run in** says apksim again. What the app has stored in the
 device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,

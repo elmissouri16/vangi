@@ -3,8 +3,9 @@
 use rune::tok::{space, type_};
 use rune::{El, PopupItem, PopupMenu, TextEdit, Tx, col, el, row, text, text_input};
 
+use super::camera::Access;
 use super::disk::What;
-use super::make::{MODELS, Model, Setup, TABLETS, free_name, least};
+use super::make::{Eye, MODELS, Model, Setup, TABLETS, free_name, least};
 use super::{getting, manager, virt};
 use crate::model::State;
 use crate::ui::{NOTE, Ui};
@@ -62,7 +63,10 @@ pub fn new(s: &mut State) {
 pub fn open(s: &mut State, id: &str) {
     let id = id.to_owned();
     s.background(move |b| { let set = b.setup(&id); (id, set) }, |s, (id, set)| {
-        if let Some((set, fresh)) = set { put(s, Some((id, set.clone())), fresh, set, String::new()); }
+        if let Some((set, fresh)) = set {
+            if set.sees() { manager::may(s, false); }
+            put(s, Some((id, set.clone())), fresh, set, String::new());
+        }
         true
     });
 }
@@ -132,6 +136,9 @@ fn save(s: &mut State) {
 /// For a picture.
 pub fn scene(s: &mut State, change: bool) { if change { open(s, "tests"); s.drain(); } else { new(s); } }
 
+/// The same, set to the Mac's camera, which macOS refuses.
+pub fn refused(s: &mut State) { set(s, |n| (n.front, n.back) = (Eye::Mac, Eye::Mac)); s.android.camera = Some(Access::No); }
+
 // ── what it looks like ─────────────────────────────────────────────────────
 
 fn gb(mb: u32) -> String { match mb { 0 => "Automatic".into(), m if m % 1024 == 0 => format!("{} GB", m / 1024), m if m % 512 == 0 => format!("{:.1} GB", m as f32 / 1024.0), m => format!("{m} MB") } }
@@ -184,6 +191,37 @@ fn field(ui: Ui, e: &TextEdit, key: &'static str, label: &'static str, hint: &'s
         .on_submit(|s: &mut State, _| save(s)), None)
 }
 
+const EYES: [(&str, Eye, &str); 3] = [("none", Eye::None, "None"), ("drawn", Eye::Drawn, "Made-Up Picture"), ("mac", Eye::Mac, "This Mac’s Camera")];
+
+fn eyes(now: Option<Eye>) -> PopupMenu { PopupMenu::new().items(EYES.iter().map(|e| PopupItem::new(e.0, e.2).checked(now == Some(e.1)))) }
+
+fn pick_eye(s: &mut State, id: &str, side: fn(&mut Setup) -> &mut Eye) {
+    let Some(eye) = EYES.iter().find(|e| e.0 == id).map(|e| e.1) else { return };
+    set(s, |n| *side(n) = eye);
+    // Now it is plain what the question is about.
+    if eye == Eye::Mac { manager::may(s, true); }
+}
+
+fn cameras(s: &State, n: &Setup, ui: Ui) -> Vec<El> {
+    let name = |e: Eye| EYES.iter().find(|x| x.1 == e).map_or("", |x| x.2);
+    let now = |s: &State, f: fn(&Setup) -> Eye| s.android.edit.as_ref().map(|e| f(&e.now));
+    // What is wrong stands once, below the first that has it.
+    let wrong = |mac: bool| match s.android.camera.filter(|_| mac)? {
+        Access::No => Some(ui.error("cameras-refused", "macOS does not let apksim UI use the camera")),
+        Access::CannotAsk => Some(ui.error("cameras-finder", "Open apksim UI from Finder or the Dock: only then can it ask for the camera")),
+        _ => None,
+    };
+    let refused = s.android.camera == Some(Access::No);
+    let allow = |mac: bool| (mac && refused).then(|| ui.button("camera-settings", "Allow…", |s| if let Err(why) = super::camera::settings() { if let Some(e) = &mut s.android.edit { e.error = Some(why); } }));
+    let (front, back) = (n.front == Eye::Mac, n.back == Eye::Mac && n.front != Eye::Mac);
+    vec![
+        ui.row("Front camera", wrong(front), row().gap(space::S2).center_y().children(allow(front))
+            .child(ui.menu("pick-front", "Front camera", name(n.front), move |s| eyes(now(s, |n| n.front)), |s, id| pick_eye(s, id, |n| &mut n.front)))),
+        ui.row("Back camera", wrong(back), row().gap(space::S2).center_y().children(allow(back))
+            .child(ui.menu("pick-back", "Back camera", name(n.back), move |s| eyes(now(s, |n| n.back)), |s, id| pick_eye(s, id, |n| &mut n.back)))),
+    ]
+}
+
 pub fn view(s: &State, e: &Editor, ui: Ui) -> El {
     let n = &e.now;
     let id = e.of.as_ref().map(|o| o.0.as_str());
@@ -226,12 +264,11 @@ pub fn view(s: &State, e: &Editor, ui: Ui) -> El {
     let parts = vec![
         ui.switch_with("set-keyboard", "Mac keyboard", Some(ui.note("keyboard-note", "Off: what you type on the Mac does not reach it")), n.keyboard, |s| set(s, |n| n.keyboard ^= true)),
         ui.switch_row("set-sound", "Sound", n.sound, |s| set(s, |n| n.sound ^= true)),
-        ui.switch_with("set-cameras", "Cameras", Some(ui.note("cameras-note", "They show a made-up picture")), n.cameras, |s| set(s, |n| n.cameras ^= true)),
         ui.switch_with("set-quick", "Quick start", Some(ui.note("quick-note", "It goes on where it was, and keeps 2 to 3 GB on the Mac for that")), n.quick, |s| set(s, |n| n.quick ^= true)),
     ];
     let mut page = col().key("editor").w_full().gap(20.0);
     if runs { page = page.child(ui.note("editor-runs", "It is running. What you change here counts from its next start.").px(space::S3)); }
-    page.child(ui.section("Device", main, None).key("editor-device")).child(ui.section("Power", power, None).key("editor-power")).child(ui.section("Parts", parts, None).key("editor-parts"))
+    page.child(ui.section("Device", main, None).key("editor-device")).child(ui.section("Power", power, None).key("editor-power")).child(ui.section("Parts", parts, None).key("editor-parts")).child(ui.section("Cameras", cameras(s, n, ui), None).key("editor-cameras"))
         .children(device.map(|d| {
             let (dir, id) = (d.dir.clone(), d.id.clone());
             let sure = s.android.asked.as_ref() == Some(&What::Data(id.clone()));

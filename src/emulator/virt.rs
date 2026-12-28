@@ -96,16 +96,22 @@ fn program(var: impl Fn(&str) -> Option<OsString>) -> Option<(PathBuf, PathBuf)>
     sdks(&var).map(|sdk| (sdk.join("emulator/emulator"), sdk)).find(|(p, _)| p.is_file())
 }
 
+/// The Mac's cameras, as the emulator lists them. It turns none on.
+pub fn webcams() -> String {
+    let Some((program, _)) = program(|k| std::env::var_os(k)) else { return String::new() };
+    Command::new(program).arg("-webcam-list").stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
 /// Starts a device. `failed` hears why, if it ends without having been asked to. It is left running when this app quits, as
 /// apksim's simulators are.
-pub fn start(id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+pub fn start(id: &str, more: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let (program, sdk) = program(|k| std::env::var_os(k)).ok_or("Google’s Android Emulator is not installed. Android Studio’s SDK Manager has it.")?;
     // What it says goes into a file: a pipe would break when this app quits, and end the emulator.
     let said = std::env::temp_dir().join(format!("apksim-ui-emulator-{}-{id}.log", std::process::id()));
     let file = std::fs::File::create(&said).map_err(|e| format!("{}: {e}", said.display()))?;
     // Without a window it would draw on the processor: a third of the frames, for seven times the work.
-    let mut child = Command::new(&program).args(["-avd", id, "-no-window", "-no-boot-anim", "-no-metrics", "-grpc-use-token", "-gpu", "host"])
+    let mut child = Command::new(&program).args(["-avd", id, "-no-window", "-no-boot-anim", "-no-metrics", "-grpc-use-token", "-gpu", "host"]).args(more)
         .env("ANDROID_SDK_ROOT", &sdk).env("ANDROID_HOME", &sdk).stdin(Stdio::null())
         .stdout(file.try_clone().map_err(|e| e.to_string())?).stderr(file).process_group(0)
         .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;

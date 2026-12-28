@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use rune::tok::{self, space, type_};
 use rune::{Cx, El, ScrollSpec, SharedWindowSpec, Tx, WindowHandle, col, row, text};
 
+use super::camera::Access;
 use super::disk::{Device, Held, Version, What};
 use super::editor::{self, Editor};
 use super::getting::{self, Gets};
@@ -35,6 +36,8 @@ pub struct Manager {
     pub done: Option<String>,
     pub get: Gets,
     pub edit: Option<Editor>,
+    /// Whether devices may use the Mac's camera, as far as it has been looked at.
+    pub camera: Option<Access>,
 }
 
 impl Manager {
@@ -87,7 +90,12 @@ pub fn look(s: &mut State) {
         s.android.held = Some(held);
         news
     });
+    // It can be allowed in System Settings meanwhile.
+    if s.android.edit.as_ref().is_some_and(|e| e.now.sees()) { may(s, false); }
 }
+
+/// Looks whether devices may use the Mac's camera. `ask`: the user is asked, if need be.
+pub fn may(s: &mut State, ask: bool) { s.background(move |b| b.camera(ask), |s, a| s.android.camera.replace(a) != Some(a)); }
 
 /// Whether it runs, or is about to.
 pub fn runs(s: &State, d: &Device) -> bool { d.running || s.instances.iter().any(|i| i.emulated && i.dir == d.dir) || starts(s, d) }

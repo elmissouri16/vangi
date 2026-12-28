@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 pub mod apps;
 pub mod archive;
+pub mod camera;
 pub mod device;
 pub mod disk;
 pub mod editor;

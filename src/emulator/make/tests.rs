@@ -62,7 +62,7 @@ fn a_change_touches_only_what_it_is_about() {
     let raw = "avd.ini.displayname = Work\nhw.ramSize = 2G\nhw.lcd.width=1080\nhw.lcd.height = 2424\nhw.lcd.density=420\nhw.device.name=pixel_9\nhw.device.hash2=MD5:1\nskin.name=pixel_9\nskin.path=/x/skins/pixel_9\n\n# mine\nhw.camera.back=virtualscene\ndisk.dataPartition.size=6442450944\nhw.keyboard=true\nimage.sysdir.1=system-images/android-34/google_apis_playstore/arm64-v8a/\ntarget=android-34\nmy.own=1\n";
     fs::write(&file, raw).unwrap();
     let (old, _) = read(&h, None, &id).unwrap();
-    assert_eq!((old.ram, old.storage, old.keyboard, old.cameras, old.sound, old.quick, old.cores), (2048, 6144, true, true, true, true, 2));
+    assert_eq!((old.ram, old.storage, old.keyboard, (old.front, old.back) == (Eye::None, Eye::Drawn), old.sound, old.quick, old.cores), (2048, 6144, true, true, true, true, 2));
     change(&h, None, &id, &old, &old).unwrap();
     assert_eq!(config(&h, &id), raw);
     change(&h, None, &id, &old, &Setup { ram: 4096, cores: 6, ..old.clone() }).unwrap();
@@ -78,6 +78,41 @@ fn a_change_touches_only_what_it_is_about() {
     let own = Setup { model: None, size: (800, 600), ..new.clone() };
     change(&h, None, &id, &new, &own).unwrap();
     assert!(!config(&h, &id).contains("hw.device.name") && read(&h, None, &id).unwrap().0 == own);
+}
+
+#[test]
+fn each_camera_is_set_for_itself() {
+    let h = home("make-cameras");
+    let id = make(&h, &Setup::new(A14.into())).unwrap();
+    let dir = h.join("Pixel_9.avd");
+    let scene = || fs::read_to_string(dir.join(camera::FILE)).ok();
+    let set = |back: &str, front: &str, to: fn(&mut Setup)| {
+        fs::write(dir.join("config.ini"), format!("hw.camera.back={back}\nhw.camera.front={front}\nhw.ramSize=2048\nimage.sysdir.1=system-images/{A14}/\n")).unwrap();
+        let (old, _) = read(&h, None, &id).unwrap();
+        let mut new = Setup { ram: 4096, ..old.clone() };
+        to(&mut new);
+        change(&h, None, &id, &old, &new).unwrap();
+        let c = config(&h, &id);
+        let now = read(&h, None, &id).unwrap().0;
+        assert_eq!((now.front, now.back), (new.front, new.back), "{c}");
+        [value(&c, "hw.camera.back").unwrap(), value(&c, "hw.camera.front").unwrap()].join(" ")
+    };
+    // As Android Studio can set it: left alone until another is chosen.
+    assert_eq!(set("webcam1", "none", |_| ()), "webcam1 none");
+    assert_eq!(set("webcam1", "webcam0", |_| ()), "webcam1 webcam0");
+    assert_eq!(set("webcam1", "emulated", |n| n.back = Eye::Drawn), "emulated emulated");
+    assert_eq!(set("virtualscene", "none", |n| n.front = Eye::Mac), "virtualscene webcam0");
+    // A scene that is something else is no camera of the Mac.
+    fs::write(dir.join(camera::FILE), "version = 1\nscene.mode = image\nbackground.enabled=true\n").unwrap();
+    assert_eq!(set("environment", "none", |n| { assert_eq!(n.back, Eye::Drawn); n.back = Eye::Mac }), "webcam0 none");
+    assert!(scene().unwrap().contains("image"));
+    // Both at once: the back one gets it by way of the scene, and the rest of that stays.
+    assert_eq!(set("emulated", "webcam0", |n| n.back = Eye::Mac), "environment webcam0");
+    assert_eq!(scene().unwrap(), "version = 1\nbackground.enabled=true\nscene.mode=webcam\n");
+    assert_eq!(set("environment", "webcam0", |n| n.front = Eye::None), "webcam0 none");
+    let both = make(&h, &Setup { name: "Both".into(), front: Eye::Mac, back: Eye::Mac, ..Setup::new(A14.into()) }).unwrap();
+    assert_eq!(fs::read_to_string(h.join(format!("{both}.avd/environment.ini"))).unwrap(), "version=1\nscene.mode=webcam\n");
+    assert!(read(&h, None, &both).unwrap().0.sees());
 }
 
 #[test]
@@ -169,7 +204,7 @@ fn real_make() {
     down(port);
     let (old, fresh) = f.setup(&id).unwrap();
     assert!(!fresh && old == set);
-    let mut new = Setup { ram: 4096, cores: 2, keyboard: false, cameras: false, model: None, size: (1200, 1920), dpi: 320, ..old.clone() };
+    let mut new = Setup { ram: 4096, cores: 2, keyboard: false, front: Eye::None, back: Eye::None, model: None, size: (1200, 1920), dpi: 320, ..old.clone() };
     f.change(&id, &old, &new).unwrap();
     let (port, b) = up("changed");
     assert!(b[1].contains("1200x1920") && b[2].contains("320") && b[4].matches("/cpu/cpu").count() == 2 && b[3] != a[3], "{b:?}");
@@ -183,4 +218,26 @@ fn real_make() {
     down(port);
     f.delete(&What::Device(id.clone())).unwrap();
     assert!(!dir.exists() && !h.join(format!("{id}.ini")).exists());
+}
+
+/// A device set to the Mac's camera, started from a terminal: that may not ask for it, so its picture is made up. Makes it in
+/// `ANDROID_AVD_HOME`, a folder for this alone, and leaves it running.
+#[test]
+#[ignore = "starts Google's emulator"]
+fn real_start_without_the_camera() {
+    use crate::ctl::Backend;
+    use std::time::{Duration, Instant};
+    let h = PathBuf::from(std::env::var_os("ANDROID_AVD_HOME").expect("a folder"));
+    assert!(super::super::camera::access(false) != super::super::camera::Access::Yes, "this one may use it");
+    let f = crate::emulator::fleet::Fleet::new();
+    let set = Setup { name: "Camera Test".into(), sound: false, front: Eye::Mac, back: Eye::Mac, ..Setup::new(std::env::var("APKSIM_UI_REAL_WHICH").expect("set APKSIM_UI_REAL_WHICH")) };
+    let id = f.make(&set).unwrap();
+    let why = f.start_virtual(&id, Box::new(|why| println!("ended: {why}"))).unwrap();
+    println!("{why:?}");
+    assert!(why.is_some());
+    let begun = Instant::now();
+    while !fs::read_to_string(h.join(format!("{id}.avd/hardware-qemu.ini"))).is_ok_and(|c| { println!("{:?} {:?}", value(&c, "hw.camera.front"), value(&c, "hw.camera.back")); value(&c, "hw.camera.front").as_deref() == Some("emulated") }) {
+        assert!(begun.elapsed() < Duration::from_secs(40));
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }

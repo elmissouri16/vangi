@@ -248,6 +248,7 @@ What was asked for: fold the Launch part of the sidebar away; get, manage and de
 - [x] D. **Make and edit devices.** (`src/emulator/make.rs`, `editor.rs`) New: name, version (one not installed is downloaded first), model. More: screen size and density, memory, cores,
       storage, keyboard, cameras, sound, full start or quick start. Edit, Duplicate, Erase Data, Show in Finder. Changes count from the next start.
       Left out: foldables, and the Mac's microphone (the emulator passes on silence unless started with a flag that lets it listen).
+- [x] **The Mac's camera** (`src/emulator/camera.rs`, `native/camera.m`), asked for on the way: front, back or both, each set for itself.
 - [ ] E. **Leftovers.** Versions no device uses, devices whose version is gone, broken downloads, a second copy of the emulator: listed with their
       sizes, deleted one by one, never by themselves.
 
@@ -279,6 +280,16 @@ user's own versions and devices are only ever read by checks.
 75. `hw.keyboard=no`, the default where the line is missing, drops every key sent from the Mac. The keyboard on the screen shows either way.
 76. A keyed button that moves slides to its new place. **Make Device** slid past where **Close** had been and took a click meant for **Cancel**,
     so the editor's buttons keep their places.
+77. The emulator gives one webcam to one side only: with `webcam0` on both, Android 14 has a single camera, at the back, and its camera app does
+    not run. The way round it is `hw.camera.back=environment` with `version=1` and `scene.mode=webcam` in the device's `environment.ini`,
+    which opens the camera a second time. Undocumented; tried with 37.3.10 and Android 14. It takes the emulator's first camera, and none of
+    22 likely names for a setting that would choose another was read.
+78. Tried for real with this app's window and no window of the emulator's: both sides arrive upright, also with the phone turned. The front
+    preview is mirrored by Android's camera app, the back one is not. While a camera is open the emulator takes 85 % of one core, else 8 %.
+79. macOS asks in this app's name, and only of an app opened from Finder or the Dock. Once a device has the camera, it keeps it after this
+    app has quit, and can close and open it again. Not settled: whether macOS asks again after a new build, as the signature for this
+    Mac only changes with it.
+80. A webcam's number goes by its ID, so an iPhone nearby can be `webcam0`. A start looks up the built-in one and passes its number.
 
 Measured before planning:
 - Lists for arm64: four XML files, about 850 KB, 0.3 s each. Android 14 plain is a 705 MB download, Google Play versions up to 2.4 GB. Google's

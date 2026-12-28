@@ -82,7 +82,15 @@ pub fn start(s: &mut State, id: String) {
         inbox.lock().unwrap().push(Msg::Then(Box::new(move |s| not_started(s, name, why))));
         if let Some(w) = waker { w() }
     });
-    s.background(move |b| (b.start_virtual(&id, failed).err(), id), |s, (why, id)| why.is_some_and(|w| not_started(s, id, w)));
+    s.background(move |b| (b.start_virtual(&id, failed), id), |s, (done, id)| match done {
+        Ok(None) => false,
+        Ok(Some(lacks)) => {
+            let name = s.virtuals.list.iter().find(|v| v.id == id).map_or(id, |v| v.name.clone());
+            s.note = Some(Err(format!("{name} has a made-up picture for a camera: {lacks}")));
+            true
+        }
+        Err(why) => not_started(s, id, why),
+    });
 }
 
 /// One that had been running and has crashed says nothing here: it leaves the list.

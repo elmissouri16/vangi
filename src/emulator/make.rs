@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 
+use super::camera;
 use super::virt::{self, value};
 use crate::manage::recent::write;
 
@@ -51,17 +52,25 @@ pub struct Setup {
     pub storage: u32,
     /// The Mac's keys are a keyboard plugged into it.
     pub keyboard: bool,
-    pub cameras: bool,
+    pub front: Eye,
+    pub back: Eye,
     pub sound: bool,
     /// It goes on where it was. Else Android starts anew each time.
     pub quick: bool,
 }
 
+/// What one of its cameras is. `None`: it has none on that side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Eye { None, #[default] Drawn, /** The Mac's camera. */ Mac }
+
 impl Setup {
     pub fn new(version: String) -> Setup {
         let m = &MODELS[0];
-        Setup { name: m.name.into(), version, model: Some(m.id.into()), size: m.size, dpi: m.dpi, ram: 3072, cores: 4, storage: 6144, keyboard: true, cameras: true, sound: true, quick: true }
+        Setup { name: m.name.into(), version, model: Some(m.id.into()), size: m.size, dpi: m.dpi, ram: 3072, cores: 4, storage: 6144, keyboard: true, front: Eye::Drawn, back: Eye::Drawn, sound: true, quick: true }
     }
+
+    /// Whether it uses the Mac's camera.
+    pub fn sees(&self) -> bool { [self.front, self.back].contains(&Eye::Mac) }
 
     pub fn like(&mut self, m: &Model) { (self.model, self.size, self.dpi) = (Some(m.id.into()), m.size, m.dpi); }
 
@@ -87,7 +96,9 @@ impl Setup {
     /// The lines of `config.ini` that say this.
     fn lines(&self) -> Vec<(&'static str, String)> {
         let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
-        let camera = || if self.cameras { "emulated" } else { "none" }.to_owned();
+        let eye = |e: Eye| match e { Eye::None => "none", Eye::Drawn => "emulated", Eye::Mac => "webcam0" };
+        // The emulator gives a webcam to one side only. The other gets at it by way of the scene, which can be one too.
+        let back = if (self.front, self.back) == (Eye::Mac, Eye::Mac) { camera::SCENE } else { eye(self.back) };
         let mut parts = self.version.split('/');
         let (platform, tag, abi) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
         let tag = tag.strip_suffix("_ps16k").unwrap_or(tag);
@@ -99,7 +110,7 @@ impl Setup {
             ("hw.device.name", self.model.clone().unwrap_or_default()), ("hw.device.manufacturer", if known.is_none() { "" } else if known.is_some_and(|m| m.id.starts_with("medium") || m.id.starts_with("small")) { "Generic" } else { "Google" }.into()),
             ("hw.lcd.width", self.size.0.to_string()), ("hw.lcd.height", self.size.1.to_string()), ("hw.lcd.density", self.dpi.to_string()), ("vm.heapSize", format!("{}M", known.map_or(256, |m| m.heap))),
             ("hw.ramSize", self.ram.to_string()), ("hw.cpu.ncore", self.cores.to_string()), ("disk.dataPartition.size", format!("{}M", self.storage)),
-            ("hw.keyboard", yes(self.keyboard)), ("hw.camera.back", camera()), ("hw.camera.front", camera()), ("hw.audioOutput", yes(self.sound)),
+            ("hw.keyboard", yes(self.keyboard)), ("hw.camera.back", back.into()), ("hw.camera.front", eye(self.front).into()), ("hw.audioOutput", yes(self.sound)),
             ("fastboot.forceColdBoot", yes(!self.quick)), ("fastboot.forceFastBoot", yes(self.quick))]
     }
 }
@@ -126,13 +137,14 @@ pub fn read(home: &Path, sdk: Option<&Path>, id: &str) -> Option<(Setup, bool)> 
     let of = |k: &str| value(&raw, k);
     let number = |k: &str, or: u32| of(k).and_then(|v| v.parse().ok()).unwrap_or(or);
     let on = |k: &str, or: bool| of(k).map_or(or, |v| matches!(v.to_ascii_lowercase().as_str(), "yes" | "true" | "on" | "1"));
-    let camera = |k: &str, or: &str| of(k).unwrap_or(or.into()) != "none";
+    let scene = camera::scene(&v.dir);
+    let eye = |k: &str, or: &str| match of(k).unwrap_or(or.into()).as_str() { "none" => Eye::None, e if camera::real(e, scene) => Eye::Mac, _ => Eye::Drawn };
     let version = super::disk::needs(&raw, sdk).into_iter().next().unwrap_or_default();
     let fresh = !["userdata-qemu.img", "userdata-qemu.img.qcow2"].iter().any(|f| v.dir.join(f).exists());
     Some((Setup {
         name: v.name, version, model: of("hw.device.name"), size: (number("hw.lcd.width", 320), number("hw.lcd.height", 640)), dpi: number("hw.lcd.density", 160),
         ram: of("hw.ramSize").map_or(0, |v| mb(&v, 1 << 20)), cores: number("hw.cpu.ncore", 2), storage: of("disk.dataPartition.size").map_or(0, |v| mb(&v, 1)),
-        keyboard: on("hw.keyboard", false), cameras: camera("hw.camera.back", "emulated") || camera("hw.camera.front", "none"), sound: on("hw.audioOutput", true),
+        keyboard: on("hw.keyboard", false), front: eye("hw.camera.front", "none"), back: eye("hw.camera.back", "emulated"), sound: on("hw.audioOutput", true),
         quick: !on("fastboot.forceColdBoot", false),
     }, fresh))
 }
@@ -179,8 +191,8 @@ pub fn make(home: &Path, s: &Setup) -> Result<String, String> {
     let dir = home.join(format!("{id}.avd"));
     fs::create_dir(&dir).map_err(failed)?;
     // The pointer comes last: until then there is no device.
-    let done = write(&dir, "config.ini", config.as_bytes()).and_then(|()| write(home, &format!("{id}.ini"), pointer(home, &id, s.version.split('/').next().unwrap_or_default()).as_bytes()));
-    if done.is_err() { fs::remove_file(dir.join("config.ini")).ok(); fs::remove_dir(&dir).ok(); }
+    let done = camera::show(&dir, s).and_then(|()| write(&dir, "config.ini", config.as_bytes())).and_then(|()| write(home, &format!("{id}.ini"), pointer(home, &id, s.version.split('/').next().unwrap_or_default()).as_bytes()));
+    if done.is_err() { for f in ["config.ini", camera::FILE] { fs::remove_file(dir.join(f)).ok(); } fs::remove_dir(&dir).ok(); }
     done.map(|()| id).map_err(failed)
 }
 
@@ -191,8 +203,9 @@ pub fn change(home: &Path, sdk: Option<&Path>, id: &str, old: &Setup, new: &Setu
     let (_, fresh) = read(home, sdk, id).ok_or("It is no longer there.")?;
     if !fresh && (old.version != new.version || old.storage != new.storage) { return Err("It has been started since. Erase its data to change its Android version or storage.".into()); }
     let was = old.lines();
-    // With a new name it has one, also when that is its id.
-    let news: Vec<(&str, String)> = new.lines().into_iter().filter(|l| !was.contains(l) || l.0 == virt::NAMED && old.name != new.name).collect();
+    // With a new name it has one, also when that is its id. Another camera is set in any case: what was there can be more than
+    // `Eye` tells apart.
+    let news: Vec<(&str, String)> = new.lines().into_iter().filter(|l| !was.contains(l) || l.0 == virt::NAMED && old.name != new.name || l.0 == "hw.camera.front" && old.front != new.front || l.0 == "hw.camera.back" && old.back != new.back).collect();
     if news.is_empty() { return Ok(()); }
     // A frame drawn for the old screen, and the mark of the old model, go with them.
     let screen = old.size != new.size || old.dpi != new.dpi || old.model != new.model;
@@ -211,6 +224,7 @@ pub fn change(home: &Path, sdk: Option<&Path>, id: &str, old: &Setup, new: &Setu
         }
     }
     for (k, v) in left.iter().filter(|l| !l.1.is_empty()) { out += &format!("{k}={v}\n"); }
+    if (old.front, old.back) != (new.front, new.back) { camera::show(&v.dir, new).map_err(failed)?; }
     write(&v.dir, "config.ini", out.as_bytes()).map_err(failed)?;
     if old.version == new.version { return Ok(()); }
     let file = format!("{id}.ini");

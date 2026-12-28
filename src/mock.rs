@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::ctl::Backend;
 use crate::emulator::apps::{Refusal, Step};
+use crate::emulator::camera::Access;
 use crate::emulator::device::{self, Battery};
 use crate::emulator::disk::{Device, Held, Version, What};
 use crate::emulator::logcat::App;
@@ -34,7 +35,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -59,8 +60,12 @@ impl Mock {
             breaks: Mutex::default(),
             made: Mutex::default(),
             fresh: Mutex::default(),
+            camera: Mutex::new(Access::NotAsked),
         }
     }
+
+    /// What macOS says to the camera, or once it has asked would.
+    pub fn eye(&self, a: Access) { *self.camera.lock().unwrap() = a; }
 
     /// Another program takes control of a simulator, or gives it up.
     pub fn others(&self, port: u16, control: bool) { self.leases.lock().unwrap().insert(port, control.then_some(false)); }
@@ -218,10 +223,16 @@ impl Backend for Mock {
         Ok(())
     }
     fn discard(&self, path: &str) -> Result<(), String> { self.sent.lock().unwrap().push(format!("discard {path}")); *self.breaks.lock().unwrap() = None; Ok(()) }
-    fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+    fn camera(&self, ask: bool) -> Access {
+        let mut a = self.camera.lock().unwrap();
+        if ask && *a == Access::NotAsked { self.sent.lock().unwrap().push("ask for the camera".into()); *a = Access::Yes; }
+        *a
+    }
+    fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<Option<&'static str>, String> {
         if id != "pixel_9" { return Err("Running multiple emulators with the same AVD is an experimental feature".into()); }
         self.emulator(false);
-        Ok(())
+        let mac = self.setup(id).is_some_and(|s| s.0.sees());
+        Ok((mac && self.camera(true) != Access::Yes).then_some("macOS does not let apksim UI use the camera."))
     }
 
     fn open_app(&self, dir: &Path, apk: &Path, replace: Option<&str>, _: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Refusal> {

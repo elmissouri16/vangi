@@ -138,3 +138,52 @@ fn another_one_like_it() {
     assert_eq!(sent(&mock), Vec::<String>::new());
     assert!(has(&rt, "device-new"), "{}", rt.state.android.edit.is_some());
 }
+
+#[test]
+fn the_macs_camera_is_asked_for_when_it_is_chosen() {
+    let (mut rt, mock) = own(false);
+    let asked = |m: &Mock| m.sent().iter().filter(|c| *c == "ask for the camera").count();
+    click(&mut rt, "device-new");
+    choose(&mut rt, "pick-front", "none");
+    assert_eq!(asked(&mock), 0);
+    choose(&mut rt, "pick-front", "mac");
+    choose(&mut rt, "pick-back", "mac");
+    assert!(!has(&rt, "camera-settings") && asked(&mock) == 1);
+    click(&mut rt, "editor-save");
+    let id = sent(&mock)[0].split(' ').nth(1).unwrap().to_owned();
+    let made = rt.state.backend.setup(&id).unwrap().0;
+    assert_eq!((made.front, made.back), (Eye::Mac, Eye::Mac));
+    // Looked at later it is not asked about again.
+    mock.eye(Access::NotAsked);
+    click(&mut rt, &format!("device-edit-{id}"));
+    assert_eq!(asked(&mock), 1);
+}
+
+#[test]
+fn a_refused_camera_says_so_until_it_is_allowed() {
+    let (mut rt, mock) = own(false);
+    mock.eye(Access::No);
+    click(&mut rt, "device-new");
+    choose(&mut rt, "pick-back", "mac");
+    assert!(has(&rt, "cameras-refused") && has(&rt, "camera-settings"));
+    mock.eye(Access::Yes);
+    rt.update(|s, _| manager::look(s));
+    settle(&mut rt);
+    assert!(!has(&rt, "cameras-refused") && !has(&rt, "camera-settings"));
+    mock.eye(Access::CannotAsk);
+    rt.update(|s, _| manager::look(s));
+    settle(&mut rt);
+    assert!(has(&rt, "cameras-finder"));
+}
+
+#[test]
+fn a_start_without_the_camera_says_why() {
+    let (mut rt, mock) = own(false);
+    mock.eye(Access::No);
+    click(&mut rt, "device-edit-pixel_9");
+    choose(&mut rt, "pick-front", "mac");
+    click(&mut rt, "editor-save");
+    click(&mut rt, "device-start-pixel_9");
+    let note = rt.state.note.clone().unwrap().unwrap_err();
+    assert!(note.starts_with("Pixel 9 has a made-up picture for a camera: macOS"), "{note}");
+}

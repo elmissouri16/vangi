@@ -25,7 +25,8 @@ What `rune bundle` makes is signed for this Mac only. To give it to others you n
 APPLE_SIGN_IDENTITY="Developer ID Application: ..." APPLE_NOTARY_PROFILE=NAME rune bundle --notarize --format dmg
 ```
 
-This has not been tried.
+This has not been tried. Such a signature also needs `com.apple.security.device.camera` among its entitlements (key `entitlements`
+in `Cargo.toml`), or virtual devices get no picture from the Mac's camera. Without one, macOS may ask for the camera again after a new build.
 
 ## The icon
 
