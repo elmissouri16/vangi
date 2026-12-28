@@ -167,6 +167,8 @@ impl From<std::io::Error> for Fail {
 pub struct Live {
     state: PathBuf,
     lines: Mutex<HashMap<u16, Line>>,
+    /// The APK's name last seen on each port: see `named`.
+    names: Mutex<HashMap<u16, String>>,
     /// Held while looking for a token, so that several reads at once do it once.
     learning: Mutex<()>,
     program: Mutex<Option<PathBuf>>,
@@ -174,7 +176,17 @@ pub struct Live {
 
 impl Live {
     pub fn new() -> Self { Self::at(state_dir()) }
-    pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
+    pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), names: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
+
+    /// What to call the APK at `path`. After `adb install` the instance runs a copy of the new build,
+    /// `cache/updates/<id>/base.apk`, on the port it had: it keeps the name it had too.
+    fn named(&self, port: u16, path: &str) -> String {
+        let mut names = self.names.lock().unwrap();
+        if path.contains("/cache/updates/") { return names.get(&port).cloned().unwrap_or_else(|| "installed over adb".into()); }
+        let name = path.rsplit('/').next().filter(|a| !a.is_empty()).unwrap_or("?").to_owned();
+        names.insert(port, name.clone());
+        name
+    }
 
     fn line<T>(&self, port: u16, f: impl FnOnce(&mut Line) -> T) -> T { f(self.lines.lock().unwrap().entry(port).or_default()) }
 
@@ -351,7 +363,7 @@ impl Backend for Live {
             let info = std::fs::read_to_string(e.path().join("launch.info")).unwrap_or_default();
             let get = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_owned();
             let path = get("apk");
-            let apk = path.rsplit('/').next().filter(|a| !a.is_empty()).unwrap_or("?").to_owned();
+            let apk = self.named(port, &path);
             let device = Some(get("device")).filter(|d| !d.is_empty()).unwrap_or_else(|| "phone".into());
             let mut lines = self.lines.lock().unwrap();
             let line = lines.entry(port).or_default();

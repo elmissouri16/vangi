@@ -11,6 +11,7 @@ use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use crate::model::{Instance, LogLine, Msg, State, Tab};
 use crate::view::{chip, group, heading, kv};
 
+pub mod adb;
 pub mod data;
 pub mod launch;
 pub mod recent;
@@ -68,6 +69,7 @@ pub struct Manage {
     /// The simulators this window holds the lease of.
     held: Vec<u16>,
     starting: Vec<Starting>,
+    pub adb: adb::Adb,
     seen: Option<Instant>,
     /// Read the stored data once more with the next tick.
     settle: bool,
@@ -96,6 +98,7 @@ pub fn tick(s: &mut State) {
     });
     if changed { redraw(s); }
     if std::mem::take(&mut s.manage.settle) { shown(s); }
+    adb::tick(s);
 }
 
 /// Another simulator is selected, or none.
@@ -103,11 +106,12 @@ pub fn switched(s: &mut State) {
     let m = &mut s.manage;
     (m.stored, m.erase, m.erased, m.takeover, m.claim_error) = (None, None, None, None, None);
     shown(s);
+    adb::switched(s);
 }
 
 /// A tab was opened.
 pub fn shown(s: &mut State) {
-    if s.tab == Tab::App { read_stored(s); }
+    if s.tab == Tab::App { read_stored(s); adb::read(s); }
 }
 
 /// What runs has changed.
@@ -131,6 +135,7 @@ pub fn listed(s: &mut State) {
 
 /// The app is quitting: whoever wants control next should not have to wait ten minutes for it.
 pub fn closing(s: &mut State) {
+    adb::closing(s);
     for port in std::mem::take(&mut s.manage.held) {
         // One that does not answer would keep the window from closing.
         if s.backend.trouble(port).is_none() { s.backend.ask(port, &["claim release"]); }
@@ -225,17 +230,23 @@ fn change_recent(s: &mut State, change: Change) {
 /// Starts the chosen APK with the chosen options.
 pub fn launch(s: &mut State) {
     let Some(apk) = s.apk.clone() else { return };
-    let mut args = match s.manage.options.flags() {
+    let args = match s.manage.options.flags() {
         Ok(flags) => flags,
         Err(e) => { s.manage.options_open = true; s.note = Some(Err(e)); return; }
     };
     // It erases what the app has stored: never by a setting left on.
     s.manage.options.fresh = false;
+    run(s, apk, args, None);
+}
+
+/// Starts an APK, once `after`, if any, has quit.
+fn run(s: &mut State, apk: PathBuf, mut args: Vec<String>, after: Option<Instance>) {
     let Some(path) = apk.to_str().map(str::to_owned) else { s.note = Some(Err("apksim cannot take this file's name".into())); return };
     // Flags go before the APK; after it they are the app's.
     args.splice(0..0, ["--control".to_owned(), "auto".to_owned()]);
     args.push(path);
     s.note = Some(Ok("Launching…".into()));
+    if let Some(i) = &after { s.manage.leaving.insert(i.pid, Leaving::Going(Instant::now())); }
     let name = apk.file_name().unwrap_or_default().to_string_lossy().into_owned();
     s.manage.starting.push(Starting { apk: name.clone(), before: s.instances.iter().map(|i| i.pid).collect() });
     let (inbox, waker, failing) = (s.inbox.clone(), s.waker.clone(), name.clone());
@@ -243,7 +254,7 @@ pub fn launch(s: &mut State) {
         inbox.lock().unwrap().push(Msg::Then(Box::new(move |s| { not_started(s, &failing, why); s.refresh_instances(); true })));
         if let Some(w) = waker { w() }
     });
-    s.background(move |b| b.start(&args, failed), move |s, res| {
+    s.background(move |b| { if let Some(i) = &after { adb::end(b, i)?; } b.start(&args, failed) }, move |s, res| {
         match res {
             Ok(m) => { s.note = Some(Ok(m)); change_recent(s, Change::Add(apk)); }
             Err(e) => {
@@ -337,6 +348,8 @@ fn options(o: &Options, t: Theme, dark: bool) -> El {
         .child(named("Locale", field("opt-locale", "Locale", "Default, or fr-FR", &o.locale, |s| &mut s.manage.options.locale)))
         .child(named("Permissions", chips(policies.into_iter().map(|(label, v)| chip(t, dark, format!("opt-perm-{}", v.unwrap_or("ask")), label, o.permissions == v,
             move |s| s.manage.options.permissions = v)).collect())))
+        .child(named("adb", chips([("On", adb::Mode::Ready), ("As emulator", adb::Mode::Emulator), ("Off", adb::Mode::Off)].into_iter().map(|(label, v)|
+            chip(t, dark, format!("opt-adb-{}", v.flag().unwrap_or("off")), label, o.adb == v, move |s| s.manage.options.adb = v)).collect())))
         .child(chips(vec![chip(t, dark, "opt-fresh".into(), "Fresh data", o.fresh, |s| s.manage.options.fresh = !s.manage.options.fresh)]));
     if o.fresh {
         c = c.child(text("The next launch first erases what the app has stored, as if newly installed.").key("fresh-hint").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark)));
@@ -461,8 +474,8 @@ fn erase(s: &mut State) {
 pub fn view(s: &State, t: Theme, dark: bool) -> El {
     let c = col().w_full().gap(18.0);
     let st = match &s.manage.stored {
-        None => return c.child(text("Reading…").font(type_::BODY).color(t.text_secondary)).child(control(s, t, dark)),
-        Some(Err(e)) => return c.child(text(e.clone()).key("stored-error").w_full().wrap().font(type_::BODY).color(tok::accent(3, dark))).child(control(s, t, dark)),
+        None => return c.child(text("Reading…").font(type_::BODY).color(t.text_secondary)).child(control(s, t, dark)).child(adb::view(s, t, dark)),
+        Some(Err(e)) => return c.child(text(e.clone()).key("stored-error").w_full().wrap().font(type_::BODY).color(tok::accent(3, dark))).child(control(s, t, dark)).child(adb::view(s, t, dark)),
         Some(Ok(st)) => st,
     };
     let f = &st.facts;
@@ -506,7 +519,7 @@ pub fn view(s: &State, t: Theme, dark: bool) -> El {
     if st.slots.iter().any(|x| x.user == Some(st.pid)) {
         stored = stored.child(text("Data in use cannot be erased here. To start this app clean, launch it with Fresh data.").key("in-use-hint").w_full().wrap().font(type_::LABEL).color(t.text_secondary));
     }
-    c.child(group(t, "App", about)).child(control(s, t, dark))
+    c.child(group(t, "App", about)).child(control(s, t, dark)).child(adb::view(s, t, dark))
         .child(col().w_full().gap(8.0)
             .child(row().w_full().center_y().child(heading(t, "Stored data").grow(1.0)).child(chip(t, dark, "stored-again".into(), "Refresh", false, shown)))
             .child(stored))
@@ -549,6 +562,10 @@ pub fn scene(s: &mut State, name: &str) {
         _ => {
             s.tab = Tab::App;
             shown(s);
+            if name == "adb" {
+                s.manage.adb.look = s.current().map(|i| adb::Look { port: i.port, pid: i.pid, serial: Some("localhost:61234".into()), listed: adb::Listed::As("device".into()) });
+            }
+            if name == "relaunch" { s.manage.adb.sure = s.current().map(|i| i.pid); }
             if name == "erase" { s.manage.erase = Some("instance-2".into()); }
             if name == "takeover" { s.manage.takeover = s.selected; }
         }

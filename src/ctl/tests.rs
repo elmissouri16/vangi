@@ -223,3 +223,19 @@ fn the_program_is_found_with_the_bare_path_an_app_from_finder_gets() {
     let homebrew = ["/opt/homebrew/bin/apksim", "/usr/local/bin/apksim"].map(PathBuf::from).into_iter().find(|p| p.exists());
     assert_eq!(find("/usr/bin:/bin:/usr/sbin:/sbin", None), homebrew.or(Some(local)));
 }
+
+#[test]
+fn an_app_installed_over_adb_keeps_its_name() {
+    let state = crate::tests::scratch("names");
+    let dir = state.join("tmp").join(std::process::id().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("control.port"), "7499").unwrap();
+    let runs = |apk: &str| std::fs::write(dir.join("launch.info"), format!("apk={apk}\ndevice=phone\nowner=\n")).unwrap();
+    let live = Live::at(state.clone());
+    let name = |live: &Live| live.instances()[0].apk.clone();
+    runs("/x/shop.apk");
+    assert_eq!(name(&live), "shop.apk");
+    runs("/s/cache/updates/1a2b/base.apk");
+    assert_eq!(name(&live), "shop.apk");
+    assert_eq!(name(&Live::at(state)), "installed over adb", "seen only after the install");
+}

@@ -119,6 +119,8 @@ fn main() {
             ("manage-quit", |s| { mocked(s); manage::scene(s, "quit"); }),
             ("manage-launch", |s| { mocked(s); manage::scene(s, "launch"); }),
             ("manage-app", |s| { mocked(s); manage::scene(s, "app"); }),
+            ("manage-adb", |s| { mocked(s); manage::scene(s, "adb"); }),
+            ("manage-relaunch", |s| { mocked(s); manage::scene(s, "relaunch"); }),
             ("manage-erase", |s| { mocked(s); manage::scene(s, "erase"); }),
             ("manage-busy", |s| {
                 let mock = Arc::new(mock::Mock::new());

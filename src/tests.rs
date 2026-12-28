@@ -1675,11 +1675,13 @@ fn real_apksim_streams_frames() {
 pub(crate) struct Real { pub live: Arc<Live>, pub inst: Instance }
 
 impl Real {
-    pub fn launch() -> Real {
+    pub fn launch() -> Real { Self::launch_with(&[]) }
+
+    pub fn launch_with(more: &[&str]) -> Real {
         let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
         let live = Arc::new(Live::new());
         let before: Vec<u32> = live.instances().iter().map(|i| i.pid).collect();
-        let args = ["--control", "auto", &apk].map(str::to_owned);
+        let args: Vec<String> = ["--control", "auto"].iter().chain(more).map(|a| a.to_string()).chain([apk.clone()]).collect();
         live.start(&args, Box::new(|why| eprintln!("apksim: {why}"))).expect("apksim starts");
         let end = Instant::now() + Duration::from_secs(60);
         loop {

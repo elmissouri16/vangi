@@ -84,7 +84,7 @@ fn options_are_folded_away_become_flags_before_the_apk_and_fresh_data_is_for_one
     let (mut rt, mock) = app();
     rt.state.apk = Some("/apks/app.apk".into());
     tap(&mut rt, "launch");
-    assert_eq!(launches(&mock), ["apksim --control auto /apks/app.apk"], "nothing asked for: only what makes it reachable");
+    assert_eq!(launches(&mock), ["apksim --control auto --adb auto /apks/app.apk"], "nothing asked for: only what makes it reachable");
     assert!(rt.find("opt-dev-tablet").is_none());
 
     tap(&mut rt, "options");
@@ -98,8 +98,8 @@ fn options_are_folded_away_become_flags_before_the_apk_and_fresh_data_is_for_one
     tap(&mut rt, "launch");
     tap(&mut rt, "launch");
     assert_eq!(launches(&mock)[1..], [
-        "apksim --control auto --device tablet --appearance dark --locale fr-FR --permissions deny --fresh /apks/app.apk",
-        "apksim --control auto --device tablet --appearance dark --locale fr-FR --permissions deny /apks/app.apk",
+        "apksim --control auto --device tablet --appearance dark --locale fr-FR --permissions deny --fresh --adb auto /apks/app.apk",
+        "apksim --control auto --device tablet --appearance dark --locale fr-FR --permissions deny --adb auto /apks/app.apk",
     ]);
 
     rt.state.manage.options.locale = TextEdit::new("french");
@@ -112,7 +112,7 @@ fn options_are_folded_away_become_flags_before_the_apk_and_fresh_data_is_for_one
 fn typed_locales_and_devices_are_checked() {
     for (typed, want) in [("fr-FR", "fr-FR"), ("FR_fr", "fr-FR"), (" ja ", "ja"), ("zh-hant-tw", "zh-Hant-TW"), ("es-419", "es-419")] { assert_eq!(locale(typed).as_deref(), Ok(want)); }
     for bad in ["", "f", "french", "fr-", "fr-FRA", "fr FR", "fr-FR-x", "--fresh", "é-FR"] { assert!(locale(bad).is_err(), "{bad:?}"); }
-    let device = |s: &str| Options { other: TextEdit::new(s), device: Some("tv"), ..Options::default() }.flags();
+    let device = |s: &str| Options { other: TextEdit::new(s), device: Some("tv"), adb: adb::Mode::Off, ..Options::default() }.flags();
     assert_eq!(device("Galaxy-S25").unwrap(), ["--device", "galaxy-s25"], "what is typed comes before a chip");
     assert_eq!(device("412 x 915").unwrap(), ["--device", "412x915"]);
     assert_eq!(device("").unwrap(), ["--device", "tv"]);
@@ -166,7 +166,7 @@ fn recent_apks_are_newest_first_launch_with_one_click_can_be_removed_and_outlive
     let names = |s: &State| s.manage.recent.iter().map(|r| r.path.to_string_lossy().into_owned()).collect::<Vec<_>>();
     assert_eq!(names(&rt.state), ["/apks/a.apk", "/apks/b.apk"]);
     tap_low(&mut rt, "recent-1");
-    assert_eq!(launches(&mock).last().unwrap(), "apksim --control auto /apks/b.apk");
+    assert_eq!(launches(&mock).last().unwrap(), "apksim --control auto --adb auto /apks/b.apk");
     assert_eq!(names(&rt.state), ["/apks/b.apk", "/apks/a.apk"]);
     let before = launches(&mock).len();
     tap_low(&mut rt, "recent-remove-0");

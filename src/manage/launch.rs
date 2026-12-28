@@ -16,6 +16,7 @@ pub struct Options {
     pub locale: TextEdit,
     /// `grant` or `deny`; the default is to ask.
     pub permissions: Option<&'static str>,
+    pub adb: super::adb::Mode,
     /// Erase what the app stored before starting it. For one launch only.
     pub fresh: bool,
 }
@@ -58,6 +59,7 @@ impl Options {
         if !self.locale.text.trim().is_empty() { add("--locale", locale(&self.locale.text)?); }
         if let Some(p) = self.permissions { add("--permissions", p.into()); }
         if self.fresh { out.push("--fresh".into()); }
+        if let Some(a) = self.adb.flag() { out.extend(["--adb".into(), a.into()]); }
         Ok(out)
     }
 
@@ -69,6 +71,7 @@ impl Options {
         if let Some(dark) = self.dark { set.push(if dark { "dark" } else { "light" }.into()); }
         if !self.locale.text.trim().is_empty() { set.push(self.locale.text.trim().into()); }
         if let Some(p) = self.permissions { set.push(format!("{p} permissions")); }
+        match self.adb { super::adb::Mode::Ready => {} super::adb::Mode::Emulator => set.push("adb emulator".into()), super::adb::Mode::Off => set.push("no adb".into()) }
         if self.fresh { set.push("fresh data".into()); }
         set.join(", ")
     }
