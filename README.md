@@ -8,7 +8,7 @@ shows the live screen, and drives the instance over its `--control` channel:
 
 - **Simulators**: every running instance; pick one, or quit it. Launch an APK with options (device, appearance, locale,
   permissions, adb, fresh data), or again from the recent ones.
-- **Device**: appearance, device or custom size, skin, font scale, locale, time zone, network, permissions, memory pressure, process death.
+- **Device**: appearance, device or custom size, frame, text size, language, time zone, network, permissions, memory warnings, process death.
 - **App**: the app and what it has stored, who is in control of the simulator, and adb.
 - **Inspector**: the UI tree with search, composable names, recomposition counts and each element's details.
 - **Debug**: the app's log, events and failed requests, recordings, and instrumented tests.
@@ -43,6 +43,9 @@ cargo run -- --scene device --script shots/steps.json --tree tree.json
 The pointer is a finger: click to tap, hold to long-press, drag to scroll. The wheel or trackpad scrolls too. Click the screen once to give it keyboard focus,
 then type (Esc is Back). **Pick** turns a click into "select the element under it" in the Inspector tab.
 
+**Detach** moves the screen into a window of its own, to keep beside an editor while the console is covered or minimised.
+**Bring It Back**, or closing that window, returns it. Closing the console closes both; the simulators go on.
+
 Pinch on the trackpad for two fingers, or drag with Option held: the second finger mirrors the first through the middle of the screen.
 
 | | |
@@ -53,6 +56,7 @@ Pinch on the trackpad for two fingers, or drag with Option held: the second fing
 | Cmd+Shift+U | Return to the app |
 | Cmd+R | Restart the app |
 | Cmd+Shift+] and [ | Next, previous simulator |
+| Cmd+Shift+D | Screen in its own window, and back |
 | Cmd+1 to 5 | Tabs |
 
 When a simulator stops answering, its last picture is covered and input is not sent. It goes on by itself when the simulator does.

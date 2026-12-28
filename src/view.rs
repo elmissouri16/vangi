@@ -12,9 +12,10 @@ const PANEL: f32 = 380.0;
 /// The most the screen may take of the middle column.
 const FIT: (f32, f32) = (420.0, 560.0);
 /// What a skin, or without one the plain border, may add to that.
-const BORDER: f32 = 8.0;
+pub(crate) const BORDER: f32 = 8.0;
 /// How wide the buttons under the screen are in one row.
-const NAV_W: f32 = 330.0;
+const NAV_W: f32 = 406.0;
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(cx.system_dark());
     let dark = cx.system_dark();
@@ -95,97 +96,11 @@ fn stage(s: &State, t: Theme, dark: bool, room: Option<[f32; 2]>) -> El {
     // Narrow, the buttons under the screen take two rows. They, the lines around them and the gaps are what the screen leaves free.
     let two_rows = room_w < NAV_W + 16.0;
     let fit = (FIT.0.min(room_w - 2.0 * BORDER - 16.0).max(80.0), FIT.1.min(room_h - 2.0 * BORDER - if two_rows { 154.0 } else { 118.0 }).max(80.0));
+    let out = s.detached.open;
     let body = match (s.current(), &s.shot) {
-        (None, _) => empty(s, t),
-        (Some(_), None) => match &s.trouble {
-            Some(why) => col().key("trouble").w(360.0).items_center().gap(8.0)
-                .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(t.text))
-                .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::BODY).color(t.text_secondary)),
-            None => text("Waiting for the first frame…").font(type_::BODY).color(t.text_secondary),
-        },
-        (Some(inst), Some((picture, w, h))) => {
-            // With a skin on, its picture is what has to fit.
-            let skin = s.skin();
-            let k = match skin {
-                Some((skin, _)) => ((fit.0 + 2.0 * BORDER) / skin.frame.0 as f32).min((fit.1 + 2.0 * BORDER) / skin.frame.1 as f32),
-                None => (fit.0 / *w as f32).min(fit.1 / *h as f32),
-            };
-            let (fw, fh) = (*w as f32 * k, *h as f32 * k);
-            let corner = match skin {
-                Some((skin, _)) => skin.corners as f32 * k,
-                None if s.dev.round => fw.min(fh) / 2.0,
-                None => 22.0,
-            };
-            let size = (fw, fh);
-            let screen = el().key("screen").label("Device screen").size(fw, fh).radius(corner);
-            let screen = match picture {
-                Picture::Still(p) => screen.pixels_fit(p, SurfaceFit::Fit),
-                Picture::Live(s) => screen.native_surface(s, SurfaceFit::Fit),
-            };
-            let mut screen = screen.clip_rounded(corner)
-                // The pointer is a finger, the wheel scrolls, and keys type (once clicked).
-                .focusable(true).focus_on_press()
-                .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
-                    let (at, size) = ((d.x, d.y), (d.w, d.h));
-                    match d.phase {
-                        // With Option held there are two fingers, as in Android Studio.
-                        Phase::Down if d.press_mods().alt => s.press_two(at, size),
-                        Phase::Down => s.press(at, size),
-                        // Nothing the view reads changes: the frames show it. Polling needs the timer, though,
-                        // and two fingers are drawn.
-                        Phase::Move => { s.drag(at, size); if s.stream.is_some() && s.second.is_none() { tx.live_only(); } }
-                        Phase::Up if d.cancelled => s.cancel_touch(),
-                        Phase::Up => s.release((d.start_x, d.start_y), at, size),
-                    }
-                })
-                .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel((e.x, e.y), e.dy, size); true })
-                .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| s.magnify(&e, size))
-                .on_key(|s: &mut State, k: &KeyEvent, _: &mut Tx| s.key(k));
-            if let (Some((_, a)), Some(b)) = (s.touch, s.second) {
-                for (key, p) in [("finger-1", a), ("finger-2", b)] {
-                    screen = screen.child(el().key(key).absolute(p.0 as f32 * k - 11.0, p.1 as f32 * k - 11.0).size(22.0, 22.0).radius(11.0)
-                        .fill(Color::WHITE.alpha(0.45)).border(1.5, Color::BLACK.alpha(0.55)));
-                }
-            }
-            if let (Some(n), Some(tree)) = (s.picked_node(), &s.tree) {
-                let (dw, dh) = (tree.display.0.max(1) as f32, tree.display.1.max(1) as f32);
-                let [l, tp, r, b] = n.bounds.map(|v| v as f32);
-                let accent = tok::accent(0, dark);
-                screen = screen.child(el().key("pick").absolute(l / dw * fw, tp / dh * fh)
-                    .size((r - l) / dw * fw, (b - tp) / dh * fh).fill(accent.alpha(0.25)).border(2.0, accent).radius(2.0));
-            }
-            // The last picture must not look alive when nothing answers behind it.
-            if let Some(why) = &s.trouble {
-                screen = screen.child(col().key("trouble").label(why.title()).absolute(0.0, 0.0).size(fw, fh).center().gap(6.0).px(20.0)
-                    .fill(Color::BLACK.alpha(0.82)).on_press(|_: &mut State| {})
-                    .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
-                    .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::LABEL).color(Color::WHITE.alpha(0.7))));
-            }
-            // A headless apksim leaves the app's last frame up when it is locked or sent home.
-            else if let Some(b) = &s.dev.behind {
-                let locked = b == "lock";
-                let title = if locked { "Locked" } else { "On the home screen" };
-                screen = screen.child(col().key("behind").role("button").label(title).focusable(true).absolute(0.0, 0.0).size(fw, fh)
-                    .center().gap(6.0).fill(Color::BLACK.alpha(0.82))
-                    .child(text(title).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
-                    .child(text(if locked { "Click to unlock" } else { "Click to return to the app" }).font(type_::LABEL).color(Color::WHITE.alpha(0.7)))
-                    .on_press(move |s: &mut State| s.send(if locked { "unlock" } else { "resume" })));
-            }
-            // A headless apksim shows nothing of a permission request: the app just waits.
-            else if !s.dev.waiting.is_empty() {
-                let answer = |key: &'static str, label: &'static str, cmd: &'static str, fill: Color, ink: Color| el().key(key).role("button").label(label)
-                    .focusable(true).w_full().h(34.0).center().radius(radius::MD).fill(fill).hover(t.hover).press(t.press)
-                    .child(text(label).font(type_::LABEL).color(ink))
-                    .on_press(move |s: &mut State| s.send(cmd));
-                let asks: Vec<String> = s.dev.waiting.iter().map(|p| plain(p)).collect();
-                screen = screen.child(col().key("ask").label("Permission request").absolute(0.0, 0.0).size(fw, fh).center().fill(Color::BLACK.alpha(0.5))
-                    .on_press(|_: &mut State| {}) // the app behind it gets no clicks
-                    .child(col().w((fw - 32.0).min(260.0)).padding(16.0).gap(8.0).items_center().radius(radius::MD).fill(t.card)
-                        .child(text("The app asks for").font(type_::LABEL).color(t.text_secondary))
-                        .child(text(asks.join(", ")).font(type_::TITLE.lh(20.0)).color(t.text))
-                        .child(answer("ask-allow", "Allow", "permission allow", tok::accent(0, dark), Color::WHITE))
-                        .child(answer("ask-deny", "Don\u{2019}t allow", "permission deny", t.control_off, t.text))));
-            }
+        (Some(_), None) if out => away(t, dark),
+        (None, _) | (_, None) => waiting(s, t, room_w - 32.0),
+        (Some(inst), Some((_, w, h))) => {
             let caption = format!("{} · {}×{} px{}", inst.apk, w, h,
                 s.tree.as_ref().filter(|t| !t.activity.is_empty()).map(|t| format!(" · {}", t.activity.rsplit('.').next().unwrap_or(""))).unwrap_or_default());
             let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
@@ -193,22 +108,15 @@ fn stage(s: &State, t: Theme, dark: bool, room: Option<[f32; 2]>) -> El {
                 .child(chip(t, dark, "nav-home".into(), "Home", s.dev.behind.as_deref() == Some("home"), |s| s.send("home")))
                 .child(chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")))
                 .child(chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")))
-                .child(chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode));
+                .child(chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode))
+                .children((!out).then(|| chip(t, dark, "nav-detach".into(), "Detach", false, |_| {}).on_press(crate::detach::toggle)));
             let hint = if s.pick_mode { "Click an element to inspect it" } else { "Click, hold, drag, scroll or pinch · click, then type" };
             col().items_center().gap(14.0)
-                .child(match skin {
-                    None => el().padding(BORDER).radius(corner + BORDER).fill(t.card).child(screen),
-                    // The picture goes over the screen: it has the camera, and a hole for the rest.
-                    Some((skin, picture)) => {
-                        let (w, h) = (skin.frame.0 as f32 * k, skin.frame.1 as f32 * k);
-                        el().key("skin").size(w, h)
-                            .child(screen.absolute(skin.screen[0] as f32 * k, skin.screen[1] as f32 * k))
-                            .child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(picture, SurfaceFit::Stretch))
-                    }
-                })
+                .child(if out { away(t, dark) } else { device(s, t, dark, fit).unwrap_or_else(|| waiting(s, t, room_w - 32.0)) })
                 .child(text(caption).font(type_::LABEL).color(t.text_secondary).truncate_middle().max_w(FIT.0.min(room_w - 16.0)))
                 .child(nav)
                 .child(match &s.saved {
+                    None if out && !s.pick_mode => el(),
                     None => text(hint).key("hint").font(type_::LABEL).color(t.text_secondary),
                     Some(Ok(path)) => {
                         let (name, path) = (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path.clone());
@@ -228,6 +136,124 @@ fn stage(s: &State, t: Theme, dark: bool, room: Option<[f32; 2]>) -> El {
             .child(text("Drop an APK to launch it").font(type_::TITLE.lh(20.0)).color(t.text)));
     }
     stage.child(body)
+}
+
+/// Stands where the screen was while that has its own window.
+fn away(t: Theme, dark: bool) -> El {
+    col().key("away").items_center().gap(12.0).py(48.0)
+        .child(text("The screen is in its own window").font(type_::TITLE.lh(20.0)).color(t.text))
+        .child(row().gap(8.0)
+            .child(chip(t, dark, "away-show".into(), "Show It", false, |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.focus_window(crate::detach::KEY)))
+            .child(chip(t, dark, "away-back".into(), "Bring It Back", false, crate::detach::attach)))
+}
+
+/// What there is to say when there is no picture, in lines of `w` at most.
+pub(crate) fn waiting(s: &State, t: Theme, w: f32) -> El {
+    match (s.current(), &s.trouble) {
+        (None, _) => empty(s, t),
+        (_, Some(why)) => col().key("trouble").w(w.min(360.0)).items_center().gap(8.0)
+            .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(t.text))
+            .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::BODY).color(t.text_secondary)),
+        _ => text("Waiting for the first frame…").font(type_::BODY).color(t.text_secondary),
+    }
+}
+
+/// The simulator's screen in its frame, as large as `fit` allows, once there is a picture of it.
+pub(crate) fn device(s: &State, t: Theme, dark: bool, fit: (f32, f32)) -> Option<El> {
+    s.current()?;
+    let (picture, w, h) = s.shot.as_ref()?;
+    // With a skin on, its picture is what has to fit.
+    let skin = s.skin();
+    let k = match skin {
+        Some((skin, _)) => ((fit.0 + 2.0 * BORDER) / skin.frame.0 as f32).min((fit.1 + 2.0 * BORDER) / skin.frame.1 as f32),
+        None => (fit.0 / *w as f32).min(fit.1 / *h as f32),
+    };
+    let (fw, fh) = (*w as f32 * k, *h as f32 * k);
+    let corner = match skin {
+        Some((skin, _)) => skin.corners as f32 * k,
+        None if s.dev.round => fw.min(fh) / 2.0,
+        None => 22.0,
+    };
+    let size = (fw, fh);
+    let screen = el().key("screen").label("Device screen").size(fw, fh).radius(corner);
+    let screen = match picture {
+        Picture::Still(p) => screen.pixels_fit(p, SurfaceFit::Fit),
+        Picture::Live(s) => screen.native_surface(s, SurfaceFit::Fit),
+    };
+    let mut screen = screen.clip_rounded(corner)
+        // The pointer is a finger, the wheel scrolls, and keys type (once clicked).
+        .focusable(true).focus_on_press()
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let (at, size) = ((d.x, d.y), (d.w, d.h));
+            match d.phase {
+                // With Option held there are two fingers, as in Android Studio.
+                Phase::Down if d.press_mods().alt => s.press_two(at, size),
+                Phase::Down => s.press(at, size),
+                // Nothing the view reads changes: the frames show it. Polling needs the timer, though,
+                // and two fingers are drawn.
+                Phase::Move => { s.drag(at, size); if s.stream.is_some() && s.second.is_none() { tx.live_only(); } }
+                Phase::Up if d.cancelled => s.cancel_touch(),
+                Phase::Up => s.release((d.start_x, d.start_y), at, size),
+            }
+        })
+        .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel((e.x, e.y), e.dy, size); true })
+        .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| s.magnify(&e, size))
+        .on_key(|s: &mut State, k: &KeyEvent, _: &mut Tx| s.key(k));
+    if let (Some((_, a)), Some(b)) = (s.touch, s.second) {
+        for (key, p) in [("finger-1", a), ("finger-2", b)] {
+            screen = screen.child(el().key(key).absolute(p.0 as f32 * k - 11.0, p.1 as f32 * k - 11.0).size(22.0, 22.0).radius(11.0)
+                .fill(Color::WHITE.alpha(0.45)).border(1.5, Color::BLACK.alpha(0.55)));
+        }
+    }
+    if let (Some(n), Some(tree)) = (s.picked_node(), &s.tree) {
+        let (dw, dh) = (tree.display.0.max(1) as f32, tree.display.1.max(1) as f32);
+        let [l, tp, r, b] = n.bounds.map(|v| v as f32);
+        let accent = tok::accent(0, dark);
+        screen = screen.child(el().key("pick").absolute(l / dw * fw, tp / dh * fh)
+            .size((r - l) / dw * fw, (b - tp) / dh * fh).fill(accent.alpha(0.25)).border(2.0, accent).radius(2.0));
+    }
+    // The last picture must not look alive when nothing answers behind it.
+    if let Some(why) = &s.trouble {
+        screen = screen.child(col().key("trouble").label(why.title()).absolute(0.0, 0.0).size(fw, fh).center().gap(6.0).px(20.0)
+            .fill(Color::BLACK.alpha(0.82)).on_press(|_: &mut State| {})
+            .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
+            .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::LABEL).color(Color::WHITE.alpha(0.7))));
+    }
+    // A headless apksim leaves the app's last frame up when it is locked or sent home.
+    else if let Some(b) = &s.dev.behind {
+        let locked = b == "lock";
+        let title = if locked { "Locked" } else { "On the home screen" };
+        screen = screen.child(col().key("behind").role("button").label(title).focusable(true).absolute(0.0, 0.0).size(fw, fh)
+            .center().gap(6.0).fill(Color::BLACK.alpha(0.82))
+            .child(text(title).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
+            .child(text(if locked { "Click to unlock" } else { "Click to return to the app" }).font(type_::LABEL).color(Color::WHITE.alpha(0.7)))
+            .on_press(move |s: &mut State| s.send(if locked { "unlock" } else { "resume" })));
+    }
+    // A headless apksim shows nothing of a permission request: the app just waits.
+    else if !s.dev.waiting.is_empty() {
+        let answer = |key: &'static str, label: &'static str, cmd: &'static str, fill: Color, ink: Color| el().key(key).role("button").label(label)
+            .focusable(true).w_full().h(34.0).center().radius(radius::MD).fill(fill).hover(t.hover).press(t.press)
+            .child(text(label).font(type_::LABEL).color(ink))
+            .on_press(move |s: &mut State| s.send(cmd));
+        let asks: Vec<String> = s.dev.waiting.iter().map(|p| plain(p)).collect();
+        screen = screen.child(col().key("ask").label("Permission request").absolute(0.0, 0.0).size(fw, fh).center().fill(Color::BLACK.alpha(0.5))
+            .on_press(|_: &mut State| {}) // the app behind it gets no clicks
+            .child(col().w((fw - 32.0).min(260.0)).padding(16.0).gap(8.0).items_center().radius(radius::MD).fill(t.card)
+                .child(text("The app asks for").font(type_::LABEL).color(t.text_secondary))
+                .child(text(asks.join(", ")).font(type_::TITLE.lh(20.0)).color(t.text))
+                .child(answer("ask-allow", "Allow", "permission allow", tok::accent(0, dark), Color::WHITE))
+                .child(answer("ask-deny", "Don\u{2019}t allow", "permission deny", t.control_off, t.text))));
+    }
+    Some(match skin {
+        None => el().padding(BORDER).radius(corner + BORDER).fill(t.card).child(screen),
+        // The picture goes over the screen: it has the camera, and a hole for the rest.
+        Some((skin, picture)) => {
+            let (w, h) = (skin.frame.0 as f32 * k, skin.frame.1 as f32 * k);
+            el().key("skin").size(w, h)
+                .child(screen.absolute(skin.screen[0] as f32 * k, skin.screen[1] as f32 * k))
+                .child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(picture, SurfaceFit::Stretch))
+        }
+    })
 }
 
 fn empty(s: &State, t: Theme) -> El {

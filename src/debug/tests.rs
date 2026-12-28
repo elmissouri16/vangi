@@ -74,9 +74,9 @@ fn the_log_is_open_only_while_its_part_of_the_tab_is_on_a_window_that_can_be_see
     c.write_all(say(1).as_bytes()).unwrap();
     until(&mut s, "the line", |s| s.debug.log.log.len() == 1);
 
-    s.set_visible(false);
+    s.set_visible(false, false);
     closed(&mut c);
-    s.set_visible(true);
+    s.set_visible(true, true);
     // apksim tells the whole of what it keeps again.
     let mut c = next(&l);
     c.write_all(format!("{}{}", say(1), say(2)).as_bytes()).unwrap();
@@ -437,8 +437,8 @@ fn real_debug_events_failures_recordings_log_and_crash() {
     sync(&mut s);
     until(&mut s, "the log", |s| s.debug.log.log.len() > 0);
     let before = s.debug.log.log.len();
-    s.set_visible(false);
-    s.set_visible(true);
+    s.set_visible(false, false);
+    s.set_visible(true, true);
     cmd("home");
     cmd("resume");
     until(&mut s, "more", |s| s.debug.log.log.len() > before);

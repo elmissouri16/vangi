@@ -83,7 +83,9 @@ Findings from this phase:
     `src/ffi.rs`.
 11. **What runs when nothing changes:** nothing but a look for instances once a second. The UI tree is read only after a
     frame came (`since=REV`, at most 4 times a second in the inspector, else once). A covered or hidden window closes the
-    stream and stops the timers.
+    stream and stops the timers. With the screen in its own window (`src/detach.rs`) the stream follows that window: Rune's app
+    waker wakes only the console, so each frame also bumps a `LiveRev` that redraws that window without building its view.
+    Measured in a real window with the console covered: 60 drawn a second while scrolling, no frames asked for while it is covered.
 12. `APKSIM_UI_STATS=1` prints frames in, frames drawn, delay and drops each second.
 13. Rune's native dialogs need its `native-file-dialog` feature (off by default). Headless tests answer the dialog
     themselves, so they pass without it: check dialogs in a real window.

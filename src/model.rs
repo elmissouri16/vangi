@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rune::{FileDialogOptions, Key, KeyEvent, NativeSurface, Pixels, TextEdit, Tx, Waker};
 use serde_json::Value;
@@ -296,6 +297,8 @@ const SKIN_PX: u32 = 1160;
 const ASK_SECS: f64 = 0.25;
 /// After input, keep re-reading the screen this long so scrolls and flings are seen settling.
 pub const FOLLOW_SECS: f64 = 1.2;
+/// How long after its stream has ended an instance may take to be gone.
+const LEAVING: Duration = Duration::from_millis(600);
 /// How long to poll screenshots before trying a frame stream that failed again.
 const STREAM_RETRY_SECS: f64 = 5.0;
 /// While frames stream: the least time between reads of the UI tree, with it on show and without.
@@ -372,6 +375,7 @@ pub struct State {
     pub size: TextEdit,
     pub size_error: Option<String>,
     pub settings: crate::settings::Settings,
+    pub detached: crate::detach::Detached,
     pub inspect: crate::inspect::Inspect,
     pub manage: crate::manage::Manage,
     pub debug: crate::debug::Debug,
@@ -380,8 +384,10 @@ pub struct State {
     pub(crate) skins_for: String,
     /// Skins' pictures by name and turn. `None`: on its way, or not to be had.
     pub(crate) skin_pictures: HashMap<(String, u16), Option<Pixels>>,
-    /// Whether anyone can see the window. Hidden, nothing is read at all.
+    /// Whether anyone can see a window. Hidden, nothing is read at all.
     pub(crate) visible: bool,
+    /// Whether anyone can see the window with the screen. If not it is neither streamed nor polled.
+    pub(crate) watched: bool,
 }
 
 impl Default for State {
@@ -393,9 +399,9 @@ impl Default for State {
             stash: HashMap::new(), log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
-            stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
+            stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
             inspect: Default::default(), manage: Default::default(), debug: Default::default(),
-            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(),
+            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(),
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
     }
@@ -528,16 +534,18 @@ impl State {
     /// Opens the selected instance's frame stream, unless it is open or answers must come inline.
     fn start_stream(&mut self) {
         // Behind the lock or home screen an instance draws nothing, not even for a new watcher.
-        if self.sync || !self.visible || self.stream.is_some() || self.dev.behind.is_some() || self.trouble.is_some() || self.now < self.stream_retry { return; }
+        if self.sync || !self.watched || self.stream.is_some() || self.dev.behind.is_some() || self.trouble.is_some() || self.now < self.stream_retry { return; }
         let Some(inst) = self.current().cloned() else { return };
         let link = Arc::new(Link::default());
-        let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone() };
+        let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone(), frames: self.detached.frames.clone() };
         self.stream = Some(Stream { link: link.clone(), live: false });
         let backend = self.backend.clone();
         std::thread::spawn(move || {
             let Err(mut e) = backend.watch(&inst, &feed) else { return };
-            // The connection closes a moment before the process is gone. One that has quit is no failure.
-            if !link.stopped() { std::thread::sleep(std::time::Duration::from_millis(if feed.link.dirty() { 100 } else { 0 })); }
+            // The connection closes a moment before the process is gone, longer on a busy Mac. One that has
+            // quit is no failure.
+            let until = Instant::now() + LEAVING;
+            while link.began() && !link.stopped() && Instant::now() < until && backend.running(&inst) { std::thread::sleep(Duration::from_millis(20)); }
             if !backend.running(&inst) { e.clear(); }
             feed.send(Msg::StreamEnd(link, e));
         });
@@ -545,13 +553,18 @@ impl State {
 
     fn is_mine(&self, link: &Arc<Link>) -> bool { self.stream.as_ref().is_some_and(|s| Arc::ptr_eq(&s.link, link)) }
 
-    /// The window came on screen or left it. Out of sight the stream is closed, so the instance
-    /// copies no frames for it; the last one stays up until the first new one.
-    pub fn set_visible(&mut self, visible: bool) {
-        if self.visible == visible { return; }
-        self.visible = visible;
-        if visible { self.next_poll = 0.0; self.start_stream(); } else { self.cancel_touch(); self.stream = None; self.burst_until = 0.0; }
-        crate::debug::shown(self, visible);
+    /// A window came on screen or left it: is any in sight, and the one with the screen? Out of sight the
+    /// stream is closed, so the instance copies no frames for it; the last one stays up until the first new one.
+    pub fn set_visible(&mut self, visible: bool, watched: bool) {
+        if self.watched != watched {
+            self.watched = watched;
+            if watched { self.next_poll = 0.0; self.start_stream(); } else { self.cancel_touch(); self.stream = None; self.burst_until = 0.0; }
+        }
+        if self.visible != visible {
+            self.visible = visible;
+            if visible { self.next_poll = 0.0; }
+            crate::debug::sync(self);
+        }
     }
 
     pub fn current(&self) -> Option<&Instance> {
@@ -653,8 +666,9 @@ impl State {
         let Some(inst) = self.current().cloned().filter(|_| self.trouble.is_none()) else { return };
         if self.inflight > 0 { self.refresh_again = true; return; }
         let (port, streamed) = (inst.port, self.stream.is_some());
-        self.inflight = if streamed { 1 } else { 2 };
-        if !streamed { self.post(move |b| Msg::Shot(port, b.screenshot(&inst))); }
+        let shoot = !streamed && self.watched;
+        self.inflight = if shoot { 2 } else { 1 };
+        if shoot { self.post(move |b| Msg::Shot(port, b.screenshot(&inst))); }
         // Revision 0 is no tree's: this one lacks something, and is asked for whole.
         let since = self.tree.as_ref().filter(|t| t.rev > 0);
         let ask = match since { Some(t) => format!("ui tree since={}", t.rev), None => "ui tree".into() };
@@ -988,7 +1002,8 @@ impl State {
         if self.stream.is_none() {
             self.start_stream();
             // A covered app stays as it is: one picture will do.
-            if self.dev.behind.is_none() || self.shot.is_none() { self.refresh_view(); }
+            let shown = self.watched || self.tab == Tab::Inspect;
+            if shown && (self.dev.behind.is_none() || self.shot.is_none()) { self.refresh_view(); }
         }
         crate::inspect::tick(self);
         crate::manage::tick(self);
@@ -1010,7 +1025,7 @@ impl State {
             self.refresh_view();
             return None;
         }
-        if now >= self.burst_until { return None; }
+        if !self.watched || now >= self.burst_until { return None; }
         if now >= self.next_follow {
             self.next_follow = now + 0.1;
             self.refresh_view();

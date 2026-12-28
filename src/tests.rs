@@ -1529,7 +1529,7 @@ fn the_tree_is_read_only_after_frames_come_and_only_what_changed() {
     assert_eq!(b.trees().len(), before);
 
     let link = b.open.lock().unwrap().as_ref().unwrap().1.clone();
-    let feed = Feed { link, inbox: Default::default(), waker: None };
+    let feed = Feed { link, inbox: Default::default(), waker: None, frames: Default::default() };
     let reads = |s: &mut State, tab| {
         s.tab = tab;
         s.next_poll = f64::MAX;
@@ -1553,13 +1553,13 @@ fn switching_or_hiding_closes_the_stream_and_showing_reopens_it() {
     let (mut s, b) = streaming();
     s.select(7401);
     until(&mut s, "the first is closed, the second open", |s| b.closed.load(Ordering::SeqCst) == 1 && s.stream.as_ref().is_some_and(|x| x.live));
-    s.set_visible(false);
+    s.set_visible(false, false);
     until(&mut s, "hidden, none is open", |_| b.closed.load(Ordering::SeqCst) == 2);
     assert!(s.shot.is_some(), "the last frame stays up");
     s.auto = true;
     assert!(!s.tick(50.0), "and nothing is polled");
     assert_eq!(s.follow(50.0), None);
-    s.set_visible(true);
+    s.set_visible(true, true);
     until(&mut s, "a third stream", |s| b.opened.load(Ordering::SeqCst) == 3 && s.stream.as_ref().is_some_and(|x| x.live));
     drop(s);
     let end = Instant::now() + Duration::from_secs(5);
@@ -1576,8 +1576,8 @@ fn a_lock_from_elsewhere_is_seen_without_a_frame_and_nothing_is_streamed_or_poll
     s.tick(1.0);
     until(&mut s, "the lock", |s| s.dev.behind.is_some());
     // Hidden and shown again meanwhile: a locked instance has nothing to stream.
-    s.set_visible(false);
-    s.set_visible(true);
+    s.set_visible(false, false);
+    s.set_visible(true, true);
     for t in 2..12 { s.tick(f64::from(t)); s.follow(f64::from(t)); std::thread::sleep(Duration::from_millis(3)); s.drain(); }
     assert_eq!((b.opened.load(Ordering::SeqCst), b.shots.load(Ordering::SeqCst)), (1, 0));
     b.command(port, "unlock").unwrap();

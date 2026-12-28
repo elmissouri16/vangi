@@ -33,6 +33,8 @@ fn items() -> Vec<MenuItem<State>> {
         MenuItem::separator().menu("Device"),
         item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
         item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
+        item("Screen in Its Own Window", "View", "detach", "mod+shift+d", crate::detach::toggle),
+        MenuItem::separator().menu("View"),
         item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
         item("App", "View", "tab-2", "mod+2", |s, _| show(s, Tab::App)),
         item("Inspector", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Inspect)),
