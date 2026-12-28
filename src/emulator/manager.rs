@@ -1,5 +1,5 @@
 //! The window with what Google's emulator keeps on this Mac: the virtual devices and the Android versions, what they
-//! take of the disk, and deleting them. It stands by itself, with or without the console.
+//! take of the disk, and deleting them; `getting` has the versions to get. It stands by itself, with or without the console.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -8,6 +8,7 @@ use rune::tok::{self, space, type_};
 use rune::{Cx, El, ScrollSpec, SharedWindowSpec, Tx, WindowHandle, col, row, text};
 
 use super::disk::{Device, Held, Version, What};
+use super::getting::{self, Gets};
 use crate::manage::data::human;
 use crate::model::State;
 use crate::ui::{NOTE, TRASH, Ui};
@@ -29,8 +30,9 @@ pub struct Manager {
     asked: Option<What>,
     going: Option<What>,
     failed: Option<(What, String)>,
-    /// What was deleted last.
-    done: Option<String>,
+    /// What was deleted or has arrived last.
+    pub done: Option<String>,
+    pub get: Gets,
 }
 
 /// Opens the window, or brings it forward.
@@ -38,11 +40,13 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     if s.android.window.is_some() { return tx.focus_window(KEY); }
     s.android.window = Some(tx.open_shared_window(window()));
     look(s);
+    // For the updates of what is installed.
+    getting::look(s);
 }
 
 pub fn window() -> SharedWindowSpec<State> {
     SharedWindowSpec::new(KEY, "Android Versions and Devices", (560.0, 560.0), view).min_size((440.0, 320.0)).titlebar(rune::Titlebar::new(BAND)).poll(poll)
-        .on_close(|s: &mut State, _| { let m = &mut s.android; (m.window, m.asked, m.failed, m.done, m.next) = (None, None, None, None, None); })
+        .on_close(|s: &mut State, _| { let m = &mut s.android; m.get.closed(); (m.window, m.asked, m.failed, m.done, m.next) = (None, None, None, None, None); })
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -54,7 +58,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             look(s);
         }
     }
-    let changed = s.drain();
+    let (step, busy) = getting::tick(s);
+    if busy && tx.window_visible() { tx.wake_at(now + 0.25); }
+    let changed = s.drain() || step;
     if changed { crate::tray::sync(s); }
     changed
 }
@@ -123,16 +129,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let ui = Ui { t: tok::theme(dark), dark };
     let m = &s.android;
-    let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).center_y().window_drag()
-        .child(text("Android Versions and Devices").font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
     let mut page = col().key("android").w_full().px(EDGE).pt(space::S1).pb(EDGE).gap(20.0);
     page = match &m.held {
+        Some(_) if m.get.open => page.child(getting::view(s, ui)),
         None => page.child(ui.note("android-looking", "Looking…").px(space::S3)),
-        Some(h) => page.child(devices(s, h, ui)).child(versions(s, h, ui)),
+        Some(h) => page.child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")),
     };
+    let (title, back) = if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
+    let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).gap(space::S2).center_y().window_drag().children(back)
+        .child(text(title).font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
     let done = m.done.as_ref().map(|d| ui.note("android-done", d.clone()).px(EDGE + space::S3).pb(space::S3));
     col().w_full().h_full().fill(ui.t.bg).child(band)
-        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done)
+        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done).children(m.get.shows_licence().then(|| getting::licence_buttons(ui)))
 }
 
 fn sum(ui: Ui, key: &str, bytes: impl Iterator<Item = u64>) -> Option<El> {
@@ -166,15 +174,18 @@ fn device(s: &State, h: &Held, d: &Device, ui: Ui) -> El {
 }
 
 fn versions(s: &State, h: &Held, ui: Ui) -> El {
-    let mut rows: Vec<El> = h.versions.iter().map(|v| version(s, v, ui)).collect();
+    let mut rows = getting::coming(s, ui);
+    rows.extend(h.versions.iter().map(|v| version(s, v, ui)));
     let foot = match &h.sdk {
         None => { rows.push(ui.note("no-sdk", "There is no Android SDK on this Mac. Android Studio brings one.").px(space::S2).py(10.0)); None }
         Some(sdk) => {
-            if rows.is_empty() { rows.push(ui.note("no-versions", "No Android versions. Android Studio’s SDK Manager has them.").px(space::S2).py(10.0)); }
+            if rows.is_empty() { rows.push(ui.note("no-versions", "No Android versions yet.").px(space::S2).py(10.0)); }
             Some(ui.note("android-where", format!("Shared with Android Studio, in {}", home_short(sdk))))
         }
     };
-    ui.section_with("Android Versions", sum(ui, "versions-size", h.versions.iter().map(|v| v.bytes)), rows, foot)
+    let side = row().gap(space::S1).center_y().children(sum(ui, "versions-size", h.versions.iter().map(|v| v.bytes)))
+        .children(h.sdk.is_some().then(|| ui.button("get-open", "Get a Version…", |s| getting::page(s, true))));
+    ui.section_with("Android Versions", Some(side), rows, foot)
 }
 
 /// With `~` for the home folder.
@@ -195,8 +206,9 @@ fn version(s: &State, v: &Version, ui: Ui) -> El {
         None if names.is_empty() => Ok((format!("This deletes {} ({}). No device uses it, and it can be downloaded again.", v.name, v.kind), "Delete")),
         None => Ok((format!("{} {} it and {} deleted too, with all that is stored there. It cannot be undone.", list(&names), if one { "needs" } else { "need" }, if one { "is" } else { "are" }), if one { "Delete Both" } else { "Delete All" })),
     };
-    entry(s, ui, Entry { sub: ui.note(&format!("version-sub-{key}"), sub.into_iter().flatten().collect::<Vec<_>>().join(" · ")), key: format!("version-{key}"), name: &v.name, bytes: v.bytes, does: None,
-        error: (!v.whole).then(|| "Incomplete: a download or a deletion broke off.".into()), what: What::Version { path: v.path.clone(), with }, says })
+    let (does, below) = getting::update(s, ui, &format!("version-{key}"), v);
+    entry(s, ui, Entry { sub: ui.note(&format!("version-sub-{key}"), sub.into_iter().flatten().collect::<Vec<_>>().join(" · ")), key: format!("version-{key}"), name: &v.name, bytes: v.bytes, does,
+        error: (!v.whole).then(|| "Incomplete: a download or a deletion broke off.".into()), what: What::Version { path: v.path.clone(), with }, says }).children(below)
 }
 
 struct Entry<'a> {

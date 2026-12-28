@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::store::{self, Part};
 use super::virt::{self, value};
 use crate::ffi;
 
@@ -23,6 +24,8 @@ pub struct Version {
     pub foreign: Option<String>,
     /// All that a device needs is there. Else a download or a deletion broke off.
     pub whole: bool,
+    /// Google counts the images of a version. `None` when nothing says.
+    pub revision: Option<String>,
     pub bytes: u64,
 }
 
@@ -40,16 +43,16 @@ pub struct Device {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device> }
+pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part> }
 
 /// What to delete. A version that devices need goes only with them: those the user was told of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What { Device(String), Version { path: String, with: Vec<String> } }
 
-fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
+pub(super) fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 
 /// The folders of a folder by name, no links and nothing hidden.
-fn folders(dir: &Path) -> Vec<String> {
+pub(super) fn folders(dir: &Path) -> Vec<String> {
     let mut all: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect();
     all.sort();
@@ -66,13 +69,14 @@ fn size(p: &Path) -> u64 {
 }
 
 /// What Google's word for it means.
-fn kind(tag: &str) -> String {
+pub(super) fn kind(tag: &str) -> String {
     let (tag, pages) = tag.strip_suffix("_ps16k").map_or((tag, ""), |t| (t, ", 16 KB pages"));
     let says = match tag {
         "default" => "Plain",
         "google_apis" => "Google APIs",
         "google_apis_playstore" => "Google Play",
-        "aosp_atd" | "google_atd" => "For tests",
+        "aosp_atd" => "For tests",
+        "google_atd" => "For tests, Google APIs",
         t if t.starts_with("android-wear") => "Watch",
         t if t.starts_with("android-tv") || t.starts_with("google-tv") => "TV",
         t if t.starts_with("android-automotive") => "Car",
@@ -85,7 +89,8 @@ fn kind(tag: &str) -> String {
 pub fn read(sdk: Option<&Path>, home: Option<&Path>) -> Held {
     let versions = sdk.map(|s| versions(&s.join("system-images"))).unwrap_or_default();
     let devices = home.map(|h| devices(h, sdk)).unwrap_or_default();
-    Held { sdk: sdk.map(Path::to_owned), versions, devices }
+    let parts = sdk.map(|s| store::parts(&s.join("system-images"))).unwrap_or_default();
+    Held { sdk: sdk.map(Path::to_owned), versions, devices, parts }
 }
 
 fn versions(images: &Path) -> Vec<Version> {
@@ -95,7 +100,7 @@ fn versions(images: &Path) -> Vec<Version> {
             for abi in folders(&images.join(&platform).join(&tag)) {
                 let dir = images.join(&platform).join(&tag).join(&abi);
                 let (name, api) = virt::version(&platform);
-                all.push(Version { whole: dir.join("system.img").is_file(), bytes: size(&dir), name, api, kind: kind(&tag),
+                all.push(Version { whole: dir.join("system.img").is_file(), bytes: size(&dir), revision: store::revision(&dir), name, api, kind: kind(&tag),
                     foreign: (abi != if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" }).then(|| abi.clone()), path: format!("{platform}/{tag}/{abi}") });
             }
         }
@@ -199,6 +204,25 @@ fn remove(under: &Path, dir: &Path, name: &str) -> Result<u64, String> {
     fs::rename(dir, &going).map_err(|e| format!("could not delete it: {e}"))?;
     fs::remove_dir_all(&going).map_err(|e| format!("could not delete all of it: {e}. What is left is in {}.", going.display()))?;
     Ok(bytes)
+}
+
+/// Moves a version that was got to its place, over the one that is there. A device sees the old one or the new one.
+pub(super) fn place(images: &Path, new: &Path, path: &str) -> Result<(), String> {
+    let to = images.join(path);
+    let failed = |e: io::Error| format!("could not put it in place: {e}");
+    if let Some(up) = to.parent() { fs::create_dir_all(up).map_err(failed)?; }
+    if fs::symlink_metadata(&to).is_err() { return fs::rename(new, &to).map_err(failed); }
+    if !is_real_dir(&to) { return Err(format!("{} is a link. It is left alone.", to.display())); }
+    sweep(images);
+    let old = images.join(format!("{GOING}{}-{}", std::process::id(), path.replace('/', "-")));
+    fs::rename(&to, &old).map_err(failed)?;
+    if let Err(e) = fs::rename(new, &to) { fs::rename(&old, &to).ok(); return Err(failed(e)); }
+    fs::remove_dir_all(&old).map_err(|e| format!("The new one is in place, but the old one could not be deleted: {e}. What is left is in {}.", old.display()))
+}
+
+/// Whether a running device starts from this version: its name.
+pub(super) fn busy(sdk: &Path, home: Option<&Path>, path: &str, open: &[PathBuf]) -> Option<String> {
+    devices(home?, Some(sdk)).into_iter().find(|d| d.needs.iter().any(|n| n == path) && (d.running || open.contains(&d.dir))).map(|d| d.name)
 }
 
 /// What an earlier run of this app was deleting when it ended.

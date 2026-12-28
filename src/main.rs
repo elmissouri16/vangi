@@ -226,6 +226,9 @@ fn main() {
             }),
             // What the emulator keeps, with `--window android`: as it is, and one version about to be deleted.
             ("android", |s| { emulated(s, true); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); }),
+            ("android-get", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); }),
+            ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
+            ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
             ("android-delete", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::manager::scene(s); }),
             // The sidebar with parts of it folded; and Launch alone, with something chosen.
             ("folded", |s| {

@@ -10,6 +10,7 @@ use super::Emulators;
 use super::apps::{self, Refusal, Step};
 use super::disk::{self, Held, What};
 use super::logcat::App;
+use super::store::{self, Ended, Licence, Offer, Shop};
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::Feed;
@@ -18,6 +19,7 @@ use crate::manage::launch::Failure;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
 
+const NO_SDK: &str = "There is no Android SDK on this Mac.";
 /// Longer than any start: the first one of a new device takes about a minute.
 const UP: Duration = Duration::from_secs(240);
 
@@ -65,6 +67,17 @@ impl Backend for Fleet {
         let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect();
         disk::delete(virt::sdk().as_deref(), virt::home().as_deref(), what, &open)
     }
+    fn shop(&self) -> Result<Shop, String> {
+        let cache = virt::cache().ok_or("There is no home folder.")?;
+        store::shop(&virt::sdk().ok_or(NO_SDK)?, &cache, store::GOOGLE)
+    }
+    fn agree(&self, l: &Licence) -> Result<(), String> { store::agree(&virt::sdk().ok_or(NO_SDK)?, l) }
+    fn get(&self, o: &Offer, stop: &AtomicBool, step: &dyn Fn(store::Step)) -> Result<(), Ended> {
+        let sdk = virt::sdk().ok_or_else(|| Some(NO_SDK.to_owned()))?;
+        let busy = || { let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect(); disk::busy(&sdk, virt::home().as_deref(), &o.path, &open) };
+        store::get(&sdk, o, &busy, stop, step)
+    }
+    fn discard(&self, path: &str) -> Result<(), String> { store::discard(&virt::sdk().ok_or(NO_SDK)?, path) }
     fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         // Those of others are left as they are: a test may count on it.
         if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }

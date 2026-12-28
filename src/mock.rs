@@ -13,6 +13,7 @@ use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::device::{self, Battery};
 use crate::emulator::disk::{Device, Held, Version, What};
 use crate::emulator::logcat::App;
+use crate::emulator::store::{self, Ended, Licence, Offer, Shop, Step as Getting};
 use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
@@ -32,7 +33,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -52,6 +53,9 @@ impl Mock {
             emulators: Mutex::default(),
             phone: Mutex::default(),
             deleted: Mutex::default(),
+            got: Mutex::default(),
+            agreed: Mutex::default(),
+            breaks: Mutex::default(),
         }
     }
 
@@ -143,14 +147,16 @@ impl Backend for Mock {
     fn sdk(&self) -> Option<PathBuf> { Some("/sdk".into()) }
 
     fn held(&self) -> Held {
-        let version = |path: &str, name: &str, api: &str, kind: &str, mb: u64| Version { path: path.into(), name: name.into(), kind: kind.into(), api: api.into(), foreign: None, whole: true, bytes: mb * 1_000_000 };
+        let version = |path: &str, name: &str, api: &str, kind: &str, mb: u64| Version { path: path.into(), name: name.into(), kind: kind.into(), api: api.into(), foreign: None, whole: true, revision: Some("1".into()), bytes: mb * 1_000_000 };
         let devices = self.virtuals();
         let deleted = self.deleted.lock().unwrap();
         let needs = |id: &str| if id == "tests" { ("android-34/aosp_atd/arm64-v8a", "Android 14", 2_140) } else { ("android-36/google_apis_playstore/arm64-v8a", "Android 16", 6_480) };
         Held {
             sdk: self.sdk(),
             versions: [version("android-36/google_apis_playstore/arm64-v8a", "Android 16", "36", "Google Play", 9_300), version("android-34/aosp_atd/arm64-v8a", "Android 14", "34", "For tests", 8_100),
-                version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path)).collect(),
+                version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path))
+                .chain(self.got.lock().unwrap().iter().map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
+            parts: self.breaks.lock().unwrap().iter().map(|o| store::Part { path: o.path.clone(), name: o.name.clone(), kind: o.kind.clone(), api: o.api.clone(), have: o.bytes / 3, all: o.bytes }).collect(),
             devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); Device { needs: vec![n.into()], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
         }
     }
@@ -158,10 +164,35 @@ impl Backend for Mock {
     fn delete(&self, what: &What) -> Result<u64, String> {
         self.sent.lock().unwrap().push(match what { What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")) });
         let mut deleted = self.deleted.lock().unwrap();
+        if let What::Version { path, .. } = what { self.got.lock().unwrap().retain(|o| o.path != *path); }
         match what { What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
         Ok(3_020_000_000)
     }
 
+    fn shop(&self) -> Result<Shop, String> {
+        let of = |tag: &str, all: &[(&str, u64)]| all.iter().map(|(p, mb)| store::made_up(&format!("android-{p}/{tag}/arm64-v8a"), *mb, p.contains('-') || tag.ends_with("ps16k"))).collect::<Vec<_>>();
+        let mut offers = [of("google_apis_playstore_ps16k", &[("38.0-beta2", 2524)]), of("google_apis_playstore", &[("37.2", 2326), ("36.1", 1958), ("36", 1886), ("35", 1789), ("34", 1548), ("33", 1713)]),
+            of("google_apis", &[("37.2", 2365), ("30", 1244)]), of("default", &[("37.2", 1079), ("35", 769), ("21", 211)]), of("aosp_atd", &[("34", 599)])].concat();
+        for o in &mut offers {
+            // The installed Android 16 is as new as they come.
+            if o.path.starts_with("android-36/") { o.revision = "1".into(); }
+            if o.path == "android-37.2/default/arm64-v8a" { o.lacks = Some("38.1.2".into()); }
+            if o.path.contains("/default/") { o.licence = "plain".into(); }
+        }
+        let text = "Terms and Conditions\n\nThis is a made-up licence. It stands where Google’s own stands in the real app.\n\n1. Introduction\n\n1.1 There is nothing to agree to here.".to_owned();
+        Ok(Shop { offers, licences: if *self.agreed.lock().unwrap() { vec![] } else { vec![Licence { id: "plain".into(), text }] } })
+    }
+    fn agree(&self, l: &Licence) -> Result<(), String> { self.sent.lock().unwrap().push(format!("agree {}", l.id)); *self.agreed.lock().unwrap() = true; Ok(()) }
+    /// The first go at Android 5 breaks off.
+    fn get(&self, o: &Offer, _: &AtomicBool, step: &dyn Fn(Getting)) -> Result<(), Ended> {
+        self.sent.lock().unwrap().push(format!("get {}", o.path));
+        step(Getting::Loading { have: o.bytes / 3, rate: 40_000_000 });
+        if o.api == "21" && self.breaks.lock().unwrap().take().is_none() { *self.breaks.lock().unwrap() = Some(o.clone()); return Err(Some("The download broke off: no network. What has arrived is kept.".into())); }
+        self.deleted.lock().unwrap().push(o.path.clone());
+        self.got.lock().unwrap().push(o.clone());
+        Ok(())
+    }
+    fn discard(&self, path: &str) -> Result<(), String> { self.sent.lock().unwrap().push(format!("discard {path}")); *self.breaks.lock().unwrap() = None; Ok(()) }
     fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         if id != "pixel_9" { return Err("Running multiple emulators with the same AVD is an experimental feature".into()); }
         self.emulator(false);

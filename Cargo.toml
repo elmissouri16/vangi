@@ -11,6 +11,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "0d37cf922cfcb891d4fad
 serde_json = { version = "1", features = ["unbounded_depth"] } # deep Compose trees
 png = "0.17"
 flate2 = "1" # what png unpacks with too
+roxmltree = "0.21" # Google's lists of Android versions; brings nothing along but memchr
 
 [build-dependencies]
 cc = "1"

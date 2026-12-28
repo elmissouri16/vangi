@@ -22,7 +22,7 @@ recorded under "Findings" below, not assumed.
 | adb | done; works with `flutter run`; not tried with Android Studio |
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
-| Android versions and devices, folding sidebar | folding sidebar, seeing and deleting done; downloads and making devices planned |
+| Android versions and devices, folding sidebar | folding sidebar, seeing, deleting and downloading versions done; making devices planned |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -242,7 +242,7 @@ What was asked for: fold the Launch part of the sidebar away; get, manage and de
       too narrow. Two lists, Devices and Versions, with sizes on disk and a total. Deleting asks first and says what goes and how much it frees.
       Not while the device runs; a version that devices need names them, and goes only together with them. Only inside the SDK's `system-images`
       and the devices' own folders, never through a link out of them.
-- [ ] C. **Download versions.** Android 5 to the newest, by Android's name. Type: Plain, Google APIs, Google Play, For tests. Only the newest
+- [x] C. **Download versions.** (`src/emulator/store.rs`, `getting.rs`) Android 5 to the newest, by Android's name. Type: Plain, Google APIs, Google Play, For tests. Only the newest
       revision of finished versions; betas and 16 KB page variants behind a switch. Progress, cancel, going on after a break, and a check of
       the space first. Google's licence is shown when it has not been accepted yet. An installed version with a newer revision offers an update.
 - [ ] D. **Make and edit devices.** New: name, version (one not installed is downloaded first), model. More: screen size and density, memory, cores,
@@ -261,11 +261,20 @@ user's own versions and devices are only ever read by checks.
 65. Sizes are what the blocks on the disk take: 8.7 GB for the installed version. Reading them all takes 16 ms.
 66. Deleting renames first (`.apksim-ui-deleting-PID-…`), so that half of a version never looks like one; the next deletion clears up after a crash.
 
+67. The hash of a licence in `SDK/licenses` is of its text with the blanks at the edges of lines gone and each paragraph on one line.
+68. Finished versions are those with no `codename`, no `_ps16k` in their tag and `base-extension` not `false`: 67 of the 112 for arm64. Some are
+    listed several times, once a revision; some have an archive for each system.
+69. The emulator starts from an image with holes (17 s for the downloaded test image). APFS leaves out only long stretches of zeros: none in a
+    file of 16 MB, all in one of 32 MB. The Android 14 for tests takes 1.2 GB where `sdkmanager` made 8.3 GB of it.
+70. Measured: Android 5, 211 MB, there after 29 s and 0.5 GB on the disk; Android 14 for tests, 599 MB, after 52 s. `sdkmanager --list_installed`
+    knows both. Killed with -9 in the middle, `curl` ends too (it writes to this app, not to the file) and the next try goes on.
+71. All that is on its way is in `system-images/.apksim-ui-get`, with a lock, so two copies of this app take turns.
+
 Measured before planning:
 - Lists for arm64: four XML files, about 850 KB, 0.3 s each. Android 14 plain is a 705 MB download, Google Play versions up to 2.4 GB. Google's
   server lets a download go on from the middle.
 - The installed Android 14 (ATD) takes 8.1 GB, but 87 % of its `system.img` is zeros: about 1.1 GB is real. `tar -xS` leaves such holes out
-  (tried with a made-up file: 3 MB instead of 477 MB), `ditto` does not. To be tried: that the emulator starts from such an image.
+  (tried with a made-up file: 3 MB instead of 477 MB), `ditto` does not. That the emulator starts from such an image: finding 69.
 - `sdkmanager` 19 runs with the Java inside apksim, but warns that it is too old for the present format.
 
 ## Findings

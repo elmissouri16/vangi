@@ -113,6 +113,13 @@ several at once, a window of its own, and Quit. It needs the SDK's `emulator`, l
 each with what it takes of the disk. Start or show a device there, and delete either for good after one question. A device that runs has to be
 quit first. A version that devices need goes only together with them, and says which. The versions are Android Studio's too.
 
+**Get a Version…** there has the Android versions that Google offers, from Android 5 on: with Google Play, with Google's services only, plain, or
+for automated tests; betas and special builds when switched on. Google's licence is shown first if this Mac has not agreed to it yet. A download
+can be paused, and goes on where it was, also after a lost connection or a restart of this app; it goes on when the window is closed, but not when the app
+is quit. An installed version that Google has newer images of offers **Update**; the devices keep their data. Images are unpacked
+without their zeros, so some take a fraction of what Android Studio makes of them. For all this, `dl.google.com` is asked for its lists when the window
+is opened, at most once a day.
+
 **Opening an app in one:** choose it under **Run in**, above Launch, or **Choose an APK…** in its panel. A device that is off is started
 first. Launch, the recent APKs and dropped files then all go there, until **Run in** says apksim again. What the app has stored in the
 device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,

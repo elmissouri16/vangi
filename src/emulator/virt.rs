@@ -80,6 +80,9 @@ pub fn sdk() -> Option<PathBuf> {
     program(|k| std::env::var_os(k)).map(|p| p.1).or_else(|| sdks(&|k| std::env::var_os(k)).find(|d| d.is_dir()))
 }
 
+/// Where the lists of Google's versions are kept.
+pub fn cache() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("HOME")?).join(if cfg!(target_os = "macos") { "Library/Caches/apksim-ui/android" } else { ".cache/apksim-ui/android" })) }
+
 fn sdks(var: &impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = PathBuf> {
     let home = var("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
     ["ANDROID_HOME", "ANDROID_SDK_ROOT"].map(var).into_iter().flatten().filter(|v| !v.is_empty()).map(PathBuf::from).chain(home)

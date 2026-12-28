@@ -16,6 +16,7 @@ use crate::feed::Feed;
 use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
+use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting};
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
@@ -84,6 +85,14 @@ pub trait Backend: Send + Sync {
     fn held(&self) -> Held { Held::default() }
     /// Deletes one for good. How many bytes that freed.
     fn delete(&self, _: &What) -> Result<u64, String> { Err("no Android Emulator".into()) }
+    /// The Android versions that Google has. Asks the network when it has not for a day.
+    fn shop(&self) -> Result<Shop, String> { Err("no Android SDK".into()) }
+    /// Notes that the user agreed to a licence.
+    fn agree(&self, _: &Licence) -> Result<(), String> { Ok(()) }
+    /// Gets a version. Blocks. What had arrived when it was stopped or broke off is kept.
+    fn get(&self, _: &Offer, _stop: &AtomicBool, _step: &dyn Fn(Getting)) -> Result<(), Ended> { Err(Some("no Android SDK".into())) }
+    /// Throws away what had arrived of a version.
+    fn discard(&self, _path: &str) -> Result<(), String> { Ok(()) }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.
     fn start_virtual(&self, _id: &str, _failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> { Err("no Android Emulator".into()) }
     /// Opens an APK in the virtual device of this folder, once that is up. Blocks. With a package to `replace`, that
