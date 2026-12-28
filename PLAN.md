@@ -86,6 +86,8 @@ Findings from this phase:
     stream and stops the timers. With the screen in its own window (`src/detach.rs`) the stream follows that window: Rune's app
     waker wakes only the console, so each frame also bumps a `LiveRev` that redraws that window without building its view.
     Measured in a real window with the console covered: 60 drawn a second while scrolling, no frames asked for while it is covered.
+    With several simulators on the stage (`src/beside.rs`) each has a stream of its own, which ends when it is taken off the
+    stage or the console is hidden; of those not selected only `info` is read, once a second. Measured with two scrolling at once: 84 frames a second each.
 12. `APKSIM_UI_STATS=1` prints frames in, frames drawn, delay and drops each second.
 13. Rune's native dialogs need its `native-file-dialog` feature (off by default). Headless tests answer the dialog
     themselves, so they pass without it: check dialogs in a real window.

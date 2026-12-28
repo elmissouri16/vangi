@@ -426,7 +426,8 @@ fn in_the_smallest_window_the_screen_and_its_buttons_are_all_in_sight() {
             let [x, y, w, h] = rt.presented(key).unwrap().0;
             assert!(x >= sx && y >= sy && x + w <= sx + sw && y + h <= sy + sh, "{key} at {size:?}: {:?} in {:?}", [x, y, w, h], [sx, sy, sw, sh]);
         }
-        if size.0 > 960.0 { assert_eq!(rt.presented("screen").unwrap().0[3], 560.0); }
+        let high = rt.presented("screen").unwrap().0[3];
+        assert!(high > sh - 170.0 && high <= 1000.0, "it takes the room there is: {high} of {sh}");
     }
 }
 
@@ -1454,7 +1455,7 @@ use rune::native_surface::{ByteFrame, ColorInfo, Format};
 
 /// A mock whose instances stream: `frame` pushes one into whichever feed is open, as the reader
 /// thread does, and `watch` blocks until it is stopped, as the socket read does.
-struct Streams { inner: Mock, shots: AtomicUsize, opened: AtomicUsize, closed: AtomicUsize, open: Mutex<Option<(rune::NativeSurface, Arc<crate::feed::Link>)>> }
+pub(crate) struct Streams { pub inner: Mock, pub shots: AtomicUsize, pub opened: AtomicUsize, pub closed: AtomicUsize, open: Mutex<Option<(rune::NativeSurface, Arc<crate::feed::Link>)>> }
 
 impl Streams {
     fn new() -> Arc<Self> { Arc::new(Streams { inner: Mock::new(), shots: 0.into(), opened: 0.into(), closed: 0.into(), open: Mutex::new(None) }) }
@@ -1499,7 +1500,7 @@ pub(crate) fn until(s: &mut State, what: &str, done: impl Fn(&State) -> bool) {
     }
 }
 
-fn streaming() -> (State, Arc<Streams>) {
+pub(crate) fn streaming() -> (State, Arc<Streams>) {
     let b = Streams::new();
     let mut s = State { backend: b.clone(), auto: false, ..State::default() };
     s.refresh_instances();

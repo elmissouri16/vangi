@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rune::tok::{self, Theme, radius, space, type_};
+use rune::tok::{radius, space, type_};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::model::{Instance, LogLine, Msg, State, Tab};
-use crate::ui::{NOTE, Ui};
-use crate::view::{chip, heading};
+use crate::ui::{CLOSE, NOTE, POWER, Ui, choices};
+use crate::view::part;
 
 pub mod adb;
 pub mod data;
@@ -56,6 +56,8 @@ pub struct Manage {
     pub folder: Option<PathBuf>,
     pub options: Options,
     pub options_open: bool,
+    /// The field for another device or size is open.
+    other_open: bool,
     pub stored: Option<Result<Stored, String>>,
     reading: bool,
     read_again: bool,
@@ -112,7 +114,7 @@ pub fn switched(s: &mut State) {
 
 /// A tab was opened.
 pub fn shown(s: &mut State) {
-    if s.tab == Tab::App { read_stored(s); adb::read(s); }
+    if s.on_show(Tab::App) { read_stored(s); adb::read(s); }
 }
 
 /// What runs has changed.
@@ -128,7 +130,7 @@ pub fn listed(s: &mut State) {
     // It is the one they asked for, unless a finger is on another's screen.
     if let Some(port) = came {
         if s.manage.starting.is_empty() { s.note = None; }
-        if s.touch.is_none() { s.select(port); }
+        if s.touch.is_none() { s.arrive(port); }
     }
     shown(s); // a slot may be free now, or taken
     s.manage.settle = true; // a simulator leaves the list a moment before it lets go of its data
@@ -175,24 +177,19 @@ pub fn press_quit(s: &mut State, pid: u32, port: u16) {
 }
 
 /// What stands at the end of a simulator's row in the sidebar.
-pub fn row_end(s: &State, i: &Instance, t: Theme, dark: bool) -> Option<El> {
+pub fn row_end(s: &State, i: &Instance, ui: Ui) -> El {
     let (pid, port) = (i.pid, i.port);
-    let state = s.manage.leaving.get(&pid);
-    if let Some(Leaving::Going(_)) = state {
-        return Some(text("Quitting…").key(format!("quitting-{port}")).font(type_::LABEL).color(t.text_secondary));
+    match s.manage.leaving.get(&pid) {
+        Some(Leaving::Going(_)) => text("Quitting…").key(format!("quitting-{port}")).font(NOTE).color(ui.t.text_secondary).pr(4.0),
+        Some(Leaving::Asked(_)) => ui.go(format!("quit-{port}"), "Quit?", move |s| press_quit(s, pid, port)).px(8.0).label(format!("Confirm quitting {}", i.apk)),
+        _ => ui.glyph(format!("quit-{port}"), &POWER, &format!("Quit {}", i.apk), ui.t.text_secondary, move |s| press_quit(s, pid, port)),
     }
-    let asked = matches!(state, Some(Leaving::Asked(_)));
-    let red = tok::accent(3, dark);
-    Some(el().key(format!("quit-{port}")).role("button").label(format!("{} {}", if asked { "Confirm quitting" } else { "Quit" }, i.apk)).focusable(true)
-        .w(46.0).h(24.0).center().radius(radius::SM).fill(if asked { red } else { Color::TRANSPARENT }).hover(t.hover).press(t.press)
-        .child(text(if asked { "Quit?" } else { "Quit" }).font(type_::LABEL).color(if asked { Color::WHITE } else { t.text_secondary }))
-        .on_press(move |s: &mut State| press_quit(s, pid, port)))
 }
 
 /// What stands under a simulator's row: why it has not quit.
-pub fn row_note(s: &State, i: &Instance, dark: bool) -> Option<El> {
+pub fn row_note(s: &State, i: &Instance, ui: Ui) -> Option<El> {
     let Some(Leaving::Stayed(why)) = s.manage.leaving.get(&i.pid) else { return None };
-    Some(text(why.clone()).key(format!("stayed-{}", i.port)).w_full().px(10.0).font(type_::LABEL).color(tok::accent(3, dark)).wrap())
+    Some(ui.error(&format!("stayed-{}", i.port), why.clone()).px(10.0).pb(6.0))
 }
 
 // ── launching ──────────────────────────────────────────────────────────────
@@ -274,87 +271,93 @@ fn not_started(s: &mut State, apk: &str, why: String) {
 }
 
 /// The bottom of the sidebar.
-pub fn launcher(s: &State, t: Theme, dark: bool) -> El {
-    let accent = tok::accent(0, dark);
+pub fn launcher(s: &State, ui: Ui) -> El {
+    let t = ui.t;
     let o = &s.manage.options;
     let chosen = s.apk.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
     let picker = row().key("apk").role("button").label(chosen.clone().unwrap_or_else(|| "Choose an APK".into())).focusable(true)
-        .w_full().h(34.0).px(10.0).gap(8.0).center_y().radius(radius::SM).fill(t.control_track).hover(t.hover).press(t.press)
+        .w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(radius::MD).fill(t.control_track).hover(t.hover).press(t.press)
         .child(text(chosen.clone().unwrap_or_else(|| "Choose an APK…".into())).font(type_::BODY)
-            .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().truncate_middle())
-        .child(text("Browse").font(type_::LABEL).color(accent))
+            .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().min_w(0.0).truncate_middle())
+        .children(chosen.is_some().then(|| text("Change").font(NOTE).color(t.text_secondary)))
         .on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(false, tx));
-    let go = el().key("launch").role("button").label("Launch").focusable(true).w_full().h(32.0).center().radius(radius::SM)
-        .fill(accent).press_scale(0.98)
-        .child(text(if o.fresh { "Launch with fresh data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
+    let go = el().key("launch").role("button").label("Launch").focusable(true).w_full().h(32.0).center().radius(radius::MD)
+        .fill(ui.accent()).press_scale(0.98)
+        .child(text(if o.fresh { "Launch with Fresh Data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
         // Nothing chosen yet: choose first, then launch it.
         .on_press(|s: &mut State, tx: &mut Tx| if s.apk.is_some() { s.launch() } else { s.choose_apk(true, tx) });
 
     let summary = o.summary();
     let open = s.manage.options_open;
-    let fold = row().key("options").role("button").label("Launch options").expanded(open).focusable(true).w_full().h(22.0).gap(6.0).center_y().radius(radius::SM).hover(t.hover)
-        .child(text(if open { "▾" } else { "▸" }).font(type_::LABEL).color(t.text_secondary))
-        .child(text(if summary.is_empty() || open { "Options".into() } else { summary }).font(type_::LABEL)
-            .color(if open || o.summary().is_empty() { t.text_secondary } else { accent }).grow(1.0).shrink().truncate())
+    let fold = row().key("options").role("button").label("Launch options").expanded(open).focusable(true).w_full().h(26.0).pl(space::S2).pr(4.0).gap(6.0).center_y().radius(radius::MD).hover(t.hover).press(t.press)
+        .child(text(if summary.is_empty() || open { "Options".into() } else { summary.clone() }).font(NOTE)
+            .color(if open || summary.is_empty() { t.text_secondary } else { t.text }).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(ui.arrow(open))
         .on_press(|s: &mut State| s.manage.options_open = !s.manage.options_open);
 
-    let mut launch = col().w_full().gap(8.0).child(heading(t, "Launch an APK")).child(picker).child(fold);
-    // Both of these scroll past a certain height, so that the running simulators stay in sight.
-    if open { launch = launch.child(col().w_full().max_h(228.0).scroll(ScrollSpec { stick_bottom: false }).child(options(o, t, dark))); }
-    launch = launch.child(go);
+    let mut launch = col().w_full().px(space::S2).pb(space::S3).gap(space::S2).child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
+        .child(col().w_full().gap(space::S1).child(part(ui, "Launch", None)).child(picker).child(fold)
+            // It scrolls past a certain height, and so does the note, so that the running simulators stay in sight.
+            .children(open.then(|| col().w_full().max_h(252.0).scroll(ScrollSpec { stick_bottom: false }).child(options(s, ui)))))
+        .child(go);
     if let Some(note) = &s.note {
-        let (msg, color) = match note { Ok(m) => (m.as_str(), t.text_secondary), Err(e) => (e.as_str(), tok::accent(3, dark)) };
-        launch = launch.child(col().w_full().max_h(92.0).scroll(ScrollSpec { stick_bottom: false })
-            .child(text(msg.to_owned()).key("note").w_full().font(type_::LABEL).color(color).wrap()));
+        let note = match note { Ok(m) => ui.note("note", m.clone()), Err(e) => ui.error("note", e.clone()) };
+        launch = launch.child(col().w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note));
     }
     // With the options open there is room for the running simulators or for these.
     if s.manage.recent.is_empty() || open { return launch; }
-    launch.child(col().key("recent").w_full().child(heading(t, "Recent").pb(4.0)).children(s.manage.recent.iter().enumerate().map(|(n, r)| recent_row(n, r, t))))
+    launch.child(col().key("recent").w_full().child(part(ui, "Recent", None)).children(s.manage.recent.iter().enumerate().map(|(n, r)| recent_row(n, r, ui))))
 }
 
-fn recent_row(n: usize, r: &Recent, t: Theme) -> El {
+fn recent_row(n: usize, r: &Recent, ui: Ui) -> El {
+    let t = ui.t;
     let name = r.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (again, gone) = (r.path.clone(), r.path.clone());
     let missing = r.missing;
     row().key(format!("recent-{n}")).role("button").label(format!("Launch {name}{}", if missing { ", missing" } else { "" })).focusable(true)
-        .w_full().h(26.0).px(6.0).gap(6.0).center_y().radius(radius::SM).hover(t.hover).press(t.press)
-        .child(text(name.clone()).font(type_::LABEL).color(if missing { t.text_secondary } else { t.text }).grow(1.0).shrink().truncate_middle())
-        .children(missing.then(|| text("Missing").key(format!("recent-missing-{n}")).font(type_::LABEL).color(t.text_secondary)))
-        .child(el().key(format!("recent-remove-{n}")).role("button").label(format!("Remove {name} from this list")).focusable(true).size(20.0, 20.0).center().radius(radius::SM)
-            .hover(t.hover).press(t.press)
-            .child(text("×").font(type_::BODY).color(t.text_secondary))
-            .on_press(move |s: &mut State| change_recent(s, Change::Remove(gone.clone()))))
+        .w_full().h(28.0).pl(space::S2).pr(2.0).gap(6.0).center_y().radius(radius::MD).hover(t.hover).press(t.press)
+        .child(text(name.clone()).font(NOTE).color(if missing { t.text_secondary } else { t.text }).grow(1.0).shrink().min_w(0.0).truncate_middle().help_when_truncated(name.clone()))
+        .children(missing.then(|| text("Missing").key(format!("recent-missing-{n}")).font(NOTE).color(t.text_secondary)))
+        .child(ui.glyph(format!("recent-remove-{n}"), &CLOSE, &format!("Remove {name} from this list"), t.text_secondary, move |s| change_recent(s, Change::Remove(gone.clone()))).size(24.0, 24.0))
         .on_press(move |s: &mut State| { s.apk = Some(again.clone()); s.launch(); })
 }
 
-fn options(o: &Options, t: Theme, dark: bool) -> El {
-    let named = |label: &str, body: El| col().w_full().gap(5.0).child(text(label.to_owned()).font(type_::LABEL).color(t.text_secondary)).child(body);
-    let chips = |list: Vec<El>| list.into_iter().fold(row().w_full().flex_wrap().gap(5.0), El::child);
+/// The choices for a launch: what stands for each in its menu, and what is chosen.
+const DEVICES: [(&str, &str); 5] = [("phone", "Phone"), ("tablet", "Tablet"), ("desktop", "Desktop"), ("tv", "TV"), ("watch", "Watch")];
+const THEMES: [(&str, &str); 3] = [("default", "Default"), ("light", "Light"), ("dark", "Dark")];
+const POLICIES: [(&str, &str); 3] = [("ask", "Ask"), ("grant", "Allow All"), ("deny", "Deny All")];
+const OTHER: &str = "other";
+
+fn options(s: &State, ui: Ui) -> El {
+    let o = &s.manage.options;
+    let named = |label: &str, control: El| row().key(format!("row-{label}")).w_full().h(34.0).pl(space::S2).gap(space::S2).center_y()
+        .child(text(label.to_owned()).font(NOTE).color(ui.t.text).grow(1.0)).child(control);
     let field = |key: &'static str, label: &'static str, hint: &'static str, e: &TextEdit, edit: fn(&mut State) -> &mut TextEdit|
-        row().h(28.0).w_full().px(10.0).center_y().radius(radius::SM).fill(t.control_off)
-            .child(text_input(e, type_::LABEL).key(key).label(label).single_line().grow(1.0).color(t.text).placeholder(hint, t.text_secondary)
-                .on_edit(edit).on_input_change(|s: &mut State, _| if matches!(s.note, Some(Err(_))) { s.note = None; })
-                .on_submit(|s: &mut State, _| s.launch()));
-    let typed = !o.other.text.trim().is_empty();
-    let devices = [("Phone", None), ("Tablet", Some("tablet")), ("Desktop", Some("desktop")), ("TV", Some("tv")), ("Watch", Some("watch"))];
-    let themes = [("Default", None), ("Light", Some(false)), ("Dark", Some(true))];
-    let policies = [("Ask", None), ("Allow all", Some("grant")), ("Deny all", Some("deny"))];
-    let mut c = col().key("options-body").w_full().gap(10.0)
-        .child(named("Device", col().w_full().gap(5.0)
-            .child(chips(devices.into_iter().map(|(label, v)| chip(t, dark, format!("opt-dev-{}", v.unwrap_or("phone")), label, !typed && o.device == v,
-                move |s| { s.manage.options.device = v; s.manage.options.other = TextEdit::default(); })).collect()))
-            .child(field("opt-other", "Another device or size", "Or galaxy-s25, 412x915", &o.other, |s| &mut s.manage.options.other))))
-        .child(named("Appearance", chips(themes.into_iter().map(|(label, v)| chip(t, dark, format!("opt-theme-{}", label.to_lowercase()), label, o.dark == v,
-            move |s| s.manage.options.dark = v)).collect())))
-        .child(named("Locale", field("opt-locale", "Locale", "Default, or fr-FR", &o.locale, |s| &mut s.manage.options.locale)))
-        .child(named("Permissions", chips(policies.into_iter().map(|(label, v)| chip(t, dark, format!("opt-perm-{}", v.unwrap_or("ask")), label, o.permissions == v,
-            move |s| s.manage.options.permissions = v)).collect())))
-        .child(named("adb", chips([("On", adb::Mode::Ready), ("As emulator", adb::Mode::Emulator), ("Off", adb::Mode::Off)].into_iter().map(|(label, v)|
-            chip(t, dark, format!("opt-adb-{}", v.flag().unwrap_or("off")), label, o.adb == v, move |s| s.manage.options.adb = v)).collect())))
-        .child(chips(vec![chip(t, dark, "opt-fresh".into(), "Fresh data", o.fresh, |s| s.manage.options.fresh = !s.manage.options.fresh)]));
-    if o.fresh {
-        c = c.child(text("The next launch first erases what the app has stored, as if newly installed.").key("fresh-hint").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark)));
-    }
+        ui.field(false, text_input(e, type_::LABEL).key(key).label(label).single_line().grow(1.0).color(ui.t.text).placeholder(hint, ui.t.text_secondary)
+            .on_edit(edit).on_input_change(|s: &mut State, _| if matches!(s.note, Some(Err(_))) { s.note = None; })
+            .on_submit(|s: &mut State, _| s.launch()), None);
+    let of = |all: &'static [(&str, &str)], now: &'static str| (all.iter().find(|x| x.0 == now).map_or("", |x| x.1), move |_: &State| choices(all.iter().map(|(v, l)| (*v, (*l).to_owned())), Some(now)));
+    let typed = s.manage.other_open || !o.other.text.trim().is_empty();
+    let device = if typed { OTHER } else { o.device.unwrap_or("phone") };
+    let name = if typed { "Other" } else { DEVICES.iter().find(|x| x.0 == device).map_or(device, |x| x.1) };
+    let (theme, themes) = of(&THEMES, match o.dark { None => "default", Some(false) => "light", Some(true) => "dark" });
+    let (policy, policies) = of(&POLICIES, o.permissions.unwrap_or("ask"));
+    let (bridge, bridges) = of(&adb::MODES, o.adb.flag().unwrap_or("off"));
+    let mut c = col().key("options-body").w_full()
+        .child(named("Device", ui.menu("opt-dev", "Device", name, move |_| choices(DEVICES.iter().map(|(v, l)| (*v, (*l).to_owned())).chain([(OTHER, "Other…".to_owned())]), Some(device)), |s, id| {
+            s.manage.other_open = id == OTHER;
+            if id != OTHER { s.manage.options.other = TextEdit::default(); }
+            s.manage.options.device = DEVICES.iter().map(|x| x.0).find(|v| *v == id && id != "phone");
+        })));
+    if typed { c = c.child(row().key("row-other").w_full().pl(space::S2).pb(space::S1).child(field("opt-other", "Another device or size", "galaxy-s25, or 412x915", &o.other, |s| &mut s.manage.options.other))); }
+    c = c.child(named("Appearance", ui.menu("opt-theme", "Appearance", theme, themes, |s, id| s.manage.options.dark = match id { "light" => Some(false), "dark" => Some(true), _ => None })))
+        .child(row().key("row-Language").w_full().h(34.0).pl(space::S2).gap(space::S2).center_y().child(text("Language").font(NOTE).color(ui.t.text).w(84.0))
+            .child(field("opt-locale", "Locale", "Default, or fr-FR", &o.locale, |s| &mut s.manage.options.locale)))
+        .child(named("Permissions", ui.menu("opt-perm", "Permissions", policy, policies, |s, id| s.manage.options.permissions = ["grant", "deny"].into_iter().find(|v| *v == id))))
+        .child(named("adb", ui.menu("opt-adb", "adb", bridge, bridges, |s, id| s.manage.options.adb = adb::Mode::named(id))))
+        .child(named("Fresh data", ui.switch(o.fresh)).key("opt-fresh").role("switch").label("Fresh data").checked(o.fresh).focusable(true)
+            .radius(radius::MD).hover(ui.t.hover).press(ui.t.press).on_press(|s: &mut State| s.manage.options.fresh = !s.manage.options.fresh));
+    if o.fresh { c = c.child(ui.error("fresh-hint", "The next launch erases the app’s data.").px(space::S2)); }
     c
 }
 
@@ -547,6 +550,7 @@ pub fn scene(s: &mut State, name: &str) {
             s.apk = Some("/apks/ComposeApp-debug.apk".into());
             s.note = Some(Err("ComposeApp-debug.apk: --device: unknown device: galaxy-s26 (phone, foldable, tablet, desktop, tv, watch, wear, watch-small, watch-large, auto, galaxy-s25, galaxy-s25-plus, galaxy-s25-ultra, galaxy-a56, pixel-10-pro-fold, galaxy-z-fold7, galaxy-z-flip7, galaxy-z-trifold, or WxH[@density] in dp, or WxHpx@Ndpi)".into()));
         }
+        "recent" => {}
         _ => {
             s.tab = Tab::App;
             shown(s);

@@ -9,6 +9,7 @@ use rune::tok::{self, type_};
 use rune::{Cx, El, LiveRev, SharedWindowSpec, Tx, Waker, WindowHandle, WindowPlacement, canvas_with_live, col, row, text};
 
 use crate::model::State;
+use crate::ui::Ui;
 use crate::view::{BORDER, chip, device, waiting};
 
 pub const KEY: &str = "screen";
@@ -54,6 +55,7 @@ pub fn seen(s: &mut State, own: bool, visible: bool) {
     if own { s.detached.hidden = !visible; }
     else if s.detached.console_hidden == visible { s.detached.console_hidden = !visible; crate::debug::sync(s); }
     look(s);
+    if !own { s.sync_stage(); }
 }
 
 fn look(s: &mut State) {
@@ -118,7 +120,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(dark);
     let [w, h] = cx.layout_size("own").unwrap_or([MIN.0, MIN.1]);
     let fit = ((w - 2.0 * BORDER - 16.0).max(80.0), (h - 2.0 * BORDER - 16.0).max(80.0));
-    let screen = device(s, t, dark, fit).unwrap_or_else(|| waiting(s, t, w - 32.0));
+    let screen = s.selected.and_then(|p| device(s, Ui { t, dark }, s.phone(p)?, fit)).unwrap_or_else(|| waiting(s, t, w - 32.0));
     let go = |key: &str, label: &str, cmd: &'static str| chip(t, dark, key.into(), label, false, move |s| s.send(cmd));
     let mut c = col().w_full().h_full().fill(t.bg)
         .child(canvas_with_live(&s.detached.frames, |_, _, shape| shape).absolute(0.0, 0.0).size(1.0, 1.0).a11y_hidden())

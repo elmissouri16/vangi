@@ -38,10 +38,10 @@ impl Debug {
 
 /// Opens what the part on show needs and closes the rest. To be called when any of what it looks at changes.
 pub fn sync(s: &mut State) {
-    let on = s.visible && s.detached.console() && s.tab == Tab::Debug && s.current().is_some();
+    let on = s.visible && s.detached.console() && s.on_show(Tab::Debug) && s.current().is_some();
     let part = s.debug.part;
     log::sync(s, on && part == Part::Log && s.debug.log.past.is_none());
-    if s.tab == Tab::Debug && !std::mem::replace(&mut s.debug.zone_asked, true) {
+    if s.on_show(Tab::Debug) && !std::mem::replace(&mut s.debug.zone_asked, true) {
         s.background(|_| std::process::Command::new("/bin/date").arg("+%z").output().ok().and_then(|o| zone(&String::from_utf8_lossy(&o.stdout))),
             |s, z| { s.debug.zone = z.unwrap_or(0); true });
     }

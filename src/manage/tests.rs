@@ -12,7 +12,7 @@ use super::*;
 use crate::ctl::{Backend, Live};
 use crate::mock::Mock;
 use crate::model::Shot;
-use crate::tests::{Real, app, scratch, tap, tap_low, until};
+use crate::tests::{Real, app, pick, scratch, tap, tap_low, until};
 
 const PKG: &str = "dev.apksim.composeapp";
 
@@ -85,14 +85,14 @@ fn options_are_folded_away_become_flags_before_the_apk_and_fresh_data_is_for_one
     rt.state.apk = Some("/apks/app.apk".into());
     tap(&mut rt, "launch");
     assert_eq!(launches(&mock), ["apksim --control auto --adb auto /apks/app.apk"], "nothing asked for: only what makes it reachable");
-    assert!(rt.find("opt-dev-tablet").is_none());
+    assert!(rt.find("opt-dev").is_none());
 
     tap(&mut rt, "options");
-    tap(&mut rt, "opt-dev-tablet");
-    let (x, y) = rt.find("opt-dev-tablet").unwrap();
-    rt.wheel(x, y, -60.0); // the options scroll in a space of their own
-    for _ in 0..30 { rt.frame(1.0 / 60.0); }
-    tap(&mut rt, "opt-theme-dark");
+    pick(&mut rt, "opt-dev", "other");
+    assert!(rt.find("opt-other").is_some(), "a place to type any other");
+    pick(&mut rt, "opt-dev", "tablet");
+    assert!(rt.find("opt-other").is_none());
+    pick(&mut rt, "opt-theme", "dark");
     let o = &mut rt.state.manage.options;
     (o.locale, o.permissions, o.fresh) = (TextEdit::new("fr_fr"), Some("deny"), true);
     tap(&mut rt, "launch");
@@ -129,6 +129,16 @@ fn a_failed_launch_is_explained_in_apksims_own_words() {
     let network = "Exception in thread \"main\" java.lang.IllegalStateException: [apksim] network setup: unknown network profile nope\n\tat dev.apksim.net.Net.configureOptions(Net.java:254)\nstatus 1\n";
     assert_eq!(why(network).as_deref(), Some("network setup: unknown network profile nope"));
     assert_eq!(why("unknown option --nosuchflag\nstatus 2\n").as_deref(), Some("unknown option --nosuchflag"));
+    // Native code that ends it all, as V8 does; the reason is in the middle, and the last line says nothing.
+    let v8 = "\n<--- Last few GCs --->\n\n\n<--- JS stacktrace --->\n\n\n#\n# Fatal javascript OOM in MemoryChunk allocation failed during deserialization.\n#\n\nstatus 133\n";
+    assert_eq!(why(v8).as_deref(), Some("Fatal javascript OOM in MemoryChunk allocation failed during deserialization."));
+    let refused = "[apksim] mprotect(PROT_WRITE|PROT_EXEC) refused in lib/arm64-v8a/libnode.so+0x224e81c (Permission denied): macOS Apple Silicon enforces W^X\n";
+    assert_eq!(why(&format!("{refused}{v8}")).as_deref(), Some("the app runs Node.js inside (libnode.so), in a way macOS does not allow. It cannot run in apksim for now."));
+    assert_eq!(why(&format!("{refused}[apksim] exit 10: the app crashed\nstatus 10\n")).as_deref(), Some("the app crashed"), "it had got by without");
+    let abort = "node[1]: ../src/node_file.cc:1024: Assertion `close' failed.\n[apksim] exit 134: native abort\nstatus 134\n";
+    assert_eq!(why(abort).as_deref(), Some("node[1]: ../src/node_file.cc:1024: Assertion `close' failed."));
+    let old = "[apksim] exit 10: the app crashed (FATAL EXCEPTION above); earlier, lib/arm64-v8a/libcore.so is not in the APK, which has it for armeabi-v7a only: this computer runs arm64-v8a native code\n[apksim] gaps: 3 unshadowed\n[apksim] known gaps in this run: more\nstatus 10\n";
+    assert_eq!(why(old).as_deref(), Some("this build is for armeabi-v7a processors. A Mac needs the arm64-v8a build."));
     assert_eq!(why("status 9\n").as_deref(), Some("apksim ended with status 9"));
     for fine in ["[apksim] control 15:02:38 quit\n[apksim] exit 0: quit command\nstatus 0\n", "status 143\n", ""] { assert_eq!(why(fine), None); }
 }

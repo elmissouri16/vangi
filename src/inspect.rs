@@ -50,7 +50,7 @@ pub fn tick(s: &mut State) {
     // The tree is read when frames come. What recomposes without drawing, or is still being named, sends
     // none. An unchanged tree costs the app nothing.
     let due = s.tree.as_ref().is_some_and(|t| t.extra.pending || t.extra.counting == Switch::On);
-    if s.tab == Tab::Inspect && s.stream.is_some() && due { s.refresh_view(); }
+    if s.on_show(Tab::Inspect) && s.stream.is_some() && due { s.refresh_view(); }
 }
 
 /// Another simulator is selected, or none.
@@ -87,7 +87,7 @@ pub fn tree_changed(s: &mut State) {
 /// Reads the picked element's details if they are on show and not those of the tree's revision. One
 /// read at a time; when it is answered this looks again.
 pub fn sync(s: &mut State) {
-    if s.tab != Tab::Inspect || s.inspect.asking { return; }
+    if !s.on_show(Tab::Inspect) || s.inspect.asking { return; }
     let (Some(port), Some(id), Some(t)) = (s.selected, s.picked.clone(), &s.tree) else { return };
     if s.inspect.detail.as_ref().is_some_and(|d| d.0 == id && d.1 == t.rev) || s.picked_node().is_none() { return; }
     let (rev, density) = (t.rev, t.extra.density);

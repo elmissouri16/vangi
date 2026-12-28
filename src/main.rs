@@ -6,6 +6,7 @@
 
 #![deny(unsafe_code)] // allowed only in ffi.rs
 
+mod beside;
 mod ctl;
 mod debug;
 mod detach;
@@ -164,6 +165,12 @@ fn main() {
             // The screen in its own window: the console, and with `--window screen` that window.
             ("detached", |s| { mocked(s); s.detached.open = true; rune::scene_window(detach::window(s)); }),
             ("detached-skin", |s| { mocked(s); s.send("skin galaxy-s25"); s.detached.open = true; rune::scene_window(detach::window(s)); }),
+            // Several at once, the last of them locked; the same with both sides closed; two, with the launch options open.
+            ("several", |s| { mocked(s); s.show_all(); let _ = s.backend.command(7402, "lock"); s.look_beside(); }),
+            ("several-wide", |s| { mocked(s); s.show_all(); s.select(7401); (s.sidebar, s.panel) = (false, false); }),
+            ("two", |s| { mocked(s); s.show_beside(7401); s.send("skin galaxy-s25"); s.manage.options_open = true; manage::scene(s, "recent"); }),
+            ("no-sidebar", |s| { mocked(s); s.sidebar = false; }),
+            ("no-panel", |s| { mocked(s); s.panel = false; }),
             ("drop", |s| { mocked(s); s.dropping = true; }),
             ("saved", |s| { mocked(s); s.saved = Some(Ok("/Users/me/screenshots/apksim-2026-12-28-101500.png".into())); }),
         ],
@@ -180,7 +187,7 @@ fn main() {
             s
         }, view::view)
     };
-    menu::install(rune::App::new(spec)).on_close(|s, _| manage::closing(s)).on_quit(|s, _| manage::closing(s)).run();
+    menu::install(rune::App::new(spec).titlebar(rune::Titlebar::new(view::BAND))).on_close(|s, _| manage::closing(s)).on_quit(|s, _| manage::closing(s)).run();
 }
 
 #[cfg(test)]

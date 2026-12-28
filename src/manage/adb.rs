@@ -33,7 +33,11 @@ pub enum Mode {
 
 impl Mode {
     pub fn flag(self) -> Option<&'static str> { match self { Mode::Ready => Some("auto"), Mode::Emulator => Some("emulator"), Mode::Off => None } }
+    /// What stands for it in the menu.
+    pub fn named(id: &str) -> Mode { match id { "emulator" => Mode::Emulator, "off" => Mode::Off, _ => Mode::Ready } }
 }
+
+pub const MODES: [(&str, &str); 3] = [("auto", "Ready"), ("emulator", "Emulator"), ("off", "Off")];
 
 /// A simulator that was taken out of the list may only be restarting its app: `adb install` does that.
 const GONE: Duration = Duration::from_secs(10);
@@ -150,7 +154,7 @@ fn port_in(dir: &Path) -> Option<u16> { std::fs::read_to_string(dir.join("adb.po
 
 /// Reads the selected simulator's address and whether it is listed, off the thread.
 pub fn read(s: &mut State) {
-    let Some(i) = s.current().cloned().filter(|_| s.tab == Tab::App && !s.manage.adb.reading) else { return };
+    let Some(i) = s.current().cloned().filter(|_| s.on_show(Tab::App) && !s.manage.adb.reading) else { return };
     s.manage.adb.reading = true;
     let server = s.manage.adb.server;
     s.background(move |_| {

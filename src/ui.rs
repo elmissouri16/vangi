@@ -8,7 +8,10 @@
 //!
 //! A list with no end gets a `pane`: a card that takes the height that is left and scrolls inside.
 //!
-//! The accent colour says "on" and amber says "trouble", and neither says anything else, so what is lit is what matters.
+//! The accent colour says "on" and amber says "trouble", so what is lit is what matters. Only Launch, the one thing
+//! this app is opened for, has the accent as well.
+//!
+//! The sidebar is narrow: there every choice is a `menu`.
 
 use rune::tok::{self, TextStyle, Theme, motion, radius, space, type_};
 use rune::{Icon, icon, Color, El, HasPopup, PopupItem, PopupMenu, Tx, col, el, row, text};
@@ -20,6 +23,12 @@ pub const CONTROL: f32 = 26.0;
 static DOWN: Icon = Icon { name: "down", view: 16.0, body: r#"<path d="m5 6.5 3 3 3-3" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.5"/>"# };
 static RIGHT: Icon = Icon { name: "right", view: 16.0, body: r#"<path d="m6.5 5 3 3-3 3" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.5"/>"# };
 static LEFT: Icon = Icon { name: "left", view: 16.0, body: r#"<path d="m9.5 5-3 3 3 3" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.5"/>"# };
+pub static CLOSE: Icon = Icon { name: "close", view: 16.0, body: r#"<path d="m5 5 6 6m0-6-6 6" stroke-linecap="round" stroke="currentColor" stroke-width="1.5"/>"# };
+pub static POWER: Icon = Icon { name: "power", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.4"><path d="M8 2.75v4.5"/><path d="M5 4.4a4.6 4.6 0 1 0 6 0"/></g>"# };
+/// Two screens side by side; a window with its left part marked, and with its right one.
+pub static BESIDE: Icon = Icon { name: "beside", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="4.5" height="10" rx="1.2"/><rect x="9" y="3" width="4.5" height="10" rx="1.2"/></g>"# };
+pub static LEFT_SIDE: Icon = Icon { name: "left-side", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="3" width="12.5" height="10" rx="2.2"/><path d="M6.25 3v10"/></g>"# };
+pub static RIGHT_SIDE: Icon = Icon { name: "right-side", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="3" width="12.5" height="10" rx="2.2"/><path d="M9.75 3v10"/></g>"# };
 static SEARCH: Icon = Icon { name: "search", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="3.75"/><path d="m10 10 3 3"/></g>"# };
 /// What stands under a name.
 pub const NOTE: TextStyle = TextStyle::new(12.0, 400.0);
@@ -112,7 +121,7 @@ impl Ui {
     }
 
     /// The fill of what can be pressed. The theme's own is a dark grey on a white card.
-    fn raised(self) -> Color { if self.dark { self.t.control_off } else { self.t.control_track } }
+    pub fn raised(self) -> Color { if self.dark { self.t.control_off } else { self.t.control_track } }
 
     /// The arrow of a menu (`down`), or of something folded.
     pub fn arrow(self, down: bool) -> El { icon(if down { &DOWN } else { &RIGHT }, 16.0).color(self.t.text_secondary).a11y_hidden() }
@@ -131,12 +140,16 @@ impl Ui {
 
     /// The same with a line under its name.
     pub fn switch_with(self, key: impl Into<String>, label: &str, sub: Option<El>, on: bool, press: impl Fn(&mut State) + 'static) -> El {
-        let (w, h, knob, inset) = (36.0, 20.0, 16.0, 2.0);
-        let switch = el().size(w, h).radius(h / 2.0).fill(if on { self.accent() } else { self.t.control_off }).motion(motion::SNAPPY).a11y_hidden()
-            .child(el().key("knob").size(knob, knob).absolute(if on { w - knob - inset } else { inset }, inset).radius(knob / 2.0)
-                .fill(self.t.knob).shadow(1.0, 3.0, self.t.knob_shadow));
-        self.row(label, sub, switch).key(key.into()).role("switch").label(label).checked(on).focusable(true)
+        self.row(label, sub, self.switch(on)).key(key.into()).role("switch").label(label).checked(on).focusable(true)
             .hover(self.t.hover).press(self.t.press).on_press(press)
+    }
+
+    /// Only the switch, to stand in a row that is pressed.
+    pub fn switch(self, on: bool) -> El {
+        let (w, h, knob, inset) = (36.0, 20.0, 16.0, 2.0);
+        el().size(w, h).radius(h / 2.0).fill(if on { self.accent() } else { self.t.control_off }).motion(motion::SNAPPY).a11y_hidden()
+            .child(el().key("knob").size(knob, knob).absolute(if on { w - knob - inset } else { inset }, inset).radius(knob / 2.0)
+                .fill(self.t.knob).shadow(1.0, 3.0, self.t.knob_shadow))
     }
 
     /// A few choices side by side: `(key, label)`, and which is on. None is when the value is none of them.
@@ -175,10 +188,16 @@ impl Ui {
     }
 
     /// The button of a `confirm` that goes through with it.
-    pub fn go(self, key: &'static str, label: &str, press: impl Fn(&mut State) + 'static) -> El {
-        el().key(key).role("button").label(label).focusable(true).h(CONTROL).px(space::S3).center().radius(radius::MD).fill(tok::accent(3, self.dark)).press_scale(0.98)
+    pub fn go(self, key: impl Into<String>, label: &str, press: impl Fn(&mut State) + 'static) -> El {
+        el().key(key.into()).role("button").label(label).focusable(true).h(CONTROL).px(space::S3).center().radius(radius::MD).fill(tok::accent(3, self.dark)).press_scale(0.98)
             .child(text(label.to_owned()).font(type_::LABEL).color(Color::BLACK.alpha(0.85)).a11y_hidden())
             .on_press(press)
+    }
+
+    /// A button that is only a glyph, with no ground of its own. `help` says what it does, on hover and to a screen reader.
+    pub fn glyph(self, key: impl Into<String>, glyph: &'static Icon, help: &str, ink: Color, press: impl Fn(&mut State) + 'static) -> El {
+        el().key(key.into()).role("button").label(help).help(help).focusable(true).size(CONTROL, CONTROL).center().radius(radius::MD)
+            .hover(self.t.hover).press(self.t.press).child(icon(glyph, 16.0).color(ink).a11y_hidden()).on_press(press)
     }
 
     /// A button with only an arrow: back, or on.

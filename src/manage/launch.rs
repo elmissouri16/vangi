@@ -94,6 +94,22 @@ pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(
     Ok(())
 }
 
+/// The failures that are about the build or the Mac, in words that say what to do. apksim explains them well, but
+/// in the middle of its output and at length.
+fn cannot_run(said: &str, status: &str) -> Option<String> {
+    let line = |has: &str| said.lines().rev().find(|l| l.contains(has));
+    // `lib/arm64-v8a/libx.so is not in the APK, which has it for armeabi-v7a only: this computer runs arm64-v8a native code`
+    if let Some((_, l)) = line("[apksim] exit ").and_then(|l| l.split_once(" is not in the APK, which has it for ")) {
+        return Some(format!("this build is for {} processors. A Mac needs the arm64-v8a build.", l.split(" only").next().unwrap_or("other")));
+    }
+    // `mprotect(PROT_WRITE|PROT_EXEC) refused in lib/arm64-v8a/libnode.so+0x224e81c (Permission denied): macOS …`. Some
+    // apps get by without that memory, so it counts only when native code ended it all: by a signal, 128 and up.
+    let native = status.parse::<u32>().is_ok_and(|n| n > 128) && line("[apksim] exit ").is_none();
+    let lib = line("(PROT_WRITE|PROT_EXEC) refused in ").filter(|_| native)?.split_once(" refused in ")?.1.split(['+', ' ']).next()?.rsplit('/').next()?;
+    let what = if lib == "libnode.so" { "the app runs Node.js inside" } else { "the app makes code as it runs" };
+    Some(format!("{what} ({lib}), in a way macOS does not allow. It cannot run in apksim for now."))
+}
+
 /// Why apksim ended, from the last lines it printed and its `status N`. `None`: it did not fail.
 pub fn why(output: &str) -> Option<String> {
     let (said, status) = output.trim_end().rsplit_once("status ").map(|(a, b)| (a, b.trim()))?;
@@ -102,15 +118,17 @@ pub fn why(output: &str) -> Option<String> {
     if status == "127" { return Some("apksim was not found. Is it installed?".into()); }
     let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
     let own = |l: &&str| l.strip_prefix("[apksim] ").map(str::to_owned);
+    if let Some(why) = cannot_run(said, status) { return Some(why); }
     // `[apksim] exit 1: the launch failed: REASON` is the last word when there is one.
-    let ended = lines.iter().rev().find_map(|l| Some(l.strip_prefix("[apksim] exit ")?.split_once(": ")?.1.to_owned()));
+    let ended = lines.iter().rev().find_map(|l| Some(l.strip_prefix("[apksim] exit ")?.split_once(": ")?.1.to_owned()))
+        .filter(|l| l != "native abort"); // what was said before it tells why
     let thrown = || lines.iter().rev().find_map(|l| Some(l.strip_prefix("Exception in thread ")?.split_once("\" ")?.1.to_owned()));
-    let noise = |l: &str| l.is_empty() || l.starts_with([' ', '\t']) || l.ends_with(" ms") || l.starts_with("WARNING: ")
-        || ["[apksim] control ", "[apksim] known gaps", "[apksim] saved "].iter().any(|p| l.starts_with(p));
+    let noise = |l: &str| !l.contains(char::is_alphanumeric) || l.starts_with([' ', '\t']) || l.ends_with(" ms") || l.starts_with("WARNING: ")
+        || ["[apksim] control ", "[apksim] known gaps", "[apksim] gaps", "[apksim] saved ", "[apksim] translated ", "[apksim] exit ", "[apksim] loaded ", "<---"].iter().any(|p| l.starts_with(p));
     let last = || lines.iter().rev().find(|l| !noise(l)).map(|l| own(l).unwrap_or_else(|| (*l).to_owned()));
     let mut why = ended.or_else(thrown).or_else(last).unwrap_or_else(|| format!("apksim ended with status {status}"));
     // `java.io.FileNotFoundException: /a.apk (No such file or directory)`: the class says nothing to most people.
-    for p in ["the launch failed: ", "java.io.IOException: ", "java.io.FileNotFoundException: ", "java.lang.IllegalStateException: ", "[apksim] "] {
+    for p in ["the launch failed: ", "java.io.IOException: ", "java.io.FileNotFoundException: ", "java.lang.IllegalStateException: ", "[apksim] ", "# "] {
         if let Some(rest) = why.strip_prefix(p) { why = rest.to_owned(); }
     }
     if why.chars().count() > 400 { why = why.chars().take(400).chain(['…']).collect(); }

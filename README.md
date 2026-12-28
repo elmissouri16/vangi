@@ -6,7 +6,7 @@ A native console for [apksim](https://github.com/aglose/apksim), built with
 It finds running simulators the way `scripts/ctl.py` does (`<state>/tmp/<pid>/control.port`),
 shows the live screen, and drives the instance over its `--control` channel:
 
-- **Simulators**: every running instance; pick one, or quit it. Launch an APK with options (device, appearance, locale,
+- **Simulators**: every running instance; pick one, show several side by side, or quit one. Launch an APK with options (device, appearance, locale,
   permissions, adb, fresh data), or again from the recent ones.
 - **Device**: appearance, device or custom size, frame, text size, language, time zone, network, permissions, memory warnings, process death.
 - **App**: the app and what it has stored, who is in control of the simulator, and adb.
@@ -43,6 +43,12 @@ cargo run -- --scene device --script shots/steps.json --tree tree.json
 The pointer is a finger: click to tap, hold to long-press, drag to scroll. The wheel or trackpad scrolls too. Click the screen once to give it keyboard focus,
 then type (Esc is Back). **Pick** turns a click into "select the element under it" in the Inspector tab.
 
+**Several at once:** the two-screens button on a simulator's row shows it beside the others, and **Show All** shows every one, all live.
+The controls are for the marked one; click another screen to work with it. The × under a screen takes it away and leaves it running.
+A simulator launched here joins the others while there are fewer than four.
+
+Both sides close, with the buttons at the top, and the screens take their room.
+
 **Detach** moves the screen into a window of its own, to keep beside an editor while the console is covered or minimised.
 **Bring It Back**, or closing that window, returns it. Closing the console closes both; the simulators go on.
 
@@ -57,6 +63,8 @@ Pinch on the trackpad for two fingers, or drag with Option held: the second fing
 | Cmd+R | Restart the app |
 | Cmd+Shift+] and [ | Next, previous simulator |
 | Cmd+Shift+D | Screen in its own window, and back |
+| Cmd+Shift+A | All simulators at once |
+| Cmd+Option+S, Cmd+Option+I | Sidebar, controls |
 | Cmd+1 to 5 | Tabs |
 
 When a simulator stops answering, its last picture is covered and input is not sent. It goes on by itself when the simulator does.

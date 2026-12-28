@@ -7,7 +7,7 @@ use rune::Runtime;
 use super::*;
 use crate::mock::Mock;
 use crate::model::Shot;
-use crate::tests::{Real, app, scratch, tap};
+use crate::tests::{Real, app, pick, scratch, tap};
 
 /// An adb server with somebody's phone on it. What it was asked, and what else is listed.
 #[derive(Clone, Default)]
@@ -241,11 +241,9 @@ fn how_the_next_one_is_launched_is_among_the_options() {
     let (mut rt, mock) = app();
     rt.state.apk = Some("/apks/app.apk".into());
     tap(&mut rt, "options");
-    let (x, y) = rt.find("opt-dev-tablet").unwrap();
-    rt.wheel(x, y, -2000.0);
-    for _ in 0..30 { rt.frame(1.0 / 60.0); }
-    for (key, want) in [("opt-adb-emulator", "--adb emulator "), ("opt-adb-off", ""), ("opt-adb-auto", "--adb auto ")] {
-        tap(&mut rt, key);
+    for (id, want) in [("emulator", "--adb emulator "), ("off", ""), ("auto", "--adb auto ")] {
+        for _ in 0..30 { rt.frame(1.0 / 60.0); } // the note under Launch moves it
+        pick(&mut rt, "opt-adb", id);
         tap(&mut rt, "launch");
         assert_eq!(mock.sent().iter().rfind(|c| c.starts_with("apksim ")).unwrap(), &format!("apksim --control auto {want}/apks/app.apk"));
     }

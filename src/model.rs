@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use rune::{FileDialogOptions, Key, KeyEvent, NativeSurface, Pixels, TextEdit, Tx, Waker};
 use serde_json::Value;
 
+use crate::beside::{Kept, Phone};
 use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::{Feed, Link};
 use crate::queue::{Job, Kind, Queue};
@@ -35,6 +36,7 @@ impl Shot {
         rgba.hash(&mut hasher);
         Shot { w, h, rgba, hash: hasher.finish() }
     }
+    pub fn picture(self) -> (Picture, u32, u32) { (Picture::Still(Pixels::from_rgba(self.w, self.h, self.rgba)), self.w, self.h) }
 }
 
 /// The screen as shown: a screenshot, or the surface the instance's frames arrive in.
@@ -180,6 +182,13 @@ pub struct Dev {
 pub const NO_RADIO: &str = "Wi-Fi and mobile data are off";
 
 impl Dev {
+    /// These settings read after `old`, with what is only known from having been done here.
+    pub(crate) fn over(self, old: &Dev) -> Dev {
+        // apksim counts the bare `timezone` as a write, and refuses it while another program is in control.
+        let zone = self.zone.or_else(|| old.zone.clone().filter(|_| self.lease.as_deref() == Some("busy")));
+        Dev { anim: old.anim.clone(), rebuilt: old.rebuilt.clone(), memory: old.memory.clone(), zone, ..self }
+    }
+
     /// `network` answers `network: live, 3g (rtt 300 ms, ...); ...; wifi on, ...; mobile data off`, or
     /// `network: off (no --network option); ...` until conditions are first set.
     pub(crate) fn read_network(&mut self, raw: &str) {
@@ -276,6 +285,8 @@ pub enum Msg {
     StreamEnd(Arc<Link>, String),
     /// What `ui at X Y` found: the node's id and its ancestors, outermost first.
     At(u16, Result<(String, Vec<String>), String>),
+    /// The settings of one on the stage that is not selected, and its screen if that is not streamed.
+    Beside(u16, Option<Dev>, Option<Result<Shot, String>>),
     /// The devices an instance can be, by name.
     Presets(u16, Result<String, String>),
     /// What `background` was asked to do with its answer. True when the view has something new to show.
@@ -308,8 +319,6 @@ const TREE_SECS: (f64, f64) = (0.25, 1.0);
 pub(crate) struct Stream { pub(crate) link: Arc<Link>, pub(crate) live: bool }
 impl Drop for Stream { fn drop(&mut self) { self.link.stop(); } }
 
-type Stash = (Option<(Picture, u32, u32)>, u64, Option<Tree>, Dev);
-
 pub struct State {
     pub backend: Arc<dyn Backend>,
     pub inbox: Arc<Mutex<Vec<Msg>>>,
@@ -331,8 +340,13 @@ pub struct State {
     pub picked: Option<String>,
     pub shot: Option<(Picture, u32, u32)>,
     pub shot_hash: u64,
-    /// Each other instance's last frame, tree and settings, so switching back shows something at once.
-    pub stash: HashMap<u16, Stash>,
+    /// What is kept of each other instance.
+    pub stash: HashMap<u16, Kept>,
+    /// The instances on the stage, from left to right. The selected one is always among them.
+    pub stage: Vec<u16>,
+    /// Whether the simulators on the left and the controls on the right are open.
+    pub sidebar: bool,
+    pub panel: bool,
     pub log: Vec<LogLine>,
     /// A click on the screen selects the node under it (`ui at`) instead of tapping.
     pub pick_mode: bool,
@@ -396,7 +410,7 @@ impl Default for State {
             backend: Arc::new(Live::new()), inbox: Default::default(), waker: None, sync: false, auto: true, next_poll: 0.0,
             instances: vec![], selected: None, apk: None, note: None, tab: Tab::Device,
             dev: Dev::default(), tree: None, collapsed: HashSet::new(), picked: None, shot: None, shot_hash: 0,
-            stash: HashMap::new(), log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
+            stash: HashMap::new(), stage: vec![], sidebar: true, panel: true, log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
@@ -405,6 +419,13 @@ impl Default for State {
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
     }
+}
+
+/// A point `(x, y)` in a view of size `(w, h)` points, in the pixels of the screen it shows.
+fn point((sw, sh): (u32, u32), (x, y): (f32, f32), (w, h): (f32, f32)) -> Option<(i32, i32)> {
+    if w <= 0.0 || h <= 0.0 { return None; }
+    let px = |v: f32, span: f32, size: u32| (v / span * size as f32).round().clamp(0.0, size as f32 - 1.0) as i32;
+    Some((px(x, w, sw), px(y, h, sh)))
 }
 
 /// What a key press means to the device, as control commands (empty: not forwarded). Names are
@@ -449,7 +470,7 @@ pub fn key_commands(k: &KeyEvent) -> Vec<String> {
 /// command without its argument (`appearance` toggles, `memory` sends a warning).
 const READS: [&str; 6] = ["info", "network", "permission", "timezone", "skin", "claim status"];
 
-fn read_info(b: &dyn Backend, port: u16) -> Option<Dev> {
+pub(crate) fn read_info(b: &dyn Backend, port: u16) -> Option<Dev> {
     let [info, network, permission, zone, skin, lease] = <[_; 6]>::try_from(b.ask(port, &READS)).ok()?;
     let mut dev = parse_info(&info.ok()?)?;
     dev.lease = lease.ok();
@@ -479,7 +500,7 @@ fn answered(job: Job, res: Result<String, String>) -> Option<Msg> {
 
 impl State {
     /// Runs `f` against the backend, on a worker thread (or inline when `sync`), then applies its message.
-    fn post(&mut self, f: impl FnOnce(&dyn Backend) -> Msg + Send + 'static) {
+    pub(crate) fn post(&mut self, f: impl FnOnce(&dyn Backend) -> Msg + Send + 'static) {
         if self.sync {
             let msg = f(&*self.backend);
             self.apply(msg);
@@ -536,9 +557,14 @@ impl State {
         // Behind the lock or home screen an instance draws nothing, not even for a new watcher.
         if self.sync || !self.watched || self.stream.is_some() || self.dev.behind.is_some() || self.trouble.is_some() || self.now < self.stream_retry { return; }
         let Some(inst) = self.current().cloned() else { return };
+        self.stream = Some(self.open_stream(&inst));
+    }
+
+    pub(crate) fn open_stream(&self, inst: &Instance) -> Stream {
+        let inst = inst.clone();
         let link = Arc::new(Link::default());
         let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone(), frames: self.detached.frames.clone() };
-        self.stream = Some(Stream { link: link.clone(), live: false });
+        let stream = Stream { link: link.clone(), live: false };
         let backend = self.backend.clone();
         std::thread::spawn(move || {
             let Err(mut e) = backend.watch(&inst, &feed) else { return };
@@ -549,7 +575,16 @@ impl State {
             if !backend.running(&inst) { e.clear(); }
             feed.send(Msg::StreamEnd(link, e));
         });
+        stream
     }
+
+    /// The one beside the selected one whose stream this is.
+    fn kept_of(&mut self, link: &Arc<Link>) -> Option<(u16, &mut Kept)> {
+        self.stash.iter_mut().find(|(_, k)| k.stream.as_ref().is_some_and(|s| Arc::ptr_eq(&s.link, link))).map(|(p, k)| (*p, k))
+    }
+
+    /// Whether this tab can be seen, so that what it shows has to be read.
+    pub fn on_show(&self, tab: Tab) -> bool { self.panel && self.tab == tab }
 
     fn is_mine(&self, link: &Arc<Link>) -> bool { self.stream.as_ref().is_some_and(|s| Arc::ptr_eq(&s.link, link)) }
 
@@ -564,6 +599,7 @@ impl State {
             self.visible = visible;
             if visible { self.next_poll = 0.0; }
             crate::debug::sync(self);
+            self.sync_stage();
         }
     }
 
@@ -601,9 +637,7 @@ impl State {
 
     /// Takes on settings read from the selected instance. True when they are news.
     fn set_dev(&mut self, dev: Dev) -> bool {
-        let dev = Dev { anim: self.dev.anim.clone(), rebuilt: self.dev.rebuilt.clone(), memory: self.dev.memory.clone(),
-            // apksim counts the bare `timezone` as a write, and refuses it while another program is in control.
-            zone: dev.zone.or_else(|| self.dev.zone.clone().filter(|_| dev.lease.as_deref() == Some("busy"))), ..dev };
+        let dev = dev.over(&self.dev);
         if dev == self.dev { return false; }
         self.dev = dev;
         self.load_skins();
@@ -621,7 +655,14 @@ impl State {
             self.post(|b| Msg::Skins(b.skins()));
             return; // the picture once they are known
         }
-        let Some(on) = &self.dev.skin else { return };
+        let on = self.dev.skin.clone();
+        self.load_skin(on.as_ref());
+        for skin in self.stash.values().filter_map(|k| k.dev.skin.clone()).collect::<Vec<_>>() { self.load_skin(Some(&skin)); }
+    }
+
+    /// Reads the picture of a skin that is on somewhere, once.
+    pub(crate) fn load_skin(&mut self, on: Option<&Skin>) {
+        let Some(on) = on else { return };
         let (key, turn) = ((on.name.clone(), on.turn), on.turn);
         let Some(info) = self.skins.iter().find(|i| i.name == on.name).cloned() else { return };
         if self.skin_pictures.contains_key(&key) { return; }
@@ -654,8 +695,10 @@ impl State {
 
     /// The skin to draw around the screen as it is now: `None` until its picture is here, and while
     /// the screen on show is from before a turn or a change of device.
-    pub fn skin(&self) -> Option<(&Skin, &Pixels)> {
-        let (on, (_, w, h)) = (self.dev.skin.as_ref()?, self.shot.as_ref()?);
+    pub fn skin(&self) -> Option<(&Skin, &Pixels)> { self.skin_on(self.phone(self.selected?)?) }
+
+    pub(crate) fn skin_on<'a>(&'a self, p: Phone<'a>) -> Option<(&'a Skin, &'a Pixels)> {
+        let (on, (_, w, h)) = (p.dev.skin.as_ref()?, p.shot?);
         let picture = self.skin_pictures.get(&(on.name.clone(), on.turn))?.as_ref()?;
         (on.screen[2..] == [*w, *h]).then_some((on, picture))
     }
@@ -684,22 +727,28 @@ impl State {
         if self.inflight == 0 && std::mem::take(&mut self.refresh_again) { self.refresh_view(); }
     }
 
+    /// Makes this one the selected one. If it is not on the stage it takes the place there of the one that was.
     pub fn select(&mut self, port: u16) {
         if self.selected == Some(port) { return; }
         self.cancel_touch();
-        if let Some(old) = self.selected {
-            self.stash.insert(old, (self.shot.take(), self.shot_hash, self.tree.take(), std::mem::take(&mut self.dev)));
+        if !self.stage.contains(&port) {
+            match self.stage.iter().position(|p| self.selected == Some(*p)) { Some(at) => self.stage[at] = port, None => self.stage.push(port) }
         }
-        self.stream = None;
-        self.stream_retry = 0.0;
+        if let Some(old) = self.selected {
+            // On the stage still, its frames go on.
+            self.stash.insert(old, Kept { shot: self.shot.take(), hash: self.shot_hash, tree: self.tree.take(), dev: std::mem::take(&mut self.dev),
+                stream: self.stream.take(), retry: self.stream_retry, looking: false, trouble: self.trouble.take() });
+        }
         self.selected = Some(port);
-        let (shot, hash, tree, dev) = self.stash.remove(&port).unwrap_or_default();
-        (self.shot, self.shot_hash, self.tree, self.dev) = (shot, hash, tree, dev);
+        let k = self.stash.remove(&port).unwrap_or_default();
+        (self.shot, self.shot_hash, self.tree, self.dev) = (k.shot, k.hash, k.tree, k.dev);
+        (self.stream, self.stream_retry) = (k.stream.filter(|_| self.watched), 0.0);
         self.picked = None;
         // The last one's reads are not waited for: it may be stuck.
         (self.inflight, self.refresh_again, self.looking, self.trouble, self.cut, self.saved) = (0, false, false, None, false, None);
         self.load_skins();
         self.start_stream();
+        self.sync_stage();
         self.refresh_view();
         self.switched();
     }
@@ -751,9 +800,7 @@ impl State {
     /// A point `(x, y)` in the on-screen view of size `(w, h)` points, as device pixels.
     pub fn device_point(&self, (x, y): (f32, f32), (w, h): (f32, f32)) -> Option<(i32, i32)> {
         let (_, sw, sh) = self.shot.as_ref()?;
-        if w <= 0.0 || h <= 0.0 { return None; }
-        let px = |v: f32, span: f32, size: u32| (v / span * size as f32).round().clamp(0.0, size as f32 - 1.0) as i32;
-        Some((px(x, w, *sw), px(y, h, *sh)))
+        point((*sw, *sh), (x, y), (w, h))
     }
 
     /// A press on the screen: a finger goes down there and then, so the app shows its press and times
@@ -797,11 +844,17 @@ impl State {
     /// Wheel or trackpad scroll over the screen, `dy` points (positive moves content down).
     /// Small deltas pile up until they are worth a command.
     pub fn wheel(&mut self, at: (f32, f32), dy: f32, size: (f32, f32)) {
-        let (Some(p), Some((_, sw, _))) = (self.device_point(at, size), self.shot.as_ref()) else { return };
-        self.wheel_acc += dy * (*sw as f32 / size.0.max(1.0)) / WHEEL_UNIT_PX;
-        if self.wheel_acc.abs() < 0.2 { return; }
+        let Some((_, w, h)) = self.shot else { return };
+        if let Some(cmd) = self.wheel_command((w, h), at, dy, size) { self.input(cmd); }
+    }
+
+    /// `px`: the size of the screen in its own pixels.
+    pub(crate) fn wheel_command(&mut self, px: (u32, u32), at: (f32, f32), dy: f32, size: (f32, f32)) -> Option<String> {
+        let p = point(px, at, size)?;
+        self.wheel_acc += dy * (px.0 as f32 / size.0.max(1.0)) / WHEEL_UNIT_PX;
+        if self.wheel_acc.abs() < 0.2 { return None; }
         let amount = std::mem::take(&mut self.wheel_acc);
-        self.input(format!("wheel {} {} {amount:.2}", p.0, p.1));
+        Some(format!("wheel {} {} {amount:.2}", p.0, p.1))
     }
 
     /// Forwards a key typed while the screen has focus. True when it went to the device.
@@ -828,7 +881,15 @@ impl State {
                 let reused: Vec<u16> = self.instances.iter().filter(|o| list.iter().any(|n| n.port == o.port && n.pid != o.pid)).map(|o| o.port).collect();
                 let again = self.selected.filter(|p| reused.contains(p));
                 for p in reused { self.stash.remove(&p); self.presets.remove(&p); self.stream_told.remove(&p); self.queues.remove(&p); }
-                if changed { self.instances = list; self.queues.retain(|p, _| self.instances.iter().any(|i| i.port == *p)); }
+                if changed {
+                    self.instances = list;
+                    let live: HashSet<u16> = self.instances.iter().map(|i| i.port).collect();
+                    self.queues.retain(|p, _| live.contains(p));
+                    self.stash.retain(|p, _| live.contains(p));
+                    self.stage.retain(|p| live.contains(p));
+                    self.stream_told.retain(|p| live.contains(p));
+                    self.presets.retain(|p, _| live.contains(p));
+                }
                 if let Some(p) = again { self.drop_selected(); self.switched(); self.select(p); }
                 if self.instances.is_empty() {
                     let why = self.backend.program().err();
@@ -839,17 +900,15 @@ impl State {
                 match self.selected {
                     Some(p) if !self.instances.iter().any(|i| i.port == p) => {
                         self.drop_selected();
-                        let live: Vec<u16> = self.instances.iter().map(|i| i.port).collect();
-                        self.stash.retain(|p, _| live.contains(p));
-                        self.stream_told.retain(|p| live.contains(p));
-                        self.presets.retain(|p, _| live.contains(p));
                         self.switched();
                     }
                     _ => {}
                 }
                 if self.selected.is_none() {
-                    if let Some(first) = self.instances.first().map(|i| i.port) { self.select(first); }
+                    // One that can be seen already, if there is one.
+                    if let Some(next) = self.stage.first().copied().or(self.instances.first().map(|i| i.port)) { self.select(next); }
                 }
+                if others { self.sync_stage(); }
                 if others { crate::manage::listed(self); }
                 changed
             }
@@ -898,29 +957,41 @@ impl State {
                 // A screenshot that a stream has overtaken is older than what is on screen.
                 let changed = self.selected == Some(port) && self.stream.is_none() && match res {
                     Ok(s) if s.hash == self.shot_hash && self.shot.is_some() => false, // unchanged: keep the texture
-                    Ok(s) => { self.shot_hash = s.hash; self.shot = Some((Picture::Still(Pixels::from_rgba(s.w, s.h, s.rgba)), s.w, s.h)); true }
+                    Ok(s) => { self.shot_hash = s.hash; self.shot = Some(s.picture()); true }
                     Err(e) => self.fault(Some(port), "shot", e),
                 };
                 if self.selected == Some(port) { self.read_done(); }
                 changed
             }
             Msg::Screen(link, surface, w, h) => {
-                if !self.is_mine(&link) { return false; }
+                if !self.is_mine(&link) {
+                    let Some((_, k)) = self.kept_of(&link) else { return false };
+                    if let Some(s) = &mut k.stream { s.live = true; }
+                    (k.hash, k.shot) = (0, Some((Picture::Live(surface), w, h)));
+                    return true;
+                }
                 if let Some(s) = &mut self.stream { s.live = true; }
                 self.shot_hash = 0;
                 self.shot = Some((Picture::Live(surface), w, h));
                 true
             }
             Msg::StreamEnd(link, why) => {
-                if !self.is_mine(&link) { return false; }
+                if !self.is_mine(&link) {
+                    let retry = self.now + STREAM_RETRY_SECS;
+                    let Some((port, k)) = self.kept_of(&link) else { return false };
+                    k.stream = None;
+                    if !why.is_empty() { k.retry = if k.dev.behind.is_some() { 0.0 } else { retry }; }
+                    let locked = k.dev.behind.is_some();
+                    if why.is_empty() { self.refresh_instances(); return false; }
+                    return !locked && self.stream_failed(port, why);
+                }
                 self.stream = None;
                 // It has quit: the list says so.
                 if why.is_empty() { self.refresh_instances(); return false; }
                 self.stream_retry = self.now + STREAM_RETRY_SECS;
                 // Locked before the first frame came: no failure. It is opened again when the app is back.
                 if self.dev.behind.is_some() { self.stream_retry = 0.0; self.refresh_view(); return false; }
-                let told = self.selected.is_some_and(|p| self.backend.trouble(p).is_none() && self.stream_told.insert(p));
-                if told { self.log.push(LogLine { cmd: "surfacewatch".into(), reply: Err(format!("{why}; polling screenshots instead")) }); }
+                let told = self.selected.is_some_and(|p| self.stream_failed(p, why));
                 self.refresh_view();
                 told
             }
@@ -928,7 +999,7 @@ impl State {
                 Ok((id, path)) => {
                     for p in &path { self.collapsed.remove(p); }
                     self.picked = Some(id);
-                    self.tab = Tab::Inspect;
+                    (self.tab, self.panel) = (Tab::Inspect, true);
                     // The node may be newer than the tree on hand.
                     if self.picked_node().is_none() { self.refresh_view(); }
                     crate::inspect::sync(self);
@@ -936,6 +1007,7 @@ impl State {
                 Err(e) => self.log.push(LogLine { cmd: "ui at".into(), reply: Err(e) }),
             } true }
             Msg::At(..) => false,
+            Msg::Beside(port, dev, shot) => self.looked_beside(port, dev, shot),
             Msg::Presets(port, res) => {
                 match res {
                     Ok(r) => { self.presets.insert(port, parse_presets(&r)); }
@@ -960,15 +1032,22 @@ impl State {
                 true
             }
         };
-        let changed = self.check_trouble() | changed;
+        let changed = self.check_trouble() | self.check_beside() | changed;
         let extra = self.log.len().saturating_sub(200);
         self.log.drain(..extra);
         changed
     }
 
+    /// Logs, once for each instance, that its frames do not come. True when it did.
+    fn stream_failed(&mut self, port: u16, why: String) -> bool {
+        let told = self.backend.trouble(port).is_none() && self.stream_told.insert(port);
+        if told { self.log.push(LogLine { cmd: "surfacewatch".into(), reply: Err(format!("{why}; polling screenshots instead")) }); }
+        told
+    }
+
     /// The device profile of a running instance: what it reports, or before that, was launched as.
     pub fn device_of<'a>(&'a self, i: &'a Instance) -> &'a str {
-        let dev = if self.selected == Some(i.port) { Some(&self.dev) } else { self.stash.get(&i.port).map(|s| &s.3) };
+        let dev = if self.selected == Some(i.port) { Some(&self.dev) } else { self.stash.get(&i.port).map(|s| &s.dev) };
         dev.and_then(|d| d.device.as_deref()).unwrap_or(&i.device)
     }
 
@@ -997,12 +1076,14 @@ impl State {
         if !self.auto || !self.visible || now < self.next_poll { return false; }
         self.next_poll = now + 1.0;
         self.refresh_instances();
+        self.sync_stage();
+        self.look_beside();
         // Nothing else is asked of a simulator that does not answer.
         if self.trouble.is_some() { crate::manage::tick(self); return true; }
         if self.stream.is_none() {
             self.start_stream();
             // A covered app stays as it is: one picture will do.
-            let shown = self.watched || self.tab == Tab::Inspect;
+            let shown = self.watched || self.on_show(Tab::Inspect);
             if shown && (self.dev.behind.is_none() || self.shot.is_none()) { self.refresh_view(); }
         }
         crate::inspect::tick(self);
@@ -1020,7 +1101,7 @@ impl State {
             if !s.live || !s.link.dirty() { return None; }
             if now < self.next_tree { return Some(self.next_tree); }
             s.link.clear_dirty();
-            let shown = self.tab == Tab::Inspect || self.picked.is_some();
+            let shown = self.on_show(Tab::Inspect) || self.picked.is_some() && self.panel;
             self.next_tree = now + if shown { TREE_SECS.0 } else { TREE_SECS.1 };
             self.refresh_view();
             return None;

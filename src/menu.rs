@@ -14,12 +14,21 @@ fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut 
 }
 
 /// The same as a click on the tab: what it shows starts to be read.
-fn show(s: &mut State, tab: Tab) {
-    s.tab = tab;
+pub(crate) fn show(s: &mut State, tab: Tab) {
+    (s.tab, s.panel) = (tab, true);
     crate::inspect::sync(s);
     crate::manage::shown(s);
     crate::debug::sync(s);
 }
+
+/// Opens or closes the panel. Closed, nothing is read for it.
+pub fn toggle_panel(s: &mut State) {
+    if !s.panel { return show(s, s.tab); }
+    s.panel = false;
+    crate::debug::sync(s);
+}
+
+pub fn toggle_sidebar(s: &mut State) { s.sidebar = !s.sidebar; }
 
 fn items() -> Vec<MenuItem<State>> {
     vec![
@@ -33,6 +42,10 @@ fn items() -> Vec<MenuItem<State>> {
         MenuItem::separator().menu("Device"),
         item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
         item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
+        item("Sidebar", "View", "sidebar", "mod+alt+s", |s, _| toggle_sidebar(s)),
+        item("Controls", "View", "panel", "mod+alt+i", |s, _| toggle_panel(s)),
+        MenuItem::separator().menu("View"),
+        item("All Simulators at Once", "View", "all", "mod+shift+a", |s, _| if s.stage.len() > 1 { s.show_one() } else { s.show_all() }),
         item("Screen in Its Own Window", "View", "detach", "mod+shift+d", crate::detach::toggle),
         MenuItem::separator().menu("View"),
         item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
