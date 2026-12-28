@@ -9,13 +9,15 @@ use rune::tok::{self, type_};
 use rune::{Cx, El, LiveRev, SharedWindowSpec, Tx, Waker, WindowHandle, WindowPlacement, canvas_with_live, col, row, text};
 
 use crate::model::State;
-use crate::ui::Ui;
-use crate::view::{BORDER, chip, device, waiting};
+use crate::ui::{BACK, CONSOLE, HOME, Ui};
+use crate::view::{BAND, BORDER, device, waiting};
 
 pub const KEY: &str = "screen";
 /// The most the screen takes of a window that opens for the first time, and what is around it there.
 const FIRST: (f32, f32) = (560.0, 680.0);
-const AROUND: (f32, f32) = (2.0 * BORDER + 32.0, 2.0 * BORDER + 76.0);
+/// Between the phone and the window's sides and bottom.
+const EDGE: f32 = 10.0;
+const AROUND: (f32, f32) = (2.0 * (BORDER + EDGE), 2.0 * BORDER + EDGE + BAND);
 
 #[derive(Default)]
 pub struct Detached {
@@ -83,6 +85,7 @@ pub fn window(s: &State) -> SharedWindowSpec<State> {
     let k = (FIRST.0 / w).min(FIRST.1 / h);
     let spec = SharedWindowSpec::new(KEY, "apksim", ((w * k + AROUND.0).max(MIN.0), (h * k + AROUND.1).max(MIN.1)), view)
         .min_size(MIN)
+        .titlebar(rune::Titlebar::new(BAND))
         .poll(crate::poll)
         .on_placement(|s, p, _| { s.detached.place = Some(p); false })
         .on_close(|s, _| closed(s));
@@ -117,23 +120,28 @@ fn closed(s: &mut State) {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let [w, h] = cx.layout_size("own").unwrap_or([MIN.0, MIN.1]);
-    let fit = ((w - 2.0 * BORDER - 16.0).max(80.0), (h - 2.0 * BORDER - 16.0).max(80.0));
-    let screen = s.selected.and_then(|p| device(s, Ui { t, dark }, s.phone(p)?, fit)).unwrap_or_else(|| waiting(s, t, w - 32.0));
-    let go = |key: &str, label: &str, cmd: &'static str| chip(t, dark, key.into(), label, false, move |s| s.send(cmd));
-    let mut c = col().w_full().h_full().fill(t.bg)
+    let ui = Ui { t: tok::theme(dark), dark };
+    let t = ui.t;
+    let [w, h] = cx.layout_size("own").unwrap_or([MIN.0, MIN.1 - BAND]);
+    let fit = ((w - 2.0 * (BORDER + EDGE)).max(80.0), (h - 2.0 * BORDER - EDGE).max(80.0));
+    let screen = s.selected.and_then(|p| device(s, ui, s.phone(p)?, fit)).unwrap_or_else(|| waiting(s, t, w - 32.0));
+    let ink = t.text_secondary;
+    let go = |key: &str, glyph, says: &str, cmd: &'static str| ui.glyph(key, glyph, says, ink, move |s| s.send(cmd));
+    let running = s.current();
+    // Everything but the screen is in the band: the window's own buttons, whose screen it is, and what a phone has keys for.
+    let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(9.0).gap(2.0).center_y().window_drag()
+        .child(text(running.map_or("apksim", |i| &i.apk).to_owned()).key("whose").font(type_::LABEL).color(ink).grow(1.0).shrink().min_w(0.0).truncate_middle())
+        .children(running.map(|_| go("nav-back", &BACK, "Back", "back")))
+        .children(running.map(|_| go("nav-home", &HOME, "Home", "home")))
+        // Brings the console forward, also from the Dock.
+        .child(ui.glyph("console", &CONSOLE, "Show the console", ink, |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.focus_window("main")));
+    let c = col().w_full().h_full().fill(t.bg)
         .child(canvas_with_live(&s.detached.frames, |_, _, shape| shape).absolute(0.0, 0.0).size(1.0, 1.0).a11y_hidden())
-        .child(col().key("own").w_full().grow(1.0).shrink().min_h(0.0).center().child(screen));
-    if s.pick_mode { c = c.child(row().w_full().justify_center().pb(8.0).child(text("Click an element to inspect it").key("hint").font(type_::LABEL).color(t.text_secondary))); }
-    let nav = row().key("nav").w_full().px(8.0).pb(12.0).justify_center().gap(8.0);
-    c.child(if s.current().is_some() { nav.child(go("nav-back", "Back", "back")).child(go("nav-home", "Home", "home")) } else { nav }
-            .child(console(chip(t, dark, "console".into(), "Console", false, |_| {}))))
-        .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| s.open_apks(files))
+        .child(band)
+        .child(col().key("own").w_full().grow(1.0).shrink().min_h(0.0).pb(EDGE).center().child(screen));
+    let hint = s.pick_mode.then(|| row().w_full().justify_center().pb(8.0).child(text("Click an element to inspect it").key("hint").font(type_::LABEL).color(ink)));
+    c.children(hint).on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| s.open_apks(files))
 }
-
-/// Brings the console forward, also from the Dock.
-fn console(chip: El) -> El { chip.on_press(|_: &mut State, tx: &mut Tx| tx.focus_window("main")) }
 
 #[cfg(test)]
 mod tests;

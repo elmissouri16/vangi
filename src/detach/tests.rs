@@ -63,13 +63,13 @@ fn its_own_window_takes_taps_and_keys_and_fits_the_screen_to_its_size() {
     assert!((w / h - 540.0 / 1170.0).abs() < 0.01, "{w}x{h}");
     assert!(h > 640.0, "most of the window: {h}");
     let nav = rt.presented("nav-back").unwrap().0;
-    assert!(nav[1] >= y + h && nav[1] + nav[3] <= 780.0, "the buttons are under it");
+    assert!(nav[1] >= 0.0 && nav[1] + nav[3] <= BAND && y >= BAND, "the buttons are in the band, and the screen is all under it: none lies under the window's own");
     tap(&mut rt, "screen");
     assert!(mock.sent().iter().any(|c| c.starts_with("tap ") || c.starts_with("touch ")), "{:?}", mock.sent());
     tap(&mut rt, "nav-back");
     assert!(mock.sent().contains(&"back".to_owned()));
     let (rt, _) = own((260.0, 320.0));
-    for key in ["screen", "nav-back", "console"] {
+    for key in ["screen", "whose", "nav-back", "console"] {
         let ([x, y, w, h], ..) = rt.presented(key).unwrap();
         assert!(x >= 0.0 && y >= 0.0 && x + w <= 260.0 && y + h <= 320.0, "{key} at {x},{y} {w}x{h}");
     }

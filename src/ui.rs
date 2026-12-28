@@ -29,6 +29,10 @@ pub static POWER: Icon = Icon { name: "power", view: 16.0, body: r#"<g stroke-li
 pub static BESIDE: Icon = Icon { name: "beside", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="4.5" height="10" rx="1.2"/><rect x="9" y="3" width="4.5" height="10" rx="1.2"/></g>"# };
 pub static LEFT_SIDE: Icon = Icon { name: "left-side", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="3" width="12.5" height="10" rx="2.2"/><path d="M6.25 3v10"/></g>"# };
 pub static RIGHT_SIDE: Icon = Icon { name: "right-side", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="3" width="12.5" height="10" rx="2.2"/><path d="M9.75 3v10"/></g>"# };
+pub static BACK: Icon = Icon { name: "back", view: 16.0, body: r#"<path d="M13 8H3.5M7.5 4l-4 4 4 4" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.4"/>"# };
+pub static HOME: Icon = Icon { name: "home", view: 16.0, body: r#"<path d="M2.75 7.5 8 3l5.25 4.5M4.25 6.5V13h7.5V6.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.3"/>"# };
+/// A window behind another.
+pub static CONSOLE: Icon = Icon { name: "console", view: 16.0, body: r#"<g stroke-linejoin="round" stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="6" width="9" height="7.25" rx="1.6"/><path d="M5 6V4.35c0-.9.7-1.6 1.6-1.6h6.05c.9 0 1.6.7 1.6 1.6v4.3c0 .9-.7 1.6-1.6 1.6h-1.9"/></g>"# };
 static SEARCH: Icon = Icon { name: "search", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="3.75"/><path d="m10 10 3 3"/></g>"# };
 /// What stands under a name.
 pub const NOTE: TextStyle = TextStyle::new(12.0, 400.0);
