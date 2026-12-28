@@ -32,8 +32,9 @@ pub struct Detached {
     frames: HashMap<u16, LiveRev>,
     /// Where each simulator's window was, for the next time it opens.
     places: HashMap<u16, WindowPlacement>,
-    /// Nobody can see the console.
+    /// Nobody can see the console; it has been closed.
     console_hidden: bool,
+    console_closed: bool,
     /// The console's clock when it was last read. Each window has its own, and the state goes by this one.
     clock: Option<(f64, Instant)>,
 }
@@ -75,9 +76,23 @@ pub fn seen(s: &mut State, own: Option<u16>, visible: bool) {
         Some(p) => match s.detached.own.iter_mut().find(|o| o.port == p) { Some(o) => &mut o.hidden, None => return },
     };
     if std::mem::replace(hidden, !visible) != visible { return; }
-    if own.is_none() { crate::debug::sync(s); }
+    if own.is_none() {
+        if visible { s.detached.console_closed = false; }
+        crate::debug::sync(s);
+    }
     look(s);
 }
+
+/// The console has been closed. The simulators' own windows stay.
+pub fn console_closed(s: &mut State) {
+    s.cancel_touch();
+    seen(s, None, false);
+    s.detached.console_closed = true;
+    let_go(s);
+}
+
+/// With no window left, control of the simulators is given up, for whoever wants it next.
+fn let_go(s: &mut State) { if s.detached.console_closed && s.detached.own.is_empty() { crate::manage::closing(s); } }
 
 /// Goes by what can be seen now.
 pub fn look(s: &mut State) {
@@ -185,6 +200,7 @@ fn closed(s: &mut State, port: u16) {
     if s.selected == Some(port) { s.cancel_touch(); }
     s.stage.insert(o.at.min(s.stage.len()), port);
     look(s);
+    let_go(s);
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -203,7 +219,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(go("nav-back", &BACK, "Back", "back"))
         .child(go("nav-home", &HOME, "Home", "home"))
         // Brings the console forward, also from the Dock.
-        .child(ui.glyph("console", &CONSOLE, "Show the console", ink, |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.focus_window("main")));
+        .child(ui.glyph("console", &CONSOLE, "Show the console", ink, |_| {}).on_press(|s: &mut State, tx: &mut Tx| crate::tray::console(s, tx)));
     let c = col().w_full().h_full().fill(t.bg)
         .children(s.detached.frames.get(&port).map(|f| canvas_with_live(f, |_, _, shape| shape).absolute(0.0, 0.0).size(1.0, 1.0).a11y_hidden()))
         .child(band)

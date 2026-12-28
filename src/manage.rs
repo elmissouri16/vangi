@@ -72,7 +72,7 @@ pub struct Manage {
     /// Why the last claim or release failed.
     pub claim_error: Option<String>,
     /// The simulators this window holds the lease of.
-    held: Vec<u16>,
+    pub(crate) held: Vec<u16>,
     starting: Vec<Starting>,
     /// What can be done about the last failure.
     offer: Option<rescue::Offer>,
@@ -167,7 +167,13 @@ pub fn press_quit(s: &mut State, pid: u32, port: u16) {
             return;
         }
     }
-    s.manage.leaving.insert(pid, Leaving::Going(now));
+    quit(s, pid, port);
+}
+
+/// Quits a simulator, without asking.
+pub fn quit(s: &mut State, pid: u32, port: u16) {
+    if let Some(Leaving::Going(_)) = s.manage.leaving.get(&pid) { return; }
+    s.manage.leaving.insert(pid, Leaving::Going(Instant::now()));
     s.background(move |b| {
         // The port may have passed to another simulator since the row was drawn.
         if !b.instances().iter().any(|i| i.pid == pid && i.port == port) { return None; }

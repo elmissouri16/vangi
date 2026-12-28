@@ -51,9 +51,14 @@ Both sides close, with the buttons at the top, and the screens take their room.
 
 **Detach**, or with several the arrow beside the ×, moves a simulator into a window of its own, to keep beside an editor while the
 console is covered or minimised. Each can have one, and a window stays on its simulator. Click one and the console's controls and the
-menus are for it. Closing the window, or the blue arrow on its row, brings it back. Closing the console closes them all; the simulators go on.
+menus are for it. Closing the window, or the blue arrow on its row, brings it back. Closing the console leaves these windows open.
 
 Two of the same app are numbered, `app.apk (1)` and `(2)`.
+
+**In the menu bar** a small phone lists what is running: show one, give it its own window, or quit it. It also launches a recent APK or
+one you choose, and takes an APK dropped on it. Closing the console leaves the app there, doing next to nothing; **Show the Console** or
+a click in the Dock brings it back, and Cmd+Q quits. The simulators go on either way. If the icon is missing, the menu bar is full: macOS
+hides what does not fit beside the notch, so remove another icon or quit its app.
 
 Pinch on the trackpad for two fingers, or drag with Option held: the second finger mirrors the first through the middle of the screen.
 

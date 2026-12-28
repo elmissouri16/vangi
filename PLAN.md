@@ -18,11 +18,11 @@ recorded under "Findings" below, not assumed.
 | 3. Better inspector | done |
 | 4. Managing instances | done |
 | 5. Testing and debugging | done |
-| 6. Shipping | done except a tray item, and signing for other Macs |
+| 6. Shipping | done except signing for other Macs |
 | adb | done; not tried with Android Studio or Flutter |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
-menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, giving up control when the window closes,
+menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
 and whether the picture still flickers.
 
 ## Open decisions
@@ -172,10 +172,12 @@ Findings from this phase:
 - [x] A simulator that hangs, refuses or wants a token is covered and comes back by itself; the others go on meanwhile.
 - [x] Control tokens, finding the `apksim` program, menus and shortcuts, saved screenshots, dropped and opened APKs.
 - [x] `rune bundle` metadata and icon: `packaging/README.md`. The app was built and inspected, not opened.
-- [ ] Tray item.
+- [x] Menu bar item (`src/tray.rs`). Closing the console keeps the app and the simulators' own windows; with none of those left it gives up
+      control, holds no stream and only looks for instances once a second. Its menu's commands were run in a real app, not clicked.
 - [ ] Signing and notarising: needs an Apple Developer ID and a bundle id of its own (`dev.rune.apksim-ui` is a placeholder).
 
 38. `touch` ignores extra words, and bare `pinch` answers with a Java exception.
+43. macOS hides menu bar items that do not fit beside the notch, newest first, and tells the app nothing.
 
 ## adb
 

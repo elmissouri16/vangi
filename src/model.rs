@@ -390,6 +390,8 @@ pub struct State {
     pub size_error: Option<String>,
     pub settings: crate::settings::Settings,
     pub detached: crate::detach::Detached,
+    /// The item in the menu bar.
+    pub icon: Option<crate::tray::Icon>,
     /// Which each process is of those running the same app.
     pub(crate) numbers: HashMap<u32, usize>,
     pub inspect: crate::inspect::Inspect,
@@ -417,7 +419,7 @@ impl Default for State {
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
             inspect: Default::default(), manage: Default::default(), debug: Default::default(),
-            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(), numbers: HashMap::new(),
+            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(), numbers: HashMap::new(), icon: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
     }

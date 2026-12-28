@@ -22,6 +22,7 @@ mod settings;
 mod skin;
 mod token;
 mod touch;
+mod tray;
 mod trouble;
 mod ui;
 mod view;
@@ -48,6 +49,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     detach::seen(s, own, tx.window_visible());
     s.tick(now); // sets the clock, and on the slow timer looks for instances
     let changed = s.drain();
+    if changed { tray::sync(s); }
     if let Some(port) = own { detach::name(s, port, tx); }
     if tx.window_visible() {
         if let Some(at) = s.follow(now) { tx.wake_at(at - ahead); }
@@ -204,7 +206,11 @@ fn main() {
             s
         }, view::view)
     };
-    menu::install(rune::App::new(spec).titlebar(rune::Titlebar::new(view::BAND))).on_close(|s, _| manage::closing(s)).on_quit(|s, _| manage::closing(s)).run();
+    // Without the console the app goes on: simulators have windows of their own, and there is the menu bar.
+    let app = menu::install(rune::App::new(spec).titlebar(rune::Titlebar::new(view::BAND))).keep_running()
+        .on_close(|s, _| detach::console_closed(s)).on_quit(|s, _| manage::closing(s));
+    tray::install(&app);
+    app.run();
 }
 
 #[cfg(test)]

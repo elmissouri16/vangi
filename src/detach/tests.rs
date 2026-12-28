@@ -228,3 +228,20 @@ fn a_frame_wakes_the_console_and_the_window_that_shows_it() {
     waker(None, frames.clone())();
     assert_eq!(frames.get(), 3);
 }
+
+#[test]
+fn closing_the_console_leaves_the_windows_and_gives_up_control_with_the_last_of_them() {
+    let (mut rt, mock) = app();
+    rt.state.show_all();
+    rt.update(|s, tx| detach(s, 7401, tx));
+    rt.state.manage.held.push(7400);
+    let released = |m: &Mock| m.sent().contains(&"claim release".to_owned());
+    rt.update(|s, _| console_closed(s));
+    let s = &rt.state;
+    assert!(s.visible && s.in_sight(7401) && !s.in_sight(7400) && !released(&mock));
+    rt.update(|s, _| closed(s, 7401));
+    assert!(!rt.state.visible && released(&mock));
+    assert!(rt.state.stage.contains(&7401), "there when the console is opened again");
+    rt.update(|s, _| seen(s, None, true));
+    assert!(rt.state.visible && rt.state.in_sight(7401));
+}
