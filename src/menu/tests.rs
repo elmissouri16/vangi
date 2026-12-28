@@ -97,3 +97,16 @@ fn real_shipping_token_stream_and_screenshot() {
     drop((s, real)); // quits it
     child.wait().unwrap();
 }
+
+#[test]
+fn apps_in_several_files_open_like_an_apk() {
+    let (mut rt, _) = crate::tests::app();
+    for name in ["a.apks", "b.XAPK", "c.apkm"] {
+        rt.state.apk = None;
+        rt.state.open_apks(&[format!("/x/{name}").into()]);
+        assert!(rt.state.apk.as_ref().is_some_and(|p| p.ends_with(name)), "{name}");
+    }
+    rt.state.apk = None;
+    rt.state.open_apks(&["/x/app.aab".into()]);
+    assert!(rt.state.apk.is_none() && matches!(&rt.state.note, Some(Err(e)) if e.contains("bundletool makes an .apks")), "{:?}", rt.state.note);
+}

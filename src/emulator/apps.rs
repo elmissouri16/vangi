@@ -1,10 +1,14 @@
 //! Opening an APK in a running emulator: installed and started by its own Android, over the adb server that every
 //! emulator registers with. No `adb` program is run while there is a server.
 
+use std::fs::File;
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::archive::{Archive, Entry};
+use super::parts::{self, Device};
 use crate::manage::adb::{shell, transport};
 use crate::manage::data::is_package;
 
@@ -36,9 +40,19 @@ const SOON: Duration = Duration::from_secs(4);
 pub fn open(server: u16, console: u16, apk: &Path, replace: Option<&str>, bare: bool, step: &dyn Fn(Step)) -> Result<(), Refusal> {
     let sh = |line: &str| shell(server, console, line);
     step(Step::Installing);
+    // Before anything is removed for it.
+    let archive = parts::open(apk)?;
+    let set = match &archive {
+        Some(a) => Some((a, parts::choose(a, &Device::read(&sh(Device::ASK)?).ok_or_else(|| "the device does not say what it is".to_owned())?)?)),
+        None => None,
+    };
     if let Some(p) = replace.filter(|p| is_package(p)) { sh(&format!("pm uninstall {p}"))?; }
-    let bytes = install(server, console, apk)?;
-    let package = newest(&sh("pm list packages -f")?, bytes, &sh)?;
+    let sizes = match &set {
+        Some((a, set)) => install_set(server, console, a, &set.apks)?,
+        None => vec![install(server, console, apk)?],
+    };
+    let package = newest(&sh("pm list packages -f")?, &sizes, &sh)?;
+    if let Some((a, set)) = &set { data(server, console, a, &set.data, &package)?; }
     // Google's images for tests leave out what apps draw.
     if bare { sh("setprop debug.hwui.drawing_enabled 1")?; }
     let screen = ["LAUNCHER", "LEANBACK_LAUNCHER"].iter().find_map(|c| {
@@ -61,15 +75,72 @@ pub fn open(server: u16, console: u16, apk: &Path, replace: Option<&str>, bare: 
 
 /// Hands the file to the package manager. Its size, by which the package is known afterwards.
 fn install(server: u16, console: u16, apk: &Path) -> Result<u64, Refusal> {
-    let mut file = std::fs::File::open(apk).map_err(|e| format!("could not read it: {e}"))?;
+    let mut file = File::open(apk).map_err(|e| format!("could not read it: {e}"))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut s = transport(server, console, &format!("exec:cmd package install -r -t -S {size}"), INSTALL)?;
+    package(server, console, &format!("install -r -t -S {size}"), Some(&mut file)).map(|_| size)
+}
+
+/// The same with several files, which Android takes as one app: all of them, or none.
+fn install_set(server: u16, console: u16, a: &Archive, apks: &[&Entry]) -> Result<Vec<u64>, Refusal> {
+    let sizes: Vec<u64> = apks.iter().map(|e| e.size).collect();
+    let said = package(server, console, &format!("install-create -r -t -S {}", sizes.iter().sum::<u64>()), None)?;
+    let id = said.split(['[', ']']).nth(1).filter(|n| n.parse::<u64>().is_ok()).ok_or_else(|| format!("Android would not install it: {}", said.trim()))?;
+    let all = || {
+        for (n, e) in apks.iter().enumerate() {
+            let mut from = a.read(e).map_err(|x| format!("could not read {}: {x}", e.name))?;
+            package(server, console, &format!("install-write -S {} {id} {n}.apk -", e.size), Some(&mut from))?;
+        }
+        package(server, console, &format!("install-commit {id}"), None).map(|_| sizes)
+    };
+    // What was sent of it would stay on the device.
+    all().inspect_err(|_| { shell(server, console, &format!("cmd package install-abandon {id}")).ok(); })
+}
+
+/// Copies an app's large files to where it looks for them. They carry their version in their name, so one that is
+/// there with the same size is the same.
+fn data(server: u16, console: u16, a: &Archive, files: &[&Entry], package: &str) -> Result<(), String> {
+    for e in files {
+        let Some((_, name)) = parts::data_name(e).filter(|x| x.0 == package) else { continue };
+        let to = format!("/sdcard/Android/obb/{package}/{name}");
+        if shell(server, console, &format!("stat -c %s '{to}' 2>/dev/null"))?.trim() == e.size.to_string() { continue; }
+        let sent = a.read(e).and_then(|mut from| push(transport(server, console, "sync:", INSTALL).map_err(std::io::Error::other)?, &mut from, &to));
+        sent.map_err(|x| format!("it is installed, but its file {name} could not be copied: {x}"))?;
+    }
+    Ok(())
+}
+
+/// `adb push`: <https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/SYNC.TXT>
+fn push(mut s: TcpStream, from: &mut dyn Read, to: &str) -> std::io::Result<()> {
+    s.set_write_timeout(Some(Duration::from_secs(60))).ok();
+    let mut b = vec![0; 8 + (64 << 10)];
+    let spec = format!("{to},{}", 0o100_660);
+    let packet = |id: &[u8; 4], n: usize| [&id[..], &(n as u32).to_le_bytes()].concat();
+    s.write_all(&[&packet(b"SEND", spec.len()), spec.as_bytes()].concat())?;
+    loop {
+        let n = from.read(&mut b[8..])?;
+        if n == 0 { break; }
+        b[..8].copy_from_slice(&packet(b"DATA", n));
+        s.write_all(&b[..8 + n])?;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    s.write_all(&packet(b"DONE", now as usize))?;
+    let mut said = [0; 8];
+    s.read_exact(&mut said)?;
+    if said.starts_with(b"OKAY") { return Ok(()); }
+    let mut why = String::new();
+    s.take(u64::from(u32::from_le_bytes([said[4], said[5], said[6], said[7]]))).read_to_string(&mut why)?;
+    Err(std::io::Error::other(why))
+}
+
+/// Runs a command of the package manager, with a file to read if it takes one. What it says when it succeeds.
+fn package(server: u16, console: u16, what: &str, from: Option<&mut dyn Read>) -> Result<String, Refusal> {
+    let mut s = transport(server, console, &format!("exec:cmd package {what}"), INSTALL)?;
     s.set_write_timeout(Some(Duration::from_secs(60))).ok();
     // One that is refused early is no longer read. Then the answer says why.
-    let sent = std::io::copy(&mut file, &mut s).and_then(|_| s.flush());
+    let sent = from.map_or(Ok(0), |f| std::io::copy(f, &mut s)).and_then(|_| s.flush());
     let mut said = String::new();
     let heard = s.read_to_string(&mut said);
-    if said.lines().any(|l| l.trim() == "Success") { return Ok(size); }
+    if said.lines().any(|l| l.trim().starts_with("Success")) { return Ok(said); }
     if let Some(l) = said.lines().find(|l| l.contains("Failure [")) { return Err(refused(l)); }
     let why = said.trim();
     Err(if !why.is_empty() { format!("Android would not install it: {}", why.lines().next_back().unwrap_or(why)) }
@@ -89,7 +160,8 @@ fn refused(line: &str) -> Refusal {
         "INSTALL_FAILED_OLDER_SDK" => ("it needs a newer Android than this device has", None),
         "INSTALL_FAILED_INSUFFICIENT_STORAGE" => ("there is no room left on this device", None),
         "INSTALL_PARSE_FAILED_NO_CERTIFICATES" => ("it is not signed, and Android installs only signed apps", None),
-        "INSTALL_FAILED_MISSING_SPLIT" => ("it is one part of an app that comes in several files, and Android wants all of them", None),
+        "INSTALL_FAILED_MISSING_SPLIT" => ("it is one part of an app that comes in several files, and Android wants all of them: open its .apks, .xapk or .apkm file", None),
+        _ if text.contains("must include a base package") => ("the main part of the app is missing in this file", None),
         "INSTALL_PARSE_FAILED_NOT_APK" => ("this file is not an Android app, or it is damaged", None),
         _ => return Refusal { why: format!("Android would not install it: {}", if text.is_empty() { code } else { text }), replace: None },
     };
@@ -97,7 +169,7 @@ fn refused(line: &str) -> Refusal {
 }
 
 /// Which package has just been installed: Android does not say, but keeps the file as it is.
-fn newest(listed: &str, bytes: u64, sh: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+fn newest(listed: &str, sizes: &[u64], sh: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
     // `package:/data/app/~~x==/com.a-y==/base.apk=com.a`
     let own: Vec<(&str, &str)> = listed.lines().filter_map(|l| l.trim().strip_prefix("package:")?.rsplit_once('='))
         .filter(|(path, p)| path.starts_with("/data/") && !path.contains('\'') && is_package(p)).collect();
@@ -106,7 +178,7 @@ fn newest(listed: &str, bytes: u64, sh: &dyn Fn(&str) -> Result<String, String>)
     said.lines().filter_map(|l| {
         let mut w = l.trim().splitn(3, ' ');
         let (at, size, path) = (w.next()?.parse::<u64>().ok()?, w.next()?.parse::<u64>().ok()?, w.next()?);
-        Some((at, own.iter().find(|o| o.0 == path && size == bytes)?.1))
+        Some((at, own.iter().find(|o| o.0 == path && sizes.contains(&size))?.1))
     }).max_by_key(|x| x.0).map(|x| x.1.to_owned()).ok_or_else(|| "it is installed, but was not found there again".into())
 }
 
@@ -145,8 +217,8 @@ mod tests {
             assert_eq!(line, "stat -c '%Y %s %n' '/data/app/~~x==/com.b-y==/base.apk' '/data/app/~~z==/com.c-q==/base.apk' '/data/app/~~w==/com.d-w==/base.apk'");
             Ok("100 7 /data/app/~~x==/com.b-y==/base.apk\n200 7 /data/app/~~z==/com.c-q==/base.apk\n300 8 /data/app/~~w==/com.d-w==/base.apk\n".into())
         };
-        assert_eq!(newest(list, 7, &sh).unwrap(), "com.c");
-        assert!(newest(list, 9, &sh).is_err() && newest("package:/system/a.apk=com.a", 9, &sh).is_err());
+        assert_eq!(newest(list, &[5, 7], &sh).unwrap(), "com.c");
+        assert!(newest(list, &[9], &sh).is_err() && newest("package:/system/a.apk=com.a", &[9], &sh).is_err());
     }
 
     #[test]

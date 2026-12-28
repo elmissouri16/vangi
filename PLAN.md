@@ -20,7 +20,8 @@ recorded under "Findings" below, not assumed.
 | 5. Testing and debugging | done |
 | 6. Shipping | done except signing for other Macs |
 | adb | done; not tried with Android Studio or Flutter |
-| Google's Android Emulator | done: screen and input, apps, controls; not apps in several files |
+| Google's Android Emulator | done: screen and input, apps, controls |
+| Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -221,6 +222,9 @@ here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the firs
 56. `logcat --uid` follows an app through restarts; `--pid` does not. Old Androids only have the second.
 57. Apps in the background get a new location every 30 minutes.
 58. Typing into the sample app's Compose field loses letters near a paste. A plain `EditText` took 10 ms a key on a busy Mac.
+59. apksim opens `.apks`, `.xapk` and `.apkm` itself, but not a game's `.obb`, and `apksim compat` refuses them. The emulator gets the parts
+    chosen here (`src/emulator/parts.rs`), in one `cmd package` session. The choice agrees with bundletool's own on 17 devices.
+60. A session that fails stays on the device until `install-abandon`.
 
 ## Findings
 

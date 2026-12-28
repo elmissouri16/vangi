@@ -801,7 +801,7 @@ impl State {
         let options = FileDialogOptions {
             title: "Choose an APK".into(),
             directory: self.apk.as_ref().and_then(|p| p.parent()).map(Into::into),
-            filters: vec![("Android app".into(), vec!["apk".into()])],
+            filters: vec![("Android app".into(), ["apk"].into_iter().chain(crate::emulator::parts::KINDS).map(Into::into).collect())],
             confirm_label: Some(if launch { "Launch" } else { "Choose" }.into()),
             ..Default::default()
         };

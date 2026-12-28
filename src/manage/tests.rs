@@ -461,6 +461,46 @@ fn real_manage_lease_across_connections() {
     assert!(live.command(port, "appearance dark").is_ok(), "and the old connections still work");
 }
 
+/// With the folder of the emulator's check (`real_emulator_opens_apps_in_parts`) in `APKSIM_UI_REAL_PARTS`.
+#[test]
+#[ignore = "needs apksim installed, APKSIM_UI_REAL_PARTS, and APKSIM_HOME set to a scratch folder"]
+fn real_manage_opens_apps_in_parts() {
+    let Ok(dir) = std::env::var("APKSIM_UI_REAL_PARTS").map(PathBuf::from) else { return println!("skipped: no parts given") };
+    std::env::var_os("APKSIM_HOME").expect("set APKSIM_HOME to a scratch folder");
+    let mut s = State { backend: Arc::new(Live::new()), auto: false, ..State::default() };
+    s.tab = Tab::App;
+    assert!(s.backend.instances().is_empty(), "a scratch folder with nothing running");
+    let wait = |s: &mut State, what: &str, done: &dyn Fn(&State) -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done(s) {
+            assert!(Instant::now() < end, "never: {what}: {:?}", s.note);
+            std::thread::sleep(Duration::from_millis(100));
+            s.drain();
+            s.refresh_instances();
+            if matches!(s.manage.stored, Some(Err(_))) { shown(s); }
+        }
+    };
+    for file in ["parts.apks", "parts.xapk", "parts.apkm"] {
+        let t = Instant::now();
+        s.open_apks(&[dir.join(file)]);
+        wait(&mut s, file, &|s| matches!(&s.manage.stored, Some(Ok(st)) if st.facts.apk.ends_with(file)) && s.current().is_some_and(|i| i.apk == file));
+        let i = s.current().unwrap().clone();
+        let st = s.manage.stored.clone().unwrap().unwrap();
+        println!("{file}: up after {:?}: {st:?}", t.elapsed());
+        assert_eq!((st.package.as_str(), st.facts.version.as_str()), ("dev.probe.parts", "1.0 (1)"));
+        assert_eq!(st.facts.apk_bytes, Some(fs::metadata(dir.join(file)).unwrap().len()));
+        let (mut tree, end) = (String::new(), Instant::now() + Duration::from_secs(10));
+        while !tree.contains("native: arm64-v8a") { assert!(Instant::now() < end, "{tree}"); tree = s.backend.command(i.port, "ui tree").unwrap_or_default(); }
+        adb::end(&*s.backend.clone(), &i).unwrap();
+        s.manage.stored = None;
+        wait(&mut s, "it is gone", &|s| s.instances.is_empty());
+    }
+    s.open_apks(&[dir.join("arm7.apkm")]);
+    wait(&mut s, "the reason", &|s| matches!(&s.note, Some(Err(_))));
+    println!("arm7.apkm: {:?}", s.note);
+    assert!(matches!(&s.note, Some(Err(e)) if e.contains("armeabi-v7a processors")));
+}
+
 /// Launches with options, reads the App tab, quits from the row, and erases, all in a state folder of its own.
 #[test]
 #[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK, and APKSIM_HOME set to a scratch folder"]

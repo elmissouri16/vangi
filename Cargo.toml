@@ -10,6 +10,7 @@ description = "A native console for apksim, built with Rune"
 rune = { git = "https://github.com/anomalyco/rune", rev = "0d37cf922cfcb891d4fad74a70f79cd95b99cd72", features = ["native-file-dialog"] }
 serde_json = { version = "1", features = ["unbounded_depth"] } # deep Compose trees
 png = "0.17"
+flate2 = "1" # what png unpacks with too
 
 [build-dependencies]
 cc = "1"
@@ -22,5 +23,5 @@ icon = "packaging/apksim-ui.icns"
 category = "public.app-category.developer-tools"
 copyright = "Apache-2.0"
 min_macos = "13.0"
-file_types = ["apk:application/vnd.android.package-archive"]
+file_types = ["apk:application/vnd.android.package-archive", "apks:application/octet-stream", "xapk:application/octet-stream", "apkm:application/octet-stream"]
 formats = ["app"]

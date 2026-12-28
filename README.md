@@ -91,6 +91,17 @@ A fix that keeps the app running for 30 seconds is used at once the next time, u
 Erasing the app's data, and starting it in Google's own simulator (`--engine droidsim`, which needs Google's Android CLI), are
 offered where they may help, and done only after a second click.
 
+## Apps in several files
+
+`.apks` (Google's bundletool, backup apps), `.xapk` (APKPure) and `.apkm` (APKMirror) open like an APK: chosen, dropped, from the recent
+ones, or with **Open With** in Finder. They run in apksim and in Google's Android Emulator.
+
+- **In the emulator** only the parts for that device are installed: its processor, its screen density, its Android version, and all
+  languages. Large data files of games (`.obb`) are copied too, once.
+- **In apksim** those data files are left out, so a game that needs them runs only in the emulator.
+- **Not opened:** loose parts dropped together, `.aab` files (bundletool makes an `.apks` from one), and `.apkm` files from before
+  APKMirror stopped encrypting them.
+
 ## Google's Android Emulator
 
 The virtual devices made with Android Studio or `avdmanager` are listed under **Android Emulator** in the sidebar. A click starts one
@@ -120,7 +131,7 @@ Accented letters are typed as keys. Other scripts and emoji go through the phone
 - **Devices for automated tests** ("ATD" images) have no home screen. They stay blank until an app is opened, and one that was open
   before Android had fully started has to be opened again.
 - **Location:** Android itself gives apps in the background a new place only every half hour.
-- **Not yet:** apps in several files (`.apks`, `.xapk`). The inspector, network conditions and recordings are for apksim's simulators.
+- **Not for it:** the inspector, network conditions and recordings. They are for apksim's simulators.
 
 ## adb
 
@@ -145,7 +156,8 @@ The emulator checks install and erase apps, so they take only the running device
 `-grpc-use-token` and with `dev.apksim.composeapp` open in it: `cargo test -- --ignored --test-threads=1 real_emulator`. They also need
 `APKSIM_UI_REAL_OTHER_KEY`, the same APK signed with another key, and `APKSIM_UI_REAL_ELSEWHERE`, an app that only Android runs.
 `real_emulator_turns_copies_and_is_set` is run by itself, with an app in front that has a plain Android text field (`EditText`): the
-sample app's own search field loses letters typed right after a paste.
+sample app's own search field loses letters typed right after a paste. `real_emulator_opens_apps_in_parts` and
+`real_manage_opens_apps_in_parts` need `APKSIM_UI_REAL_PARTS`, a folder with the files that the first of them lists.
 
 The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

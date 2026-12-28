@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{App, MenuItem, Shortcut, Tx};
 
+use crate::emulator::parts;
 use crate::model::{Shot, State, Tab};
 
 fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut Tx)) -> MenuItem<State> {
@@ -61,7 +62,8 @@ pub fn install(app: App<State>) -> App<State> {
     items().into_iter().fold(app, App::menu_item).on_open_files(|s, files, _| s.open_apks(files))
 }
 
-fn is_apk(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) }
+/// An app, in one file or in several.
+fn is_app(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) || parts::is_kind(p) }
 
 /// `apksim-2026-12-28-140501.png` in UTC, as apksim names its own but for the zone.
 fn name(at: SystemTime) -> String {
@@ -104,10 +106,11 @@ fn write_png(shot: &Shot, dir: &Path) -> Result<PathBuf, String> {
 impl State {
     /// Launches what was opened with the app or dropped on it.
     pub fn open_apks(&mut self, files: &[PathBuf]) {
-        let (apks, other): (Vec<_>, Vec<_>) = files.iter().partition(|f| is_apk(f));
+        let (apks, other): (Vec<_>, Vec<_>) = files.iter().partition(|f| is_app(f));
         for a in &apks { self.apk = Some(a.to_path_buf()); self.launch(); }
         if let (true, Some(f)) = (apks.is_empty(), other.first()) {
-            self.note = Some(Err(format!("Not an APK: {}", f.file_name().unwrap_or_default().to_string_lossy())));
+            let more = if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("aab")) { ". An .aab is for the Play Store; bundletool makes an .apks from it" } else { "" };
+            self.note = Some(Err(format!("Not an APK: {}{more}", f.file_name().unwrap_or_default().to_string_lossy())));
         }
     }
 

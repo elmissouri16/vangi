@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub mod apps;
+pub mod archive;
 pub mod device;
 pub mod fleet;
 pub mod grpc;
 pub mod input;
 pub mod logcat;
+pub mod parts;
 pub mod screen;
 pub mod view;
 pub mod virt;

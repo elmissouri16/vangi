@@ -656,6 +656,57 @@ fn real_emulator_opens_apps() {
     assert!(e.look(port).is_some());
 }
 
+/// `APKSIM_UI_REAL_PARTS` is a folder with one app as `parts.apks`, `parts.xapk` with a data file of 3 MB, `parts.apkm` and
+/// `universal.apks`, without its main part as `half.apkm`, signed with another key as `other-key.apks`, and for another processor as `arm7.apkm`. The app shows what it was installed from.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_opens_apps_in_parts() {
+    let dir = PathBuf::from(std::env::var("APKSIM_UI_REAL_PARTS").expect("set APKSIM_UI_REAL_PARTS"));
+    let (_, port) = real();
+    let adb = crate::manage::adb::server();
+    crate::manage::adb::reach(adb, port).unwrap();
+    let sh = |line: &str| crate::manage::adb::shell(adb, port, line).unwrap();
+    let put = |file: &str, replace: Option<&str>| {
+        let t = Instant::now();
+        let r = apps::open(adb, port, &dir.join(file), replace, true, &|_| {});
+        println!("{file} in {:.1?}: {r:?}", t.elapsed());
+        r
+    };
+    let open = |file: &str| put(file, None);
+    let shown = || sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
+    let has = |all: &[&str]| { let x = shown(); for w in all { assert!(x.contains(w), "{w}: {x}"); } };
+    sh("pm uninstall dev.probe.parts");
+    let r = open("arm7.apkm").unwrap_err();
+    assert!(r.why.contains("processor"), "{r:?}");
+    assert!(!sh("pm list packages").contains("dev.probe.parts"));
+    let same = ["native: arm64-v8a", "hello: Hello", "picture: 144", "config.fr", "extra"];
+    open("parts.apks").unwrap();
+    has(&same);
+    assert!(!shown().contains("later") && !shown().contains("config.xhdpi"));
+    open("parts.apkm").unwrap();
+    has(&same);
+    open("parts.xapk").unwrap();
+    has(&[&same[..], &["main.1.dev.probe.parts.obb=3000000"]].concat());
+    // Again: the data file is there already.
+    let at = || sh("stat -c '%y' /sdcard/Android/obb/dev.probe.parts/main.1.dev.probe.parts.obb");
+    let first = at();
+    open("parts.xapk").unwrap();
+    assert_eq!(at(), first);
+    open("universal.apks").unwrap();
+    has(&["native: arm64-v8a", "splits: none"]);
+    let r = open("other-key.apks").unwrap_err();
+    assert!(r.why.contains("another key") && r.replace.as_deref() == Some("dev.probe.parts"), "{r:?}");
+    put("other-key.apks", r.replace.as_deref()).unwrap();
+    has(&same);
+    // Without its main part it is refused, and what was sent of it does not stay on the device.
+    let half = dir.join("half.apkm");
+    let r = open("half.apkm").unwrap_err();
+    assert!(half.is_file() && r.why.contains("main part"), "{r:?}");
+    let sessions = sh("dumpsys package | sed -n '/^Active install sessions/,/^Historical/p'");
+    assert!(sessions.contains("Active install sessions") && !sessions.contains("Session "), "{sessions}");
+    sh("pm uninstall dev.probe.parts");
+}
+
 /// An app with a plain text field (`EditText`) is in front. Not the sample app: the Compose field in it loses letters
 /// near a paste when they come fast, though Android gets all of them.
 #[test]

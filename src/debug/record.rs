@@ -169,7 +169,7 @@ fn picture(s: &mut State) {
         if part.to_string_lossy().contains(char::is_whitespace) { return Err(format!("temp folder has a space: {}", part.display())); }
         let saved = b.command(port, &format!("{cmd} {}", part.display()))
             .and_then(|r| std::fs::read(&part).map_err(|e| format!("{r}: {e}")))
-            .and_then(|png| put(&folder, &format!("{}-{}", name.trim_end_matches(".apk"), stamp()), "png", &png));
+            .and_then(|png| put(&folder, &format!("{}-{}", name.rsplit_once('.').map_or(&*name, |x| x.0), stamp()), "png", &png));
         std::fs::remove_file(&part).ok();
         saved
     }, |s, _, file| s.debug.record.keep("Picture", file));

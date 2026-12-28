@@ -130,7 +130,7 @@ fn the_native_file_dialog_chooses_the_apk() {
     let (mut rt, _) = app();
     tap(&mut rt, "apk");
     let (_, options) = rt.file_dialog().expect("the dialog opens");
-    assert_eq!(options.filters, [("Android app".to_owned(), vec!["apk".to_owned()])]);
+    assert_eq!(options.filters, [("Android app".to_owned(), vec!["apk".to_owned(), "apks".to_owned(), "xapk".to_owned(), "apkm".to_owned()])]);
     rt.resolve_file_dialog(None).unwrap();
     rt.frame(1.0 / 60.0);
     assert_eq!((&rt.state.apk, &rt.state.note), (&None, &None), "cancelling changes nothing");
