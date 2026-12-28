@@ -12,11 +12,11 @@ mod read;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::tok::{radius, space, type_};
+use rune::{Color, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::model::{Node, State, Tab, Tree};
-use crate::view::{chip, group, heading};
+use crate::ui::{NOTE, Ui};
 use detail::Detail;
 use read::Switch;
 
@@ -208,8 +208,8 @@ fn rows_version(s: &State, tree: &Tree) -> u64 {
 }
 
 /// The Inspector tab, for the selected simulator. It fills the panel and scrolls itself.
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
-    let Some(tree) = &s.tree else { return text("Reading the UI tree…").font(type_::BODY).color(t.text_secondary) };
+pub fn view(s: &State, ui: Ui) -> El {
+    let Some(tree) = &s.tree else { return ui.note("tree-reading", "Reading the UI tree…") };
     let shown = Rc::new(rows(tree, &s.collapsed));
     let picked = picked_index(s);
     let step_in = INDENT / shown.iter().map(|i| tree.nodes[*i as usize].depth).max().unwrap_or(0).max(1) as f32;
@@ -222,19 +222,22 @@ pub fn view(s: &State, t: Theme, dark: bool) -> El {
             Some((_, n)) => emit(&format!("node-{}", n.id)),
             None => emit(&format!("gone-{i}")),
         }, move |s: &State, i| match at(s, &built, i) {
-            Some((at, n)) => node_row(at, n, s, t, dark, step_in),
+            Some((at, n)) => node_row(at, n, s, ui, step_in),
             None => el().h(ROW),
         })
         .virtual_rows_version(rows_version(s, tree)).virtual_row_heights(|_: &State, _| ROW).virtual_row_heights_version(0)
         .reveal_selected(true).virtual_selected_row(selected.as_deref());
 
-    let mut c = col().w_full().h_full().gap(10.0)
-        .child(search_bar(s, t, dark, picked))
-        .child(switches(tree, t, dark))
-        .child(col().w_full().gap(6.0).grow(1.0).shrink().min_h(0.0)
-            .child(heading(t, &format!("UI tree · {}", tree.nodes.len())))
-            .child(col().key("outline").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list)));
-    if let Some(id) = &s.picked { c = c.child(card(s, id, picked.map(|p| (p, &tree.nodes[p as usize])), tree, t, dark)); }
+    let count = text(format!("{} elements", tree.nodes.len())).key("tree-count").font(NOTE).color(ui.t.text_secondary);
+    let side = row().gap(space::S3).center_y().child(count);
+    let side = match compose_menu(tree, ui) { Some(m) => side.child(m), None => side.pr(space::S3) };
+    let mut c = col().w_full().h_full().gap(space::S3)
+        .child(search_bar(s, ui, picked))
+        .child(col().w_full().gap(space::S2).grow(1.0).shrink().min_h(0.0)
+            .child(ui.title("UI tree", Some(side)))
+            .children(compose_says(tree, ui))
+            .child(ui.pane(col().key("outline").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list))));
+    if let Some(id) = &s.picked { c = c.child(card(s, id, picked.map(|p| (p, &tree.nodes[p as usize])), tree, ui)); }
     c
 }
 
@@ -243,116 +246,115 @@ fn at<'a>(s: &'a State, rows: &[u32], i: usize) -> Option<(u32, &'a Node)> {
     Some((at, s.tree.as_ref()?.nodes.get(at as usize)?))
 }
 
-fn search_bar(s: &State, t: Theme, dark: bool, picked: Option<u32>) -> El {
+fn search_bar(s: &State, ui: Ui, picked: Option<u32>) -> El {
     let (n, typed) = (s.inspect.hits.len(), !s.inspect.query.text.trim().is_empty());
-    let mut r = row().w_full().gap(6.0).center_y()
-        .child(row().h(28.0).px(10.0).gap(8.0).grow(1.0).min_w(0.0).center_y().radius(radius::SM).fill(t.control_off)
-            .child(text_input(&s.inspect.query, type_::LABEL).key("search").label("Find in the UI tree").single_line().grow(1.0).color(t.text)
-                .placeholder("Find text, id, tag, class or name", t.text_secondary)
-                .on_edit(|s: &mut State| &mut s.inspect.query)
-                .on_input_change(|s: &mut State, _| search(s))
-                .on_submit(|s: &mut State, _| step(s, false)))
-            .children(typed.then(|| {
-                let says = match picked.and_then(|p| s.inspect.hits.binary_search(&p).ok()) {
-                    _ if n == 0 => "None".to_owned(),
-                    Some(i) => format!("{} of {n}", i + 1),
-                    None => format!("{n} found"),
-                };
-                text(says).key("found").font(type_::LABEL).color(if n == 0 { tok::accent(3, dark) } else { t.text_secondary })
-            }))
-            .on_key_preview(|s: &mut State, k: &KeyEvent, _: &mut Tx| match k.key {
-                Key::Enter if k.mods.shift => { step(s, true); true }
-                Key::Escape if !s.inspect.query.text.is_empty() => { s.inspect.query = TextEdit::default(); search(s); true }
-                _ => false,
-            }));
+    let input = text_input(&s.inspect.query, type_::LABEL).key("search").label("Find in the UI tree").single_line().grow(1.0).color(ui.t.text)
+        .placeholder("Find text, id, tag, class or name", ui.t.text_secondary)
+        .on_edit(|s: &mut State| &mut s.inspect.query)
+        .on_input_change(|s: &mut State, _| search(s))
+        .on_submit(|s: &mut State, _| step(s, false));
+    let found = typed.then(|| {
+        let says = match picked.and_then(|p| s.inspect.hits.binary_search(&p).ok()) {
+            _ if n == 0 => "None".to_owned(),
+            Some(i) => format!("{} of {n}", i + 1),
+            None => format!("{n} found"),
+        };
+        text(says).key("found").font(NOTE).color(if n == 0 { ui.warn() } else { ui.t.text_secondary })
+    });
+    let mut r = row().w_full().gap(6.0).center_y().child(ui.field(true, input, found)
+        .on_key_preview(|s: &mut State, k: &KeyEvent, _: &mut Tx| match k.key {
+            Key::Enter if k.mods.shift => { step(s, true); true }
+            Key::Escape if !s.inspect.query.text.is_empty() => { s.inspect.query = TextEdit::default(); search(s); true }
+            _ => false,
+        }));
     if n > 0 {
-        r = r.child(chip(t, dark, "find-back".into(), "‹", false, |s| step(s, true)))
-            .child(chip(t, dark, "find-next".into(), "›", false, |s| step(s, false)));
+        r = r.child(ui.step("find-back", "The one before", true, |s| step(s, true))).child(ui.step("find-next", "The next one", false, |s| step(s, false)));
     }
     r
 }
 
-fn note(t: Theme, key: &str, says: impl Into<String>) -> El {
-    text(says.into()).key(key.to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary)
+/// Names and counts, each with a tick as the simulator says it is. Nothing when the app can offer neither.
+fn compose_menu(tree: &Tree, ui: Ui) -> Option<El> {
+    let offered = |x: &Switch| matches!(x, Switch::On | Switch::Off);
+    let x = &tree.extra;
+    if x.minified || !offered(&x.names) && !offered(&x.counting) { return None; }
+    Some(ui.menu("compose", "Show", "Compose", move |s| {
+        let mut m = PopupMenu::new();
+        let Some(x) = s.tree.as_ref().map(|t| &t.extra) else { return m };
+        if offered(&x.names) { m = m.item(PopupItem::new("names", "Composable Names").checked(x.names == Switch::On)); }
+        if offered(&x.counting) { m = m.item(PopupItem::new("counts", "Count Recompositions").checked(x.counting == Switch::On)); }
+        if x.counting == Switch::On { m = m.separator().item(PopupItem::new("counts-reset", "Reset Counts")); }
+        m
+    }, |s, id| {
+        let Some(x) = s.tree.as_ref().map(|t| &t.extra) else { return };
+        let turn = |now: &Switch| if *now == Switch::On { "off" } else { "on" };
+        let cmd = match id { "names" => format!("ui names {}", turn(&x.names)), "counts" => format!("ui recompositions {}", turn(&x.counting)), _ => "ui recompositions reset".into() };
+        s.send(cmd);
+    }))
 }
 
-/// Names and counts: each switch as the simulator says it is, and what stands in the way.
-fn switches(tree: &Tree, t: Theme, dark: bool) -> El {
+/// What stands in the way of names and counts, and once they are counted, the busiest.
+fn compose_says(tree: &Tree, ui: Ui) -> Option<El> {
     let x = &tree.extra;
-    if x.names == Switch::Unknown { return el(); }
-    let switch = |key: &str, label: &str, now: &Switch, cmd: &'static str| match now {
-        _ if x.minified => None,
-        Switch::On | Switch::Off => {
-            let on = *now == Switch::On;
-            Some(chip(t, dark, key.into(), label, on, move |s| s.send(format!("{cmd} {}", if on { "off" } else { "on" }))))
-        }
-        Switch::Unknown | Switch::Unavailable(_) => None,
-    };
-    let counting = x.counting == Switch::On;
-    let chips = row().w_full().flex_wrap().gap(6.0)
-        .children(switch("names", "Composable names", &x.names, "ui names"))
-        .children(switch("counts", "Recompositions", &x.counting, "ui recompositions"))
-        .children(counting.then(|| chip(t, dark, "counts-reset".into(), "Reset", false, |s| s.send("ui recompositions reset"))));
-    let mut c = col().w_full().gap(6.0);
-    if !x.minified && (!matches!(x.names, Switch::Unavailable(_)) || !matches!(x.counting, Switch::Unavailable(_))) { c = c.child(chips); }
-
-    if x.minified {
-        return c.child(note(t, "no-names", "A release build: its composables have no names and cannot be counted."));
-    }
+    let note = |key, says: String| Some(ui.note(key, says).pl(space::S3).pr(space::S3));
+    if x.names == Switch::Unknown { return None; }
+    if x.minified { return note("no-names", "A release build: its composables have no names and cannot be counted.".into()); }
+    let mut c = col().w_full().gap(space::S1);
     match (&x.names, &x.counting) {
-        (Switch::Unavailable(_), _) if x.hosts == 0 => return c.child(note(t, "no-names", "No Compose here: there are no composables to name or count.")),
-        (Switch::Unavailable(why), _) => return c.child(note(t, "no-names", format!("This app has no composable names or counts: {why}"))),
-        (_, Switch::Unavailable(_)) => c = c.child(note(t, "no-counts", "Recompositions cannot be counted: that takes Compose 1.9 or later, in a debug build.")),
+        (Switch::Unavailable(_), _) if x.hosts == 0 => return note("no-names", "No Compose here: there are no composables to name or count.".into()),
+        (Switch::Unavailable(why), _) => return note("no-names", format!("This app has no composable names or counts: {why}")),
+        (_, Switch::Unavailable(_)) => c = c.children(note("no-counts", "Recompositions cannot be counted: that takes Compose 1.9 or later, in a debug build.".into())),
         _ => {}
     }
     if x.stale {
-        return c.child(row().w_full().gap(8.0).center_y()
-            .child(note(t, "stale", "This screen was built before the switch. Rebuild it to see names and counts.").grow(1.0).shrink().min_w(0.0))
-            .child(chip(t, dark, "rebuild".into(), "Rebuild", false, |s| s.send("recreate"))));
+        return Some(c.child(row().w_full().pl(space::S3).gap(space::S3).center_y()
+            .child(ui.note("stale", "This screen was built before that was switched on.").grow(1.0).shrink().min_w(0.0))
+            .child(ui.button("rebuild", "Rebuild", |s| s.send("recreate")))));
     }
-    if x.pending { c = c.child(note(t, "pending", "Still reading names…")); }
-    if counting {
-        c = c.child(match x.busiest.and_then(|i| Some((i, x.counts.get(&i)?))) {
-            Some((i, n)) => row().key("busiest").role("button").label("Go to the busiest").focusable(true).h(ROW).gap(6.0).center_y().radius(radius::SM).hover(t.hover)
-                .child(text("Busiest").font(type_::LABEL).color(t.text_secondary))
-                .child(text(n.name.clone()).font(type_::LABEL).color(t.text).shrink().truncate())
-                .child(badge(n.ran, true, dark, t))
-                .on_press(move |s: &mut State| pick(s, i)),
-            None => note(t, "busiest-none", "Nothing has recomposed since counting began."),
-        });
+    if !x.pending && matches!(x.counting, Switch::Off | Switch::Unknown) { return None; }
+    if x.pending { c = c.children(note("pending", "Still reading names…".into())); }
+    if x.counting == Switch::On {
+        c = match x.busiest.and_then(|i| Some((i, x.counts.get(&i)?))) {
+            Some((i, n)) => c.child(row().key("busiest").role("button").label("Go to the busiest").focusable(true).w_full().h(ROW).pl(space::S3).pr(space::S3).gap(6.0).center_y().radius(radius::MD).hover(ui.t.hover)
+                .child(text("Busiest").font(NOTE).color(ui.t.text_secondary))
+                .child(text(n.name.clone()).font(type_::LABEL).color(ui.t.text).grow(1.0).shrink().min_w(0.0).truncate())
+                .child(badge(n.ran, true, ui))
+                .on_press(move |s: &mut State| pick(s, i))),
+            None => c.children(note("busiest-none", "Nothing has recomposed since counting began.".into())),
+        };
     }
-    c
+    Some(c)
 }
 
-fn badge(ran: u64, hot: bool, dark: bool, t: Theme) -> El {
-    let ink = if hot { tok::accent(3, dark) } else { t.text_secondary };
-    el().px(6.0).h(18.0).center().radius(radius::SM).fill(if hot { ink.alpha(0.2) } else { t.control_off })
+fn badge(ran: u64, hot: bool, ui: Ui) -> El {
+    let ink = if hot { ui.warn() } else { ui.t.text_secondary };
+    el().px(6.0).h(18.0).center().radius(radius::SM).fill(if hot { ink.alpha(0.2) } else { ui.t.control_off })
         .child(text(format!("×{ran}")).font(type_::LABEL).color(ink))
 }
 
-fn node_row(at: u32, n: &Node, s: &State, t: Theme, dark: bool, step_in: f32) -> El {
-    let accent = tok::accent(0, dark);
+fn node_row(at: u32, n: &Node, s: &State, ui: Ui, step_in: f32) -> El {
+    let (t, accent) = (ui.t, ui.accent());
     let on = s.picked.as_deref() == Some(n.id.as_str());
     let folded = n.has_kids && s.collapsed.contains(&n.id);
     let hit = s.inspect.hits.binary_search(&at).is_ok();
     let (id, id2) = (n.id.clone(), n.id.clone());
     let chevron = if n.has_kids {
-        text(if folded { "▸" } else { "▾" }).key(format!("fold-{}", n.id)).font(type_::LABEL).color(t.text_secondary).w(12.0)
+        el().key(format!("fold-{}", n.id)).size(16.0, ROW).center().child(ui.arrow(!folded))
             .on_press(move |s: &mut State| { if !s.collapsed.remove(&id2) { s.collapsed.insert(id2.clone()); } })
-    } else { el().w(12.0) };
+    } else { el().w(16.0) };
     let mut r = row().key(format!("node-{}", n.id)).role("button").label(n.title.clone()).checked(on).focusable(true)
-        .w_full().h(ROW).pl(6.0 + (n.depth as f32 * step_in).min(INDENT)).pr(6.0).gap(6.0).center_y().radius(radius::SM)
-        .fill(if on { accent.alpha(0.2) } else if hit { accent.alpha(0.09) } else { Color::TRANSPARENT }).hover(t.hover)
+        .w_full().h(ROW).pl(2.0 + (n.depth as f32 * step_in).min(INDENT)).pr(6.0).gap(space::S1).center_y().radius(radius::MD)
+        .fill(if on { accent.alpha(0.24) } else if hit { accent.alpha(0.1) } else { Color::TRANSPARENT }).hover(t.hover)
         .child(chevron)
         .child(text(n.title.clone()).font(type_::LABEL).color(t.text));
-    r = r.child(text(n.detail.clone()).font(type_::LABEL).color(t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
+    r = r.child(text(n.detail.clone()).font(NOTE).color(t.text_secondary).pl(2.0).grow(1.0).shrink().min_w(0.0).truncate());
     if let Some(x) = s.tree.as_ref().map(|t| &t.extra).filter(|x| !x.counts.is_empty()) {
         let most = x.busiest.and_then(|i| x.counts.get(&i)).map_or(0, |c| c.ran);
         // A folded row answers for everything in it.
         let inside = if folded { s.tree.iter().flat_map(|t| &t.nodes[at as usize + 1..]).take_while(|k| k.depth > n.depth).count() as u32 } else { 0 };
         let ran = if inside as usize > x.counts.len() { x.counts.iter().filter(|(i, _)| (at..=at + inside).contains(i)).map(|c| c.1.ran).max() }
             else { (at..=at + inside).filter_map(|i| x.counts.get(&i)).map(|c| c.ran).max() };
-        if let Some(ran) = ran { r = r.child(badge(ran, ran >= FEW && ran * 2 >= most, dark, t).key(format!("ran-{}", n.id))); }
+        if let Some(ran) = ran { r = r.child(badge(ran, ran >= FEW && ran * 2 >= most, ui).key(format!("ran-{}", n.id))); }
     }
     r.on_press(move |s: &mut State| pick_id(s, id.clone()))
 }
@@ -367,37 +369,38 @@ fn copies(e: El, value: String) -> El {
     })
 }
 
-fn card(s: &State, id: &str, node: Option<(u32, &Node)>, tree: &Tree, t: Theme, dark: bool) -> El {
-    let card = col().key("detail").w_full().padding(12.0).gap(8.0).radius(radius::MD).fill(t.card);
+fn card(s: &State, id: &str, node: Option<(u32, &Node)>, tree: &Tree, ui: Ui) -> El {
+    let t = ui.t;
+    let card = col().key("detail").w_full().radius(radius::LG).fill(t.card).border(1.0, t.card_border);
     let Some((at, n)) = node else {
-        return card.child(note(t, "gone", format!("{id} is no longer on the screen.")));
+        return card.padding(space::S3).child(ui.note("gone", format!("{id} is no longer on the screen.")));
     };
-    let card = card.h_frac(0.46).min_h(0.0);
     let copied = |v: &str| s.inspect.copied.as_deref() == Some(v);
-    let head = row().w_full().gap(8.0).center_y()
-        .child(text(n.title.clone()).font(type_::TITLE).color(t.text).shrink().truncate())
-        .child(copies(el().key("copy-id").px(6.0).h(20.0).center().radius(radius::SM).fill(t.control_off).hover(t.hover)
-            .child(text(if copied(id) { "Copied".to_owned() } else { id.to_owned() }).font(type_::LABEL.mono()).color(t.text_secondary)), id.to_owned()));
-    let mut body = col().w_full().gap(14.0);
+    let head = row().w_full().h(40.0).px(space::S3).gap(space::S2).center_y()
+        .child(text(n.title.clone()).font(type_::TITLE).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(copies(el().key("copy-id").px(space::S2).h(20.0).center().radius(radius::SM).fill(t.control_track).hover(t.hover)
+            .child(text(if copied(id) { "Copied".to_owned() } else { id.to_owned() }).font(NOTE.mono()).color(t.text_secondary)), id.to_owned()));
+    let mut body = col().w_full().padding(space::S3).gap(space::S3);
     if let Some(c) = tree.extra.counts.get(&at) {
-        body = body.child(note(t, "ran", format!("{} ran {} times and was skipped {} since counting began.", c.name, c.ran, c.skipped)));
+        body = body.child(ui.note("ran", format!("{} ran {} times and was skipped {} since counting began.", c.name, c.ran, c.skipped)));
     }
     match s.inspect.detail.as_ref().filter(|d| d.0 == n.id).map(|d| &d.2) {
-        None => body = body.child(note(t, "reading", "Reading…")),
-        Some(Err(e)) => body = body.child(note(t, "detail-failed", e.clone()).color(tok::accent(3, dark))),
+        None => body = body.child(ui.note("reading", "Reading…")),
+        Some(Err(e)) => body = body.child(ui.error("detail-failed", e.clone())),
         Some(Ok(d)) => {
             for (i, sec) in d.sections.iter().enumerate() {
-                let mut list = col().w_full().gap(4.0);
+                if i > 0 { body = body.child(el().key(format!("rule-{i}")).w_full().h(1.0).fill(t.separator).a11y_hidden()); }
+                let mut list = col().key(format!("section-{}", sec.title)).w_full().gap(6.0).child(text(sec.title.clone()).font(type_::LABEL).color(t.text));
                 for (j, (k, v)) in sec.rows.iter().enumerate() {
-                    let value = text(if copied(v) { "Copied".to_owned() } else { v.clone() }).font(type_::LABEL.mono()).color(t.text).w_full().wrap_anywhere().max_lines(6);
-                    list = list.child(row().key(format!("line-{i}-{j}")).w_full().gap(10.0)
-                        .child(text(k.clone()).font(type_::LABEL).color(t.text_secondary).w(92.0).wrap())
+                    let value = text(if copied(v) { "Copied".to_owned() } else { v.clone() }).font(NOTE.mono()).color(t.text).w_full().wrap_anywhere().max_lines(6);
+                    list = list.child(row().key(format!("line-{i}-{j}")).w_full().gap(space::S3)
+                        .child(text(k.clone()).font(NOTE).color(t.text_secondary).w(92.0).wrap())
                         .child(copies(el().key(format!("copy-{i}-{j}")).grow(1.0).shrink().min_w(0.0).radius(radius::SM).hover(t.hover).child(value), v.clone())));
                 }
-                body = body.child(group(t, &sec.title, list).key(format!("section-{}", sec.title)));
+                body = body.child(list);
             }
             if d.no_attributes {
-                body = body.child(row().child(chip(t, dark, "attributes".into(), "Record XML attributes and rebuild", false, |s| {
+                body = body.child(row().child(ui.button("attributes", "Record XML Attributes and Rebuild", |s| {
                     s.send("ui attributes on");
                     s.send("recreate");
                 })));
@@ -405,7 +408,8 @@ fn card(s: &State, id: &str, node: Option<(u32, &Node)>, tree: &Tree, t: Theme, 
         }
     }
     // A new element starts at its top.
-    card.child(head).child(col().key(format!("about-{id}")).w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
+    card.h_frac(0.46).min_h(0.0).child(head).child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
+        .child(col().key(format!("about-{id}")).w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
 #[cfg(test)]

@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::{self, Theme, radius, space, type_};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::model::{Instance, LogLine, Msg, State, Tab};
-use crate::view::{chip, group, heading, kv};
+use crate::ui::{NOTE, Ui};
+use crate::view::{chip, heading};
 
 pub mod adb;
 pub mod data;
@@ -396,37 +397,25 @@ fn claimed(s: &mut State, port: u16, cmd: &str, res: Result<(), String>, now: &s
 }
 
 /// Over every tab while another program holds the simulator: nothing clicked here will work.
-pub fn banner(s: &State, t: Theme, dark: bool) -> Option<El> {
+pub fn banner(s: &State, ui: Ui) -> Option<El> {
     if !busy(s) || s.current().is_none() { return None; }
-    let amber = tok::accent(3, dark);
     let sure = s.manage.takeover == s.selected;
-    let mut c = col().key("busy").w_full().padding(12.0).gap(8.0).radius(radius::MD).fill(amber.alpha(0.14))
-        .child(text("Another program controls this simulator").font(type_::TITLE).color(t.text))
-        .child(text(if sure { "It will be refused from then on, whatever it is in the middle of." } else { "You can look, but clicks, keys and settings from here are refused." })
-            .w_full().wrap().font(type_::LABEL).color(t.text_secondary));
+    let says = if sure { "It will be refused from then on, whatever it is in the middle of." } else { "You can look, but clicks, keys and settings from here are refused." };
     let port = s.selected;
-    c = c.child(if sure {
-        row().gap(6.0).child(chip(t, dark, "takeover-cancel".into(), "Cancel", false, |s| s.manage.takeover = None))
-            .child(solid("takeover-sure", "Take control from it", amber, |s| claim(s, true)))
-    } else { row().child(chip(t, dark, "takeover".into(), "Take over…", false, move |s| s.manage.takeover = port)) });
-    Some(c)
+    let does = if sure {
+        row().gap(space::S2).child(ui.button("takeover-cancel", "Cancel", |s| s.manage.takeover = None)).child(ui.go("takeover-sure", "Take Control", |s| claim(s, true)))
+    } else { row().child(ui.button("takeover", "Take Over…", move |s| s.manage.takeover = port)) };
+    Some(ui.notice("busy", "Another program is in control").child(text(says).w_full().wrap().font(NOTE).color(ui.t.text)).child(does.pt(6.0)))
 }
 
-fn solid(key: &'static str, label: &'static str, fill: Color, press: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).role("button").label(label).focusable(true).h(28.0).px(12.0).center().radius(radius::SM).fill(fill).press_scale(0.98)
-        .child(text(label).font(type_::LABEL).color(Color::WHITE)).on_press(press)
-}
-
-fn control(s: &State, t: Theme, dark: bool) -> El {
-    let (says, does) = match s.dev.lease.as_deref() {
-        Some("owned") => ("You are in control. Other programs can look, but not act.", Some(chip(t, dark, "release".into(), "Release", false, release))),
-        Some("free") => ("Anyone can control it: you, scripts and agents.", Some(chip(t, dark, "claim".into(), "Take control", false, |s| claim(s, false)))),
-        Some("busy") => ("Another program is in control. apksim does not say which.", None), // the banner has the button
-        _ => ("This apksim does not say who is in control.", None),
+fn control(s: &State, ui: Ui) -> El {
+    let (label, says, does) = match s.dev.lease.as_deref() {
+        Some("owned") => ("You are in control", "Other programs can look, but not act", ui.button("release", "Release", release)),
+        Some("free") => ("Open to everyone", "You, scripts and agents can all act", ui.button("claim", "Take Control", |s| claim(s, false))),
+        Some("busy") => ("Another program", "apksim does not say which", el()), // the banner has the button
+        _ => ("Not reported", "This apksim does not say who is in control", el()),
     };
-    let mut c = col().w_full().gap(8.0).child(text(says).key("control").w_full().wrap().font(type_::BODY).color(t.text)).children(does.map(|b| row().child(b)));
-    if let Some(e) = &s.manage.claim_error { c = c.child(text(e.clone()).key("claim-error").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark))); }
-    group(t, "Control", c)
+    ui.section("Control", vec![ui.row(label, Some(ui.note("control", says)), does)], s.manage.claim_error.as_ref().map(|e| ui.error("claim-error", e.clone())))
 }
 
 // ── what the app has stored ────────────────────────────────────────────────
@@ -471,21 +460,31 @@ fn erase(s: &mut State) {
 }
 
 /// The App tab, for the selected simulator.
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
-    let c = col().w_full().gap(18.0);
+pub fn view(s: &State, ui: Ui) -> El {
+    let c = col().w_full().gap(22.0).pb(space::S2);
     let st = match &s.manage.stored {
-        None => return c.child(text("Reading…").font(type_::BODY).color(t.text_secondary)).child(control(s, t, dark)).child(adb::view(s, t, dark)),
-        Some(Err(e)) => return c.child(text(e.clone()).key("stored-error").w_full().wrap().font(type_::BODY).color(tok::accent(3, dark))).child(control(s, t, dark)).child(adb::view(s, t, dark)),
         Some(Ok(st)) => st,
+        other => {
+            let says = match other { Some(Err(e)) => ui.error("stored-error", e.clone()), _ => ui.note("stored-reading", "Reading…") };
+            return c.child(ui.section("App", vec![says.px(space::S2).py(space::S2)], None)).child(control(s, ui)).child(adb::view(s, ui));
+        }
     };
-    let f = &st.facts;
-    let mut about = col().key("facts").w_full().gap(4.0).child(kv(t, "Package", &st.package));
-    let activity = st.activity.strip_prefix(&st.package).unwrap_or(&st.activity);
-    for (k, v) in [("Screen", activity), ("Version", &f.version), ("Android", &f.sdk)] { if !v.is_empty() { about = about.child(kv(t, k, v)); } }
-    about = about.child(kv(t, "APK", &match f.apk_bytes { Some(n) => format!("{} · {}", f.apk, data::human(n)), None => format!("{} · no longer there", f.apk) }));
+    c.child(about(st, ui)).child(control(s, ui)).child(adb::view(s, ui)).child(stored(s, st, ui))
+}
 
-    let mut stored = col().w_full().gap(8.0);
-    if st.slots.is_empty() { stored = stored.child(text("Nothing.").font(type_::BODY).color(t.text_secondary)); }
+fn about(st: &Stored, ui: Ui) -> El {
+    let f = &st.facts;
+    let activity = st.activity.strip_prefix(&st.package).unwrap_or(&st.activity);
+    let mut rows: Vec<El> = [("Package", st.package.as_str()), ("Screen", activity), ("Version", &f.version), ("Android", &f.sdk)].into_iter()
+        .filter(|(_, v)| !v.is_empty()).map(|(k, v)| ui.fact(k, None, v)).collect();
+    let size = f.apk_bytes.map_or_else(|| "No longer there".to_owned(), data::human);
+    rows.push(ui.fact("APK", Some(ui.note("apk-path", f.apk.clone()).wrap_anywhere()), &size));
+    ui.section("App", rows, None).key("facts")
+}
+
+fn stored(s: &State, st: &Stored, ui: Ui) -> El {
+    let mut rows = vec![];
+    if st.slots.is_empty() { rows.push(ui.note("stored-none", "Nothing yet").px(space::S2).py(space::S2)); }
     for slot in &st.slots {
         let name = slot.name.clone();
         let who = match slot.user {
@@ -493,36 +492,25 @@ pub fn view(s: &State, t: Theme, dark: bool) -> El {
             Some(_) => "in use by another simulator",
             None => "not in use",
         };
-        let asked = s.manage.erase.as_ref() == Some(&slot.name);
-        let mut card = col().key(format!("slot-{name}")).w_full().padding(10.0).gap(8.0).radius(radius::MD).fill(t.card)
-            .child(row().w_full().gap(8.0).center_y()
-                .child(col().grow(1.0).shrink().gap(2.0)
-                    .child(text(name.clone()).font(type_::TITLE).color(t.text).truncate())
-                    .child(text(format!("{} · {who}", data::human(slot.bytes))).font(type_::LABEL).color(t.text_secondary)))
-                .children((slot.user.is_none() && !asked).then(|| chip(t, dark, format!("erase-{name}"), "Erase…", false, move |s| {
-                    s.manage.erase = Some(name.clone());
-                    s.manage.erased = None;
-                }))));
-        if asked && slot.user.is_none() {
-            card = card
-                .child(text(format!("This deletes everything {} keeps in {}: its files, databases, preferences and cache, and the shared storage (/sdcard) and system settings that go with them. The APK stays. It cannot be undone.", st.package, slot.name))
-                    .key("erase-what").w_full().wrap().font(type_::LABEL).color(t.text))
-                .child(row().gap(6.0).child(chip(t, dark, "erase-cancel".into(), "Cancel", false, |s| s.manage.erase = None))
-                    .child(solid("erase-sure", "Erase for good", tok::accent(3, dark), erase)));
+        let asked = s.manage.erase.as_ref() == Some(&slot.name) && slot.user.is_none();
+        let erase_it = if slot.user.is_none() && !asked {
+            ui.button(format!("erase-{name}"), "Erase…", move |s| {
+                s.manage.erase = Some(name.clone());
+                s.manage.erased = None;
+            })
+        } else { el() };
+        let mut one = col().key(format!("slot-{}", slot.name)).w_full()
+            .child(ui.row(&slot.name, Some(ui.note(&format!("size-{}", slot.name), format!("{} · {who}", data::human(slot.bytes)))), erase_it));
+        if asked {
+            let says = format!("This deletes everything {} keeps in {}: its files, databases, preferences and cache, and the shared storage (/sdcard) and system settings that go with them. The APK stays. It cannot be undone.", st.package, slot.name);
+            one = one.child(ui.confirm(ui.note("erase-what", says).color(ui.t.text), ui.button("erase-cancel", "Cancel", |s| s.manage.erase = None), ui.go("erase-sure", "Erase for Good", erase)));
         }
-        stored = stored.child(card);
+        rows.push(one);
     }
-    if let Some(r) = &s.manage.erased {
-        let (m, ink) = match r { Ok(m) => (m, t.text_secondary), Err(e) => (e, tok::accent(3, dark)) };
-        stored = stored.child(text(m.clone()).key("erased").w_full().wrap().font(type_::LABEL).color(ink));
-    }
-    if st.slots.iter().any(|x| x.user == Some(st.pid)) {
-        stored = stored.child(text("Data in use cannot be erased here. To start this app clean, launch it with Fresh data.").key("in-use-hint").w_full().wrap().font(type_::LABEL).color(t.text_secondary));
-    }
-    c.child(group(t, "App", about)).child(control(s, t, dark)).child(adb::view(s, t, dark))
-        .child(col().w_full().gap(8.0)
-            .child(row().w_full().center_y().child(heading(t, "Stored data").grow(1.0)).child(chip(t, dark, "stored-again".into(), "Refresh", false, shown)))
-            .child(stored))
+    let mut foot = vec![];
+    if let Some(r) = &s.manage.erased { foot.push(match r { Ok(m) => ui.note("erased", m.clone()), Err(e) => ui.error("erased", e.clone()) }); }
+    if st.slots.iter().any(|x| x.user == Some(st.pid)) { foot.push(ui.note("in-use-hint", "Data in use cannot be erased here. To start this app clean, launch it with Fresh data.")); }
+    ui.section_with("Stored data", Some(ui.button("stored-again", "Refresh", shown)), rows, ui.foot(foot))
 }
 
 // ── the stand-in ───────────────────────────────────────────────────────────

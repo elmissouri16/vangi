@@ -1,11 +1,11 @@
 //! The window: running simulators on the left, the live screen in the middle, and the controls,
 //! UI tree and command log on the right.
 
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::{self, Theme, radius, space, type_};
 use rune::{Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text};
 
-use crate::model::{Picture, State, Tab};
-use crate::ui::Ui;
+use crate::model::{LogLine, Picture, State, Tab};
+use crate::ui::{NOTE, Ui};
 
 const SIDEBAR: f32 = 272.0;
 const PANEL: f32 = 380.0;
@@ -46,10 +46,6 @@ pub(crate) fn plain(permission: &str) -> String {
     let words = permission.rsplit('.').next().unwrap_or(permission).to_lowercase().replace('_', " ");
     let mut c = words.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-pub(crate) fn group(t: Theme, label: &str, body: El) -> El {
-    col().w_full().gap(8.0).child(heading(t, label)).child(body)
 }
 
 // ── sidebar ────────────────────────────────────────────────────────────────
@@ -282,19 +278,19 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
         crate::manage::shown(s);
         crate::debug::sync(s);
     });
-    let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs).children(crate::manage::banner(s, t, dark));
+    let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs).children(crate::manage::banner(s, ui));
     let body = if s.current().is_none() && !(s.tab == Tab::Debug && s.debug.keeps()) {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
             Tab::Device => ("pane-device", crate::settings::view(s, ui)),
-            Tab::App => ("pane-manage", crate::manage::view(s, t, dark)),
-            Tab::Inspect => ("pane-inspect", crate::inspect::view(s, t, dark)),
-            Tab::Debug => ("pane-debug", crate::debug::view(s, t, dark)),
-            Tab::Log => ("pane-log", log(s, t)),
+            Tab::App => ("pane-manage", crate::manage::view(s, ui)),
+            Tab::Inspect => ("pane-inspect", crate::inspect::view(s, ui)),
+            Tab::Debug => ("pane-debug", crate::debug::view(s, ui)),
+            Tab::Log => ("pane-log", log(s, ui)),
         };
-        // These two may be long, so they show only the rows in sight and scroll themselves.
-        if matches!(s.tab, Tab::Inspect | Tab::Debug) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
+        // These may be long, so they show only the rows in sight and scroll themselves.
+        if matches!(s.tab, Tab::Inspect | Tab::Debug | Tab::Log) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
         col().key(key).w_full().child(pane)
     };
     frame
@@ -302,23 +298,26 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-
-pub(crate) fn kv(t: Theme, k: &str, v: &str) -> El {
-    row().w_full().gap(10.0)
-        .child(text(k.to_owned()).font(type_::LABEL).color(t.text_secondary).w(64.0))
-        .child(text(v.to_owned()).font(type_::BODY.mono()).color(t.text).shrink().grow(1.0).wrap())
+/// The Log tab: every command sent, the newest first.
+fn log(s: &State, ui: Ui) -> El {
+    let c = col().w_full().h_full().min_h(0.0).gap(space::S2).child(ui.title("Commands", None));
+    if s.log.is_empty() { return c.child(ui.note("log-none", "What you do here is sent to the simulator as commands. They appear here with its answers.").pl(space::S3)); }
+    let at = |s: &State, i: usize| s.log.len().checked_sub(i + 1);
+    let rows = col().key("log").w_full().virtual_rows(s.log.len(), 34.0,
+        move |s: &State, i| at(s, i).map_or(String::new(), |i| format!("log-{i}")).into(),
+        move |s: &State, i| at(s, i).and_then(|i| s.log.get(i)).map_or_else(el, |l| command(l, i > 0, ui)));
+    c.child(ui.pane(col().key("log-scroll").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)))
 }
 
-fn log(s: &State, t: Theme) -> El {
-    if s.log.is_empty() {
-        return text("Commands you send appear here.").font(type_::BODY).color(t.text_secondary);
-    }
-    let mut c = col().key("log").w_full().gap(8.0);
-    for (i, l) in s.log.iter().enumerate().rev() {
-        let (reply, color) = match &l.reply { Ok(r) => (r.as_str(), t.text_secondary), Err(e) => (e.as_str(), tok::accent(3, true)) };
-        c = c.child(col().key(format!("log-{i}")).w_full().gap(2.0)
-            .child(text(format!("› {}", l.cmd)).font(type_::BODY.mono()).color(t.text).wrap())
-            .child(text(reply.to_owned()).font(type_::LABEL).color(color).wrap()));
-    }
-    c
+/// A short answer stands beside its command, a long one under it.
+fn command(l: &LogLine, line: bool, ui: Ui) -> El {
+    let (reply, ink) = match &l.reply { Ok(r) => (r.as_str(), ui.t.text_secondary), Err(e) => (e.as_str(), ui.warn()) };
+    let beside = l.reply.is_ok() && reply.len() <= 12;
+    let answer = |e: El| e.font(NOTE).color(ink);
+    col().w_full().children(line.then(|| ui.hairline()))
+        .child(col().w_full().min_h(34.0).px(space::S2).py(space::S2).gap(2.0)
+            .child(row().w_full().gap(space::S3).items_start()
+                .child(text(l.cmd.clone()).font(NOTE.mono()).color(ui.t.text).grow(1.0).shrink().min_w(0.0).wrap_anywhere())
+                .children(beside.then(|| answer(text(reply.to_owned())))))
+            .children((!beside).then(|| answer(text(reply.to_owned())).w_full().wrap_anywhere())))
 }

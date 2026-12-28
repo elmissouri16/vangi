@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rune::tok::{self, Theme, type_};
-use rune::{El, Tx, col, row, text};
+use rune::tok::space;
+use rune::{El, Tx, col, el};
 
 use super::launch;
 use crate::ctl::Backend;
 use crate::model::{Instance, State, Tab};
-use crate::view::{chip, group};
+use crate::ui::{NOTE, Ui};
 
 /// How a simulator is launched.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -252,23 +252,19 @@ fn other_slot(s: &State) -> Option<&str> {
 // ── drawing ────────────────────────────────────────────────────────────────
 
 /// The adb part of the App tab.
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
+pub fn view(s: &State, ui: Ui) -> El {
     let a = &s.manage.adb;
-    let say = |key: &'static str, words: String| text(words).key(key).w_full().wrap().font(type_::BODY).color(t.text);
-    let hint = |key: &'static str, words: String| text(words).key(key).w_full().wrap().font(type_::LABEL).color(t.text_secondary);
-    let mut c = col().w_full().gap(8.0);
-    c = match &a.look {
-        None => c.child(hint("adb-reading", "Reading…".into())),
+    let mut foot = vec![];
+    let rows = match &a.look {
+        None => vec![ui.note("adb-reading", "Reading…").px(space::S2).py(space::S2)],
         Some(Look { serial: None, pid, .. }) if a.sure == Some(*pid) => {
-            let mut c = c.child(say("adb-sure", "This quits the app and starts it again. What it has stored stays; what is on its screen does not.".into()));
-            if let Some(slot) = other_slot(s) { c = c.child(hint("adb-slot", format!("It will open other data than now: {slot}, which is free and comes first.")).color(tok::accent(3, dark))); }
-            c.child(row().gap(6.0).child(chip(t, dark, "adb-cancel".into(), "Cancel", false, |s| s.manage.adb.sure = None))
-                .child(super::solid("adb-relaunch-sure", "Quit and relaunch", tok::accent(3, dark), relaunch)))
+            let mut says = col().w_full().gap(space::S1).child(ui.note("adb-sure", "This quits the app and starts it again. What it has stored stays; what is on its screen does not.").color(ui.t.text));
+            if let Some(slot) = other_slot(s) { says = says.child(ui.error("adb-slot", format!("It will open other data than now: {slot}, which is free and comes first."))); }
+            vec![ui.confirm(says, ui.button("adb-cancel", "Cancel", |s| s.manage.adb.sure = None), ui.go("adb-relaunch-sure", "Quit and Relaunch", relaunch))]
         }
         Some(Look { serial: None, pid, .. }) => {
             let pid = *pid;
-            c.child(say("adb-off", "Off. It can only be turned on when a simulator starts.".into()))
-                .child(row().child(chip(t, dark, "adb-relaunch".into(), "Relaunch with adb…", false, move |s| s.manage.adb.sure = Some(pid))))
+            vec![ui.row("Off", Some(ui.note("adb-off", "Needs a relaunch")), ui.button("adb-relaunch", "Relaunch with adb…", move |s| s.manage.adb.sure = Some(pid)))]
         }
         Some(Look { serial: Some(serial), listed, .. }) => {
             let copy = serial.clone();
@@ -280,21 +276,19 @@ pub fn view(s: &State, t: Theme, dark: bool) -> El {
                 Listed::No | Listed::NoServer => "Not connected".into(),
                 Listed::Unknown(e) => e.clone(),
             };
-            let mut tools = row().w_full().flex_wrap().gap(6.0);
-            if !itself(serial) {
-                tools = tools.child(chip(t, dark, "adb-connect".into(), if a.busy { "Wait…" } else if on { "Disconnect" } else { "Connect" }, false, move |s| set(s, !on)));
-            }
-            tools = tools.child(chip(t, dark, "adb-copy".into(), if a.copied { "Copied" } else { "Copy address" }, false, |_| {})
-                .on_press(move |s: &mut State, tx: &mut Tx| { tx.copy(copy.clone()); s.manage.adb.copied = true; }));
-            c.child(row().w_full().gap(8.0).center_y()
-                    .child(text(serial.clone()).key("adb-serial").font(type_::BODY.mono()).color(t.text).selectable(true).grow(1.0).shrink())
-                    .child(text(words).key("adb-state").font(type_::LABEL).color(if on { tok::accent(4, dark) } else { t.text_secondary })))
-                .child(tools)
-                .child(hint("adb-use", format!("adb -s {serial} logcat")))
+            let does = if itself(serial) { el() } else {
+                ui.button("adb-connect", if a.busy { "Wait…" } else if on { "Disconnect" } else { "Connect" }, move |s| set(s, !on))
+            };
+            foot.push(ui.note("adb-use", format!("adb -s {serial} logcat")).font(NOTE.mono()).selectable(true));
+            vec![
+                ui.row(&words, None, does).key("adb-state"),
+                ui.row("Address", Some(ui.note("adb-serial", serial.clone()).font(NOTE.mono()).selectable(true)), ui.button("adb-copy", if a.copied { "Copied" } else { "Copy" }, |_| {})
+                    .on_press(move |s: &mut State, tx: &mut Tx| { tx.copy(copy.clone()); s.manage.adb.copied = true; })),
+            ]
         }
     };
-    if let Some(e) = &a.error { c = c.child(text(e.clone()).key("adb-error").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark))); }
-    group(t, "adb", c)
+    if let Some(e) = &a.error { foot.push(ui.error("adb-error", e.clone())); }
+    ui.section("adb", rows, ui.foot(foot))
 }
 
 #[cfg(test)]

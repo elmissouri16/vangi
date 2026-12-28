@@ -9,11 +9,11 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
+use rune::tok::{self, space, type_};
+use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
 
 use crate::model::{Msg, State};
-use crate::view::{chip, group, heading};
+use crate::ui::{NOTE, Ui};
 
 const BATCH: Duration = Duration::from_millis(200);
 /// Results kept, and the most of one failure's stack.
@@ -269,80 +269,85 @@ pub fn stop(s: &mut State) {
     }
 }
 
-fn outcome(o: &Outcome, i: Option<usize>, open: bool, t: Theme, dark: bool) -> El {
+/// The room for the bar: the panel without its margins and the card's.
+const BAR: f32 = 324.0;
+
+fn outcome(o: &Outcome, i: Option<usize>, open: bool, line: bool, ui: Ui) -> El {
     let name = format!("{}.{}", short(&o.class), o.test);
+    let c = col().w_full().children(line.then(|| ui.hairline()));
     let Some(i) = i else {
-        let mark = if o.how == How::Passed { "✓" } else { "–" };
-        return row().w_full().h(24.0).px(8.0).gap(8.0).center_y()
-            .child(text(mark).font(type_::LABEL).color(if o.how == How::Passed { tok::accent(4, dark) } else { t.text_secondary }).w(12.0))
-            .child(text(name).font(type_::LABEL).color(t.text_secondary).shrink().truncate_middle());
+        let (mark, ink) = if o.how == How::Passed { ("✓", tok::accent(4, ui.dark)) } else { ("–", ui.t.text_secondary) };
+        return c.child(row().w_full().h(30.0).px(space::S2).gap(space::S2).center_y()
+            .child(text(mark).font(type_::LABEL).color(ink).w(12.0))
+            .child(text(name).font(NOTE).color(ui.t.text).shrink().truncate_middle()));
     };
-    let red = tok::accent(3, dark);
-    let mut c = col().w_full().padding(10.0).gap(4.0).radius(radius::MD).fill(red.alpha(0.12))
-        .child(text(name).font(type_::LABEL).color(red).w_full().wrap())
-        .child(text(o.stack.lines().next().unwrap_or("Failed").to_owned()).font(type_::LABEL).color(t.text).w_full().wrap());
-    if open { c = c.child(text(o.stack.lines().skip(1).collect::<Vec<_>>().join("\n").replace('\t', "  ")).key(format!("stack-{i}")).font(type_::LABEL.mono()).color(t.text_secondary).w_full().wrap().selectable(true)); }
-    else { c = c.child(text("Show the stack").font(type_::LABEL).color(t.text_secondary)); }
-    c.on_press(move |s: &mut State| s.debug.runs.open = (s.debug.runs.open != Some(i)).then_some(i))
+    let mut one = col().w_full().px(space::S2).py(space::S2).gap(space::S1).hover(ui.t.hover).radius(tok::radius::MD)
+        .child(row().w_full().gap(space::S2).items_start()
+            .child(text(name).font(type_::LABEL).color(ui.warn()).grow(1.0).shrink().min_w(0.0).wrap_anywhere())
+            .child(ui.arrow(open)))
+        .child(text(o.stack.lines().next().unwrap_or("Failed").to_owned()).font(NOTE).color(ui.t.text).w_full().wrap_anywhere());
+    if open { one = one.child(text(o.stack.lines().skip(1).collect::<Vec<_>>().join("\n").replace('\t', "  ")).key(format!("stack-{i}")).font(NOTE.mono()).color(ui.t.text_secondary).w_full().wrap().selectable(true)); }
+    c.child(one.role("button").label("The stack").expanded(open).on_press(move |s: &mut State| s.debug.runs.open = (s.debug.runs.open != Some(i)).then_some(i)))
 }
 
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
+pub fn view(s: &State, ui: Ui) -> El {
     let r = &s.debug.runs;
-    let accent = tok::accent(0, dark);
-    let red = tok::accent(3, dark);
-    let note = |key: &'static str, words: String, ink: Color| text(words).key(key).w_full().wrap().font(type_::LABEL).color(ink);
     let running = r.run.as_ref().is_some_and(|r| r.phase == Phase::Running);
     let chosen = r.apk.as_ref().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    let picker = row().key("test-apk").role("button").label(chosen.clone().unwrap_or_else(|| "Choose a test APK".into())).focusable(true)
-        .w_full().h(34.0).px(10.0).gap(8.0).center_y().radius(radius::SM).fill(t.control_track).hover(t.hover).press(t.press)
-        .child(text(chosen.clone().unwrap_or_else(|| "Choose a test APK…".into())).font(type_::BODY)
-            .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().truncate_middle())
-        .child(text("Browse").font(type_::LABEL).color(accent))
-        .on_press(choose);
-    let mut head = col().w_full().gap(8.0).child(picker);
-    if running { head = head.child(row().child(chip(t, dark, "tests-stop".into(), "Stop", false, stop))); }
-    else if let Some(app) = s.current().filter(|_| r.apk.is_some()) { head = head.child(row().child(chip(t, dark, "tests-run".into(), &format!("Run on {}", app.apk), false, start))); }
-    if let Some(e) = &r.error { head = head.child(note("tests-error", e.clone(), red)); }
-    let mut c = col().w_full().h_full().min_h(0.0).gap(14.0).child(group(t, "Instrumented tests", head));
-    let Some(run) = &r.run else {
-        return c.child(note("tests-hint", "The app\u{2019}s androidTest APK. It runs beside the simulator, with data of its own, and changes nothing in it.".into(), t.text_secondary));
+        let mut rows = vec![ui.row("Test APK", Some(ui.note("test-name", chosen.clone().unwrap_or_else(|| "None chosen".into())).truncate_middle()), ui.button("test-apk", "Choose…", |_| {}).on_press(choose))];
+    let on = |app: &str| Some(ui.note("tests-on", app).truncate_middle());
+    if running { rows.push(ui.row("Running", on(r.run.as_ref().map_or("", |r| &r.app)), ui.button("tests-stop", "Stop", stop))); }
+    else if let Some(app) = s.current().filter(|_| chosen.is_some()) { rows.push(ui.row("Run on", on(&app.apk), ui.button("tests-run", "Run", start))); }
+    let foot = match (&r.error, &r.run) {
+        (Some(e), _) => Some(ui.error("tests-error", e.clone())),
+        (_, None) => Some(ui.note("tests-hint", "The app\u{2019}s androidTest APK. It runs beside the simulator, with data of its own, and changes nothing in it.")),
+        _ => None,
     };
+    let c = col().w_full().h_full().min_h(0.0).gap(22.0).child(ui.section("Instrumented tests", rows, foot));
+    let Some(run) = &r.run else { return c };
 
     let done = run.passed + run.failed + run.skipped;
+    let green = tok::accent(4, ui.dark);
     let (title, ink) = match &run.phase {
-        Phase::Running if run.total == 0 => ("Starting…".to_owned(), t.text),
-        Phase::Running => (format!("Running {} of {}", run.current, run.total), t.text),
-        Phase::Stopped => ("Stopped".to_owned(), t.text),
-        Phase::Broken(_) => ("The run broke off".to_owned(), red),
-        Phase::Finished if done == 0 => ("No tests ran".to_owned(), red),
-        Phase::Finished if run.failed > 0 => (format!("{} failed", run.failed), red),
-        Phase::Finished => ("All passed".to_owned(), tok::accent(4, dark)),
+        Phase::Running if run.total == 0 => ("Starting…".to_owned(), ui.t.text),
+        Phase::Running => (format!("Running {} of {}", run.current, run.total), ui.t.text),
+        Phase::Stopped => ("Stopped".to_owned(), ui.t.text),
+        Phase::Broken(_) => ("The run broke off".to_owned(), ui.warn()),
+        Phase::Finished if done == 0 => ("No tests ran".to_owned(), ui.warn()),
+        Phase::Finished if run.failed > 0 => (format!("{} failed", run.failed), ui.warn()),
+        Phase::Finished => ("All passed".to_owned(), green),
     };
-    let mut sum = col().key("tests-sum").w_full().padding(12.0).gap(6.0).radius(radius::MD).fill(t.card)
-        .child(text(title).key("tests-title").font(type_::TITLE).color(ink));
-    match &run.phase {
-        Phase::Running if !run.now.is_empty() => sum = sum.child(text(run.now.clone()).font(type_::LABEL).color(t.text_secondary).w_full().truncate_middle()),
-        Phase::Broken(why) => sum = sum.child(note("tests-broken", why.clone(), t.text)),
-        _ => {}
-    }
-    if run.total > 0 {
-        let part = done as f32 / run.total.max(done) as f32;
-        sum = sum.child(el().w_full().h(4.0).radius(2.0).fill(t.control_track).child(el().h(4.0).w(324.0 * part).radius(2.0).fill(if run.failed > 0 { red } else { tok::accent(4, dark) })));
-    }
     let mut counts = format!("{} passed · {} failed", run.passed, run.failed);
     if run.skipped > 0 { counts += &format!(" · {} skipped", run.skipped); }
-    c = c.child(sum.child(text(counts).key("tests-counts").font(type_::LABEL).color(t.text_secondary))
-        .child(text(format!("{} on {}", run.tests, run.app)).font(type_::LABEL).color(t.text_secondary).w_full().truncate_middle()));
-    if done == 0 { return c; }
+    let mut sum = col().key("tests-sum").w_full().px(space::S2).py(space::S2).gap(6.0)
+        .child(row().w_full().gap(space::S3).center_y()
+            .child(text(title).key("tests-title").font(type_::TITLE).color(ink).grow(1.0))
+            .child(text(counts).key("tests-counts").font(NOTE).color(ui.t.text_secondary)));
+    if run.total > 0 {
+        let part = done as f32 / run.total.max(done) as f32;
+        sum = sum.child(el().w_full().h(4.0).radius(2.0).fill(ui.t.control_track).child(el().h(4.0).w(BAR * part).radius(2.0).fill(if run.failed > 0 { ui.warn() } else { green })));
+    }
+    match &run.phase {
+        Phase::Running if !run.now.is_empty() => sum = sum.child(ui.note("tests-now", run.now.clone()).truncate_middle()),
+        Phase::Broken(why) => sum = sum.child(ui.note("tests-broken", why.clone()).color(ui.t.text)),
+        _ => {}
+    }
+    // Said only when it is not what stands above, chosen for the next run.
+    let same = chosen.as_deref() == Some(run.tests.as_str()) && s.current().is_some_and(|i| i.apk == run.app);
+    if !running && !same { sum = sum.child(ui.note("tests-what", format!("{} on {}", run.tests, run.app)).truncate_middle()); }
+    if done == 0 { return c.child(ui.section("Results", vec![sum], None)); }
     let (bad, open) = (run.failures.len(), r.open);
-    let rows = col().key("test-rows").w_full().gap(4.0).virtual_rows(bad + run.others.len(), 24.0,
+    let rows = col().key("test-rows").w_full().virtual_rows(bad + run.others.len(), 31.0,
         |_: &State, i| format!("test-{i}").into(),
         move |s: &State, i| {
             let Some(run) = &s.debug.runs.run else { return el() };
             match run.failures.get(i) {
-                Some(o) => outcome(o, Some(i), open == Some(i), t, dark),
-                None => run.others.get(i - run.failures.len()).map_or_else(el, |o| outcome(o, None, false, t, dark)),
+                Some(o) => outcome(o, Some(i), open == Some(i), i > 0, ui),
+                None => run.others.get(i - run.failures.len()).map_or_else(el, |o| outcome(o, None, false, i > 0, ui)),
             }
         });
-    c.child(heading(t, "Results")).child(col().key("tests").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))
+    c.child(col().w_full().grow(1.0).shrink().min_h(0.0).gap(space::S2).child(ui.title("Results", None))
+        .child(ui.pane(sum).child(ui.hairline())
+            .child(col().key("tests").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows))))
 }
+

@@ -6,7 +6,7 @@ use super::detail;
 use super::read::{Count, Switch};
 use crate::ctl::Backend;
 use crate::model::{State, Tab, parse_tree, parse_tree_since};
-use crate::tests::{Real, app, over, tap, until};
+use crate::tests::{Real, app, over, pick as choose, tap, until};
 use crate::view::view;
 
 const COUNTED: &str = include_str!("../../tests/fixtures/real-ui-tree-counted.json");
@@ -134,7 +134,7 @@ fn details_are_asked_for_the_picked_node_only_and_again_only_with_a_new_revision
     assert!(asked(&mock).is_empty(), "nothing is picked");
     tap(&mut rt, "node-c13");
     assert_eq!(asked(&mock), ["ui node c13"]);
-    assert!(says(&rt, "MODIFIERS") && says(&rt, "horizontal 12.0.dp"), "{:?}", texts(&rt));
+    assert!(says(&rt, "Modifiers") && says(&rt, "horizontal 12.0.dp"), "{:?}", texts(&rt));
     rt.state.refresh_view();
     tap(&mut rt, "node-c13");
     assert_eq!(asked(&mock).len(), 1, "the tree has not moved");
@@ -170,11 +170,11 @@ fn the_switches_show_the_simulators_state_and_the_busiest_stands_out() {
     let on = |rt: &Runtime<State>| { let x = &rt.state.tree.as_ref().unwrap().extra; (x.names.clone(), x.counting.clone()) };
     assert_eq!(on(&rt), (Switch::Off, Switch::Off), "nothing is switched on by looking");
     assert!(!mock.sent().iter().any(|c| c.starts_with("ui names") || c.starts_with("ui recomp")));
-    // Switched on elsewhere: the chips follow.
+    // Switched on elsewhere: the menu follows.
     let _ = mock.command(7400, "ui names on");
     rt.state.refresh_view();
     assert_eq!(on(&rt), (Switch::On, Switch::Off));
-    tap(&mut rt, "counts");
+    choose(&mut rt, "compose", "counts");
     assert_eq!(on(&rt), (Switch::On, Switch::On));
     assert!(rt.find("stale").is_some(), "the screen was built before");
     tap(&mut rt, "rebuild");
@@ -200,7 +200,7 @@ fn the_busiest_can_be_gone_to_and_the_counts_reset() {
     settle(&mut rt);
     assert_eq!(rt.state.picked.as_deref(), Some("c21"));
     assert!(in_sight(&rt, "c21") && says(&rt, "Text ran 128 times"));
-    tap(&mut rt, "counts-reset");
+    choose(&mut rt, "compose", "counts-reset");
     settle(&mut rt);
     assert!(rt.find("busiest-none").is_some() && rt.find("ran-c21").is_none());
 }
@@ -210,7 +210,7 @@ fn a_release_build_says_so_instead_of_offering_switches() {
     let (mut rt, _) = app();
     tap(&mut rt, "tab-inspect");
     tap(&mut rt, "inst-7401");
-    assert!(rt.find("no-names").is_some() && rt.find("names").is_none() && rt.find("counts").is_none());
+    assert!(rt.find("no-names").is_some() && rt.find("compose").is_none());
     assert!(says(&rt, "A release build"));
 }
 

@@ -8,12 +8,12 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::{self, radius, space, type_};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
 
 use crate::ctl::Backend;
 use crate::model::{Msg, State};
-use crate::view::chip;
+use crate::ui::{NOTE, Ui, choices};
 
 /// The lines kept, and how many more pile up before the oldest go: dropping some at a time keeps the list steady.
 pub const KEEP: usize = 5000;
@@ -393,82 +393,82 @@ fn show_crash(s: &mut State, tx: &mut Tx) {
 
 // ── drawing ────────────────────────────────────────────────────────────────
 
-fn ink(level: u8, t: Theme, dark: bool) -> Color {
-    match level { b'E' | b'F' => tok::accent(3, dark), b'W' => tok::accent(2, dark), b'V' | b'D' => t.text_secondary, _ => t.text }
+/// What the menu offers: the lowest level that shows.
+const LEVELS: [(&str, &str); 5] = [("V", "All"), ("D", "Debug"), ("I", "Info"), ("W", "Warnings"), ("E", "Errors")];
+
+fn ink(level: u8, ui: Ui) -> Color {
+    match level { b'E' | b'F' => ui.warn(), b'W' => tok::accent(2, ui.dark), b'V' | b'D' => ui.t.text_secondary, _ => ui.t.text }
 }
 
-fn line_row(s: &State, i: usize, t: Theme, dark: bool) -> El {
-    let log = s.debug.log.on_show();
+fn line_row(s: &State, i: usize, ui: Ui) -> El {
+    let (t, log) = (ui.t, s.debug.log.on_show());
     let Some((n, l)) = log.shown.get(i).and_then(|n| Some((*n, log.line(*n)?))) else { return col() };
     let open = log.open == Some(n);
-    let color = ink(l.level, t, dark);
+    let color = ink(l.level, ui);
     // A warning's letter says so; whole lines in colour are for errors.
     let words = if l.level == b'W' { t.text } else { color };
-    let font = type_::LABEL.mono();
-    let tint = if Log::is_crash(l) { tok::accent(3, dark).alpha(0.14) } else { Color::TRANSPARENT };
+    let font = NOTE.mono();
     let first = l.msg.lines().next().unwrap_or("");
-    let head = row().w_full().h(ROW).px(4.0).gap(6.0).center_y()
+    let head = row().w_full().h(ROW).px(space::S2).gap(space::S2).center_y()
         .child(text((l.level as char).to_string()).font(font).color(color).w(9.0))
-        .child(text(l.tag.clone()).font(font).color(t.text_secondary).max_w(96.0).truncate())
+        .child(text(l.tag.clone()).font(font).color(t.text_secondary).w(84.0).truncate())
         .child(text(first.trim_start().to_owned()).font(font).color(words).grow(1.0).shrink().min_w(0.0).truncate())
         .on_press(move |s: &mut State| { let log = s.debug.log.on_show_mut(); log.open = (log.open != Some(n)).then_some(n); });
-    let mut c = col().key("line").w_full().radius(radius::SM).fill(if open { t.card } else { tint }).child(head);
+    // An open line is a block of its own; those of a crash stand together, so they have no corners.
+    let mut c = col().key("line").w_full().hover(t.hover).radius(if open { radius::MD } else { 0.0 })
+        .fill(if open { t.control_track } else if Log::is_crash(l) { ui.warn().alpha(0.1) } else { Color::TRANSPARENT }).child(head);
     if open {
-        c = c.child(col().w_full().px(8.0).pb(8.0).gap(4.0)
-            .child(text(format!("{} · thread {} · {}", super::clock(l.nanos / 1_000_000, s.debug.zone, true), l.tid, l.tag)).font(type_::LABEL).color(t.text_secondary).w_full().wrap())
+        c = c.child(col().w_full().px(space::S2).pb(space::S2).gap(space::S1)
+            .child(text(format!("{} · thread {} · {}", super::clock(l.nanos / 1_000_000, s.debug.zone, true), l.tid, l.tag)).font(NOTE).color(t.text_secondary).w_full().wrap())
             .child(text(l.msg.clone()).font(font).color(words).w_full().wrap().selectable(true)));
     }
     c
 }
 
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
+pub fn view(s: &State, ui: Ui) -> El {
     let live = &s.debug.log;
     let log = live.on_show();
-    let mut c = col().w_full().h_full().min_h(0.0).gap(8.0);
+    let mut c = col().w_full().h_full().min_h(0.0).gap(space::S2);
     if live.past.is_some() {
-        c = c.child(row().key("log-past").w_full().gap(8.0).center_y()
-            .child(text(format!("{} has ended. This is its log.", log.apk)).font(type_::LABEL).color(t.text_secondary).grow(1.0).shrink().wrap())
-            .child(chip(t, dark, "log-close".into(), "Close", false, |s| { s.debug.log.past = None; super::sync(s); })));
+        c = c.child(row().key("log-past").w_full().pl(space::S3).gap(space::S2).center_y()
+            .child(ui.note("log-ended", format!("{} has ended. This is its log.", log.apk)).grow(1.0).shrink())
+            .child(ui.button("log-close", "Close", |s| { s.debug.log.past = None; super::sync(s); })));
     }
     if let Some((_, what)) = &log.crash {
-        let red = tok::accent(3, dark);
-        c = c.child(row().key("log-crash").role("button").label("Show the crash").focusable(true).w_full().padding(10.0).gap(8.0).center_y().radius(radius::MD).fill(red.alpha(0.16)).hover(t.hover)
-            .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-                .child(text("The app crashed").font(type_::TITLE).color(red))
-                .child(text(what.clone()).font(type_::LABEL).color(t.text).w_full().wrap()))
-            .child(text("Show").font(type_::LABEL).color(red))
+        c = c.child(ui.notice("log-crash", "The app crashed").role("button").label("Show the crash").focusable(true).hover(ui.t.hover)
+            .child(row().w_full().gap(space::S2).center_y()
+                .child(text(what.clone()).font(NOTE).color(ui.t.text).grow(1.0).shrink().min_w(0.0).wrap())
+                .child(ui.arrow(false)))
             .on_press(show_crash));
     }
-    let levels = [(b'V', "All"), (b'D', "Debug"), (b'I', "Info"), (b'W', "Warn"), (b'E', "Error")];
-    c = c.child(levels.into_iter().fold(row().key("log-levels").w_full().gap(6.0), |r, (l, name)| r.child(chip(t, dark, format!("level-{}", l as char), name, log.level == l,
-        move |s| { let log = s.debug.log.on_show_mut(); log.level = l; log.refilter(); }))));
-    let search = row().h(28.0).px(10.0).grow(1.0).min_w(0.0).center_y().radius(radius::SM).fill(t.control_off)
-        .child(text_input(&log.filter, type_::LABEL).key("log-filter").label("Filter by text or tag").single_line().grow(1.0).color(t.text)
-            .placeholder("Text or tag", t.text_secondary)
-            .on_edit(|s: &mut State| &mut s.debug.log.on_show_mut().filter)
-            .on_input_change(|s: &mut State, _| s.debug.log.on_show_mut().refilter()));
-    let mut tools = row().key("log-tools").w_full().gap(6.0).child(search);
-    if live.past.is_none() { tools = tools.child(chip(t, dark, "log-pause".into(), if log.paused() { "Go on" } else { "Pause" }, log.paused(), |s| s.debug.log.on_show_mut().pause())); }
-    c = c.child(tools.child(chip(t, dark, "log-clear".into(), "Clear", false, clear)));
-    if let Some(e) = &log.error {
-        c = c.child(text(format!("The log stopped: {e}")).key("log-error").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark)));
-    }
+    let input = text_input(&log.filter, type_::LABEL).key("log-filter").label("Filter by text or tag").single_line().grow(1.0).color(ui.t.text)
+        .placeholder("Text or tag", ui.t.text_secondary)
+        .on_edit(|s: &mut State| &mut s.debug.log.on_show_mut().filter)
+        .on_input_change(|s: &mut State, _| s.debug.log.on_show_mut().refilter());
+    let level = |log: &Log| LEVELS.iter().find(|(l, _)| l.as_bytes()[0] == log.level).unwrap_or(&LEVELS[0]);
+    let mut tools = row().key("log-tools").w_full().gap(6.0).child(ui.field(true, input, None))
+        .child(ui.menu("log-level", "Level", level(log).1, move |s| choices(LEVELS.map(|(l, name)| (l, name.to_owned())), Some(level(s.debug.log.on_show()).0)),
+            |s, id| { let log = s.debug.log.on_show_mut(); log.level = id.as_bytes()[0]; log.refilter(); }));
+    if live.past.is_none() { tools = tools.child(ui.button("log-pause", if log.paused() { "Go On" } else { "Pause" }, |s| s.debug.log.on_show_mut().pause())); }
+    c = c.child(tools.child(ui.button("log-clear", "Clear", clear)));
+    if let Some(e) = &log.error { c = c.child(ui.error("log-error", format!("The log stopped: {e}")).pl(space::S3)); }
     let why = if log.shown() > 0 { None } else if log.len() > 0 { Some("No line matches the filter.") }
         else if live.reading() { Some("No lines yet. The log starts when it is first opened.") } else { Some("No lines.") };
-    if let Some(why) = why { return c.child(text(why).key("log-empty").w_full().wrap().font(type_::BODY).color(t.text_secondary)); }
+    if let Some(why) = why { return c.child(ui.note("log-empty", why).pl(space::S3)); }
 
     let rows = col().key("log-rows").w_full()
         .virtual_rows_key_with(log.shown(), ROW,
             |s: &State, i, emit: &mut dyn FnMut(&str)| {
                 let mut b = [0u8; 20];
                 emit(digits(s.debug.log.on_show().shown.get(i).copied().unwrap_or(0), &mut b));
-            }, move |s: &State, i| line_row(s, i, t, dark))
+            }, move |s: &State, i| line_row(s, i, ui))
         .virtual_rows_version((log.port, log.version)).virtual_rows_append_only().virtual_overscan(0.5, 0.25);
-    c = c.child(col().key("log-lines").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(rows)
-        .on_at_bottom(|s: &mut State, at| s.debug.log.on_show_mut().at_end = at));
+    c = c.child(ui.pane(col().key("log-lines").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(rows)
+        .on_at_bottom(|s: &mut State, at| s.debug.log.on_show_mut().at_end = at)));
     let count = if log.shown() == log.len() { format!("{} lines", log.len()) } else { format!("{} of {} lines", log.shown(), log.len()) };
-    let mut foot = row().key("log-foot").w_full().h(28.0).gap(8.0).center_y().child(text(count).key("log-count").font(type_::LABEL).color(t.text_secondary).grow(1.0));
-    if !log.at_end { foot = foot.child(chip(t, dark, "log-newest".into(), "Newest", false, |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_bottom("log-lines"))); }
+    let mut foot = row().key("log-foot").w_full().h(26.0).pl(space::S3).gap(space::S2).center_y()
+        .child(text(if log.paused() { format!("{count} · paused") } else { count }).key("log-count").font(NOTE).color(ui.t.text_secondary).grow(1.0));
+    if !log.at_end { foot = foot.child(ui.button("log-newest", "Newest", |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.scroll_to_bottom("log-lines"))); }
     c.child(foot)
 }
 

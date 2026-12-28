@@ -5,12 +5,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rune::tok::{self, Theme, radius, type_};
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::tok::space;
+use rune::{El, ScrollSpec, Tx, col};
 
 use crate::ctl::Backend;
 use crate::model::{LogLine, State};
-use crate::view::{chip, group};
+use crate::ui::Ui;
 
 /// What `rec` says of the flight recorder.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -196,48 +196,40 @@ pub fn put(folder: &Path, name: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf
     Err(format!("{}: too many files named {name}", folder.display()))
 }
 
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
+pub fn view(s: &State, ui: Ui) -> El {
     let r = &s.debug.record;
-    let hint = |key: &'static str, words: &str| text(words.to_owned()).key(key).w_full().wrap().font(type_::LABEL).color(t.text_secondary);
-    let mut c = col().w_full().gap(18.0);
-
     let on = r.rec.as_ref().is_some_and(|r| !r.channels.is_empty());
-    let mut replay = col().w_full().gap(8.0);
-    replay = replay.child(match &r.rec {
-        None => hint("rec-state", "Reading…"),
-        Some(k) if on => text(format!("On: the last {} seconds are kept", k.window)).key("rec-state").w_full().wrap().font(type_::TITLE).color(tok::accent(3, dark)),
-        Some(_) => text("Off").key("rec-state").font(type_::TITLE).color(t.text),
-    });
-    if let Some(k) = r.rec.as_ref().filter(|k| on || k.kept.contains("events") && !k.kept.starts_with("input 0 events, screen 0")) {
-        replay = replay.child(hint("rec-kept", &format!("Kept: {}", k.kept)));
-    }
-    replay = replay.child(row().gap(6.0)
-            .child(chip(t, dark, "rec-switch".into(), if on { "Stop" } else { "Start" }, on, move |s| switch(s, !on)))
-            .child(chip(t, dark, "rec-save".into(), "Save replay", false, save)))
-        .child(hint("rec-hint", "Touches, log, network, database and screen. Play one back with: apksim replay FILE. While it is on, the app is paused and resumed now and then, and a crash saves a replay by itself."));
-    c = c.child(group(t, "Flight recorder", replay));
+    let state = match &r.rec {
+        None => "Reading…".to_owned(),
+        Some(k) if on => format!("The last {} seconds are kept", k.window),
+        Some(_) => "Off".to_owned(),
+    };
+    // What is kept outlives the recording, so it can still be saved.
+    let kept = r.rec.as_ref().filter(|k| on || k.kept.contains("events") && !k.kept.starts_with("input 0 events, screen 0")).map(|k| ui.note("rec-kept", k.kept.clone()));
+    let mut c = col().w_full().gap(22.0).pb(space::S2).child(ui.section("Flight recorder", vec![
+        ui.switch_with("rec-switch", "Keep recording", Some(ui.note("rec-state", state)), on, move |s| switch(s, !on)),
+        ui.row("Replay", kept, ui.button("rec-save", "Save", save)),
+    ], Some(ui.note("rec-hint", "Touches, log, network, database and screen. Play one back with: apksim replay FILE. While it is on, the app is paused and resumed now and then, and a crash saves a replay by itself."))));
 
     let making = s.selected.is_some_and(|p| r.movies.contains_key(&p));
     let avi = s.selected.and_then(|p| r.movies.get(&p)?.as_ref()?.extension()).is_some_and(|e| e == "avi");
-    c = c.child(group(t, "Movie", col().w_full().gap(8.0)
-        .child(row().child(chip(t, dark, "movie".into(), if making { "Stop recording" } else { "Record the screen" }, making, movie)))
-        .children(avi.then(|| hint("movie-hint", "This simulator writes AVI, about 2 MB a second.")))));
-    c = c.child(group(t, "Picture", row().child(chip(t, dark, "picture".into(), if s.dev.skin.is_some() { "Take a picture in the skin" } else { "Take a picture" }, false, picture))));
+    let filming = if avi { Some(ui.note("movie-hint", "Recording, as AVI: about 2 MB a second")) } else { making.then(|| ui.note("movie-on", "Recording")) };
+    let framed = s.dev.skin.is_some().then(|| ui.note("picture-hint", "In the device\u{2019}s frame"));
+    let mut foot = vec![];
+    if let Some(b) = r.busy { foot.push(ui.note("record-busy", b)); }
+    if let Some(e) = r.error.as_ref().or(r.unread.as_ref()) { foot.push(ui.error("record-error", e.clone())); }
+    c = c.child(ui.section("Screen", vec![
+        ui.row("Movie", filming, ui.button("movie", if making { "Stop" } else { "Record" }, movie)),
+        ui.row("Picture", framed, ui.button("picture", "Take", picture)),
+    ], ui.foot(foot)));
 
-    if let Some(b) = r.busy { c = c.child(hint("record-busy", b)); }
-    if let Some(e) = r.error.as_ref().or(r.unread.as_ref()) { c = c.child(text(e.clone()).key("record-error").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark))); }
     if !r.saved.is_empty() {
-        let mut list = col().w_full().gap(6.0);
-        for (i, (what, file)) in r.saved.iter().enumerate() {
+        c = c.child(ui.section("Saved", r.saved.iter().enumerate().map(|(i, (what, file))| {
             let path = file.clone();
-            list = list.child(row().key(format!("saved-{i}")).w_full().padding(10.0).gap(8.0).center_y().radius(radius::MD).fill(t.card)
-                .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-                    .child(text(*what).font(type_::LABEL).color(t.text))
-                    .child(text(file.file_name().unwrap_or_default().to_string_lossy().into_owned()).font(type_::LABEL).color(t.text_secondary).w_full().truncate_middle()))
-                .child(chip(t, dark, format!("reveal-{i}"), "Show in Finder", false, |_| {})
-                    .on_press(move |s: &mut State, tx: &mut Tx| if let Err(e) = tx.reveal_path(&path) { s.debug.record.error = Some(e.to_string()); })));
-        }
-        c = c.child(group(t, "Saved", list));
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            ui.row(what, Some(ui.note(&format!("file-{i}"), name).truncate_middle()), ui.button(format!("reveal-{i}"), "Show in Finder", |_| {})
+                .on_press(move |s: &mut State, tx: &mut Tx| if let Err(e) = tx.reveal_path(&path) { s.debug.record.error = Some(e.to_string()); })).key(format!("saved-{i}"))
+        }).collect(), None));
     }
     c.h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false })
 }

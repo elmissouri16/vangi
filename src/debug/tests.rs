@@ -12,7 +12,7 @@ use super::*;
 use crate::ctl::Backend;
 use crate::mock::Mock;
 use crate::model::{Instance, Shot};
-use crate::tests::{Real, app, tap, until};
+use crate::tests::{Real, app, pick, tap, until};
 
 /// The mock with a log the test writes itself: `next` is the simulator's end of the window's connection.
 struct Wired { inner: Mock, port: u16, opened: AtomicUsize }
@@ -198,7 +198,7 @@ fn a_crash_is_named_and_the_log_of_an_app_that_ended_stays_until_it_is_closed() 
     // Hidden by the filter, "Show" brings it back.
     rt.state.debug.log.log.filter = TextEdit::new("nothing has this");
     rt.state.debug.log.log.refilter();
-    tap(&mut rt, "level-E");
+    pick(&mut rt, "log-level", "E");
     assert!(rt.find("log-empty").is_some());
     tap_at_rest(&mut rt, "log-crash");
     assert_eq!(rt.state.debug.log.log.shown(), 10);
@@ -233,7 +233,7 @@ fn only_rows_in_sight_are_built_and_the_newest_is_followed_until_one_scrolls_up(
     let built = |rt: &Runtime<State>| (0..4600).filter(|n| rt.find(&format!("log-rows/{n}")).or(rt.find(&n.to_string())).is_some()).count();
     assert!((10..200).contains(&built(&rt)), "{} rows built", built(&rt));
     assert!(rt.find("3999").is_some(), "the newest is in sight");
-    let more = |rt: &mut Runtime<State>, from| { rt.state.debug.log.log.add(lines(from, 10)); tap(rt, "level-V"); for _ in 0..30 { rt.frame(1.0 / 60.0); } };
+    let more = |rt: &mut Runtime<State>, from| { rt.state.debug.log.log.add(lines(from, 10)); pick(rt, "log-level", "V"); for _ in 0..30 { rt.frame(1.0 / 60.0); } };
     more(&mut rt, 4001);
     assert!(rt.find("4009").is_some(), "and followed");
     let (x, y) = rt.find("log-lines").unwrap();

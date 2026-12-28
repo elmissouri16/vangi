@@ -118,12 +118,11 @@ fn display(s: &State, ui: Ui) -> El {
 fn size(s: &State, ui: Ui) -> El {
     col().key("size-row").w_full().px(space::S2).py(space::S2).gap(6.0)
         .child(row().w_full().gap(space::S2)
-            .child(row().h(26.0).px(10.0).grow(1.0).min_w(0.0).center_y().radius(radius::MD).fill(ui.t.control_track)
-                .child(text_input(&s.size, type_::LABEL).key("size").label("Custom size").single_line().grow(1.0).color(ui.t.text)
+            .child(ui.field(false, text_input(&s.size, type_::LABEL).key("size").label("Custom size").single_line().grow(1.0).color(ui.t.text)
                     .placeholder("Width × height, like 412x915", ui.t.text_secondary)
                     .on_edit(|s: &mut State| &mut s.size)
                     .on_input_change(|s: &mut State, _| s.size_error = None)
-                    .on_submit(|s: &mut State, _| s.set_size())))
+                    .on_submit(|s: &mut State, _| s.set_size()), None))
             .child(ui.button("size-set", "Set", State::set_size)))
         .children(s.size_error.as_ref().map(|e| ui.error("size-error", e.clone())))
 }

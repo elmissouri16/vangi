@@ -2,10 +2,11 @@
 //!
 //! Each part works only while it is on show: the log's stream is open, and the others are read once a second.
 
-use rune::tok::{Theme, radius, type_};
-use rune::{Color, El, col, el, row, text};
+use rune::{El, col};
+use rune::tok::space;
 
 use crate::model::{State, Tab};
+use crate::ui::Ui;
 
 mod events;
 mod log;
@@ -74,27 +75,20 @@ pub fn switched(s: &mut State) {
 }
 
 /// The Debug tab. It fills the panel and scrolls itself.
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
-    let part = |key: &'static str, label: &'static str, which: Part| {
-        let on = s.debug.part == which;
-        el().key(key).role("tab").label(label).checked(on).focusable(true).grow(1.0).h(26.0).center().radius(radius::SM)
-            .fill(if on { t.card } else { Color::TRANSPARENT }).hover(t.hover)
-            .child(text(label).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-            .on_press(move |s: &mut State| { s.debug.part = which; sync(s); })
-    };
-    let parts = row().w_full().padding(2.0).gap(2.0).radius(radius::MD).fill(t.control_track)
-        .child(part("part-log", "App log", Part::Log)).child(part("part-events", "Events", Part::Events))
-        .child(part("part-record", "Record", Part::Record)).child(part("part-tests", "Tests", Part::Tests));
+pub fn view(s: &State, ui: Ui) -> El {
+    const PARTS: [Part; 4] = [Part::Log, Part::Events, Part::Record, Part::Tests];
+    let parts = ui.parts(&[("part-log", "App log"), ("part-events", "Events"), ("part-record", "Record"), ("part-tests", "Tests")],
+        PARTS.iter().position(|p| *p == s.debug.part).unwrap_or(0), |s, i| { s.debug.part = PARTS[i]; sync(s); });
     let name = match s.debug.part { Part::Log => "debug-log", Part::Events => "debug-events", Part::Record => "debug-record", Part::Tests => "debug-tests" };
     let alone = s.current().is_none();
     let body = match s.debug.part {
-        Part::Log if !alone || s.debug.log.past.is_some() => log::view(s, t, dark),
-        Part::Tests => runs::view(s, t, dark),
-        Part::Events if !alone => events::view(s, t, dark),
-        Part::Record if !alone => record::view(s, t, dark),
-        _ => text("Select a simulator first.").font(type_::BODY).color(t.text_secondary),
+        Part::Log if !alone || s.debug.log.past.is_some() => log::view(s, ui),
+        Part::Tests => runs::view(s, ui),
+        Part::Events if !alone => events::view(s, ui),
+        Part::Record if !alone => record::view(s, ui),
+        _ => ui.note("debug-none", "Select a simulator first.").pl(space::S3),
     };
-    col().w_full().h_full().min_h(0.0).gap(12.0).child(parts).child(col().key(name).w_full().grow(1.0).shrink().min_h(0.0).child(body))
+    col().w_full().h_full().min_h(0.0).gap(14.0).child(parts).child(col().key(name).w_full().grow(1.0).shrink().min_h(0.0).child(body))
 }
 
 

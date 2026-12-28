@@ -7,12 +7,13 @@
 
 use std::collections::VecDeque;
 
-use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::tok::{space, type_};
+use rune::{El, ScrollSpec, col, el, row, text};
 use serde_json::Value;
 
 use crate::model::State;
-use crate::view::{chip, heading, plain};
+use crate::ui::{NOTE, Ui};
+use crate::view::plain;
 
 const KEEP: usize = 500;
 
@@ -130,44 +131,42 @@ fn say(e: &Event) -> (String, String, bool) {
     (what.to_owned(), more, bad)
 }
 
-fn event_row(e: &Event, zone: i32, t: Theme, dark: bool) -> El {
+fn event_row(e: &Event, zone: i32, line: bool, ui: Ui) -> El {
     let (what, more, bad) = say(e);
-    let red = tok::accent(3, dark);
-    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(text(what).font(type_::LABEL).color(if bad { red } else { t.text }));
-    if !more.is_empty() { words = words.child(text(more).font(type_::LABEL).color(t.text_secondary).w_full().wrap()); }
-    row().w_full().px(8.0).py(5.0).gap(10.0).items_start().radius(radius::SM).fill(if bad { red.alpha(0.12) } else { Color::TRANSPARENT })
-        .child(text(super::clock(e.ms, zone, false)).font(type_::LABEL.mono()).color(t.text_secondary))
-        .child(words)
+    let one = col().w_full().px(space::S2).py(space::S2).gap(2.0)
+        .child(row().w_full().gap(space::S3).center_y()
+            .child(text(what).font(type_::BODY).color(if bad { ui.warn() } else { ui.t.text }).grow(1.0).shrink().min_w(0.0).truncate())
+            .child(text(super::clock(e.ms, zone, false)).font(NOTE.mono()).color(ui.t.text_secondary)))
+        .children((!more.is_empty()).then(|| text(more).font(NOTE).color(ui.t.text_secondary).w_full().wrap_anywhere()));
+    col().w_full().children(line.then(|| ui.hairline())).child(one)
 }
 
-pub fn view(s: &State, t: Theme, dark: bool) -> El {
+pub fn view(s: &State, ui: Ui) -> El {
     let e = &s.debug.events;
-    let red = tok::accent(3, dark);
-    let note = |key: &'static str, words: String, ink: Color| text(words).key(key).w_full().wrap().font(type_::LABEL).color(ink);
-    let mut c = col().w_full().h_full().min_h(0.0).gap(10.0);
-    if let Some(why) = &e.error { c = c.child(note("events-error", format!("Could not read the events: {why}"), red)); }
+    let mut c = col().w_full().h_full().min_h(0.0).gap(space::S3);
+    if let Some(why) = &e.error { c = c.child(ui.error("events-error", format!("Could not read the events: {why}")).pl(space::S3)); }
     if e.on == Some(false) {
-        c = c.child(row().w_full().gap(8.0).center_y()
-            .child(note("events-off", "Events were turned off by another program.".into(), t.text_secondary).grow(1.0).shrink())
-            .child(chip(t, dark, "events-on".into(), "Turn on", false, |s| read(s, true))));
+        c = c.child(row().w_full().pl(space::S3).gap(space::S2).center_y()
+            .child(ui.note("events-off", "Another program turned the events off.").grow(1.0).shrink())
+            .child(ui.button("events-on", "Turn On", |s| read(s, true))));
     }
     if e.failed > 0 {
-        let mut card = col().key("failures").w_full().padding(10.0).gap(6.0).radius(radius::MD).fill(red.alpha(0.12))
-            .child(text(format!("{} failed request{}", e.failed, if e.failed == 1 { "" } else { "s" })).font(type_::TITLE).color(red));
-        for (i, f) in e.failures.iter().rev().enumerate() { card = card.child(text(f.clone()).key(format!("failure-{i}")).w_full().wrap().selectable(true).font(type_::LABEL.mono()).color(t.text)); }
-        c = c.child(card.child(note("failures-hint", "The last five. Answers of 500 and up count only while a recording runs.".into(), t.text_secondary)));
+        let mut n = ui.notice("failures", &format!("{} failed request{}", e.failed, if e.failed == 1 { "" } else { "s" }));
+        for (i, f) in e.failures.iter().rev().enumerate() { n = n.child(text(f.clone()).key(format!("failure-{i}")).w_full().wrap_anywhere().selectable(true).font(NOTE.mono()).color(ui.t.text)); }
+        c = c.child(n.child(ui.note("failures-hint", "The last five. Answers of 500 and up count only while a recording runs.").pt(space::S1)));
     }
-    c = c.child(heading(t, "What happened").key("events-title"));
+    let mut list = col().w_full().grow(1.0).shrink().min_h(0.0).gap(space::S2).child(ui.title("What happened", None).key("events-title"));
     if e.list.is_empty() {
-        return c.child(note("events-empty", if e.on.is_none() && e.error.is_none() { "Reading…" } else { "Nothing yet. Screens, dialogs, toasts, permission requests and crashes show here." }.into(), t.text_secondary));
+        let says = if e.on.is_none() && e.error.is_none() { "Reading…" } else { "Nothing yet. Screens, dialogs, toasts, permission requests and crashes show here." };
+        return c.child(list.child(ui.note("events-empty", says).pl(space::S3)));
     }
     // The newest first.
     let zone = s.debug.zone;
     let at = |s: &State, i: usize| s.debug.events.list.len().checked_sub(i + 1);
-    let rows = col().key("event-rows").w_full().virtual_rows(e.list.len(), 28.0,
+    let rows = col().key("event-rows").w_full().virtual_rows(e.list.len(), 34.0,
         move |s: &State, i| at(s, i).and_then(|i| s.debug.events.list.get(i)).map_or(String::new(), |e| format!("event-{}", e.seq)).into(),
-        move |s: &State, i| at(s, i).and_then(|i| s.debug.events.list.get(i)).map_or_else(el, |e| event_row(e, zone, t, dark)));
-    c = c.child(col().key("events").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
-    if e.missed > 0 { c = c.child(note("events-missed", format!("{} came too fast to be read.", e.missed), t.text_secondary)); }
-    c
+        move |s: &State, i| at(s, i).and_then(|i| s.debug.events.list.get(i)).map_or_else(el, |e| event_row(e, zone, i > 0, ui)));
+    list = list.child(ui.pane(col().key("events").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows)));
+    if e.missed > 0 { list = list.child(ui.note("events-missed", format!("{} came too fast to be read.", e.missed)).pl(space::S3)); }
+    c.child(list)
 }
