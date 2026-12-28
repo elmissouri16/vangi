@@ -11,14 +11,19 @@ recorded under "Findings" below, not assumed.
 
 | Phase | State |
 |---|---|
-| v1 slice: instances, screen (polled `shot`), Device tab, `ui tree` inspector, log, APK launcher | built; verified against real apksim 0.109.0 |
-| 0. Run against a real apksim | done; real-window flicker still unobserved |
-| 1. Touch the screen | done except multi-touch and right-click |
-| 2. Real device state | settings are read back; more controls not started |
-| 3. Better inspector | not started |
-| 4. Managing instances | not started |
-| 5. Testing and debugging | not started |
-| 6. Shipping | not started |
+| v1 slice: instances, screen, Device tab, inspector, log, APK launcher | done |
+| 0. Run against a real apksim | done, on apksim 0.109.0 |
+| 1. Touch the screen | done; right-click left out (apksim's control channel has no mouse buttons) |
+| 2. Real device state | done except what apksim does not report (see there) |
+| 3. Better inspector | done |
+| 4. Managing instances | done |
+| 5. Testing and debugging | done |
+| 6. Shipping | done except a tray item, and signing for other Macs |
+| adb | done; not tried with Android Studio or Flutter |
+
+**Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
+menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, giving up control when the window closes,
+and whether the picture still flickers.
 
 ## Open decisions
 
@@ -60,7 +65,7 @@ Out of scope for now (decision): fold postures and foldable device profiles.
       search field filters it and Backspace restores it, and Pick selects the real node under a click.
 - [x] **Frame stream** through `surfacewatch`: apksim's IOSurfaces go straight to Rune's `NativeSurface`, so this app
       copies no pixels. `shot` polling is only the fallback (stream refused, retried every 5 s). See finding 10.
-- [ ] Multi-touch (`touch second-down`), right-click.
+- [x] Two fingers: a trackpad pinch, or a drag with Option held (phase 6). Right-click is left out: no mouse buttons in the control channel.
 
 Findings from this phase:
 
@@ -128,26 +133,54 @@ Findings from this phase:
 
 ## Phase 3: a better inspector
 
-- Poll with `ui tree since=REV` so a still screen costs nothing; virtualise large trees (`El::virtual_rows`).
-- `ui node` details, `ui find` search, composable names and recomposition counts (`ui names`, `ui recompositions`).
+- [x] Search with match stepping, composable names, recomposition counts, details of the picked element, and only the rows in
+      sight are built (tried with 4000 nodes).
+- [ ] Not tried on a real release build, an app without Compose, or Flutter.
+
+28. `testTag` and `desc` are inside `semantics`. Trees deeper than about 60 levels go past serde_json's usual limit.
+29. `calls` comes only when it changed. Bare `ui` is a safe read. Without Compose, `ui names` first says off, then unavailable.
+30. `recreate` changes every node's id. Names can stay pending on a screen that never stops animating.
 
 ## Phase 4: managing instances
 
-- [x] Native file picker for the APK (Launch with nothing chosen opens it, then launches the choice).
-- Recent APKs; launch options; quit an instance.
-- App data list and erase (what `ctl.py apps` / `erase` do).
-- Write lease (`claim`) so this UI and an agent do not fight over one instance.
+- [x] Native file picker, recent APKs, launch options, Quit with a second click.
+- [x] The App tab: the app's version and package, what it has stored, and erasing it.
+- [x] The write lease: take control, release, take over. While another program has it, nothing typed here is sent.
+
+31. The lease belongs to a connection: each new one says `claim use ID`. Any command under it renews it. `claim status` says
+    `free`, `owned` or `busy`. The bare `timezone` counts as a write.
+32. A bad `--locale` or `--permissions` is ignored without a word, so the UI checks them. The control port opens even for an APK
+    that is not there.
+33. A simulator leaves the list a moment before it lets go of its data. An empty `APKSIM_HOME` makes the first launch download 22 MB.
 
 ## Phase 5: testing and debugging
 
-- Log tail, the event feed, network failures.
-- Flight recorder start / stop / save.
-- Run instrumented tests.
+- [x] The app's log with levels, a filter and crashes; events and failed requests; recordings; instrumented tests.
+
+34. Bare `record` **toggles**; bare `rec` is a safe read. `already recording` and `not recording` have no `error:` prefix.
+35. `logwatch` replays the whole log to each new connection. A crash saves a replay even after `rec off`. Headless movies are AVI,
+    about 2 MB a second.
+36. macOS refuses to set a timeout on a connection that was reset, though its last lines can still be read.
+37. apksim 0.109.0 fails tests that read their arguments in a `@ClassRule`.
 
 ## Phase 6: shipping
 
-- Reconnect and error handling, control authentication.
-- Menu-bar or tray item, shortcuts, packaging with `rune bundle`.
+- [x] A simulator that hangs, refuses or wants a token is covered and comes back by itself; the others go on meanwhile.
+- [x] Control tokens, finding the `apksim` program, menus and shortcuts, saved screenshots, dropped and opened APKs.
+- [x] `rune bundle` metadata and icon: `packaging/README.md`. The app was built and inspected, not opened.
+- [ ] Tray item.
+- [ ] Signing and notarising: needs an Apple Developer ID and a bundle id of its own (`dev.rune.apksim-ui` is a placeholder).
+
+38. `touch` ignores extra words, and bare `pinch` answers with a Java exception.
+
+## adb
+
+- [x] Launches with `--adb auto` unless told otherwise; the App tab connects, disconnects, and relaunches one that has none.
+
+39. adb cannot be turned on in a running simulator: a relaunch takes about 0.8 s. The port is in `tmp/PID/adb.port`.
+40. `--adb auto` is not in `adb devices` until `adb connect localhost:PORT`. `--adb emulator` lists itself.
+41. `adb install` and a force-stop change the process, not the port. The new one runs a copy, `cache/updates/ID/base.apk`.
+42. Debuggers cannot attach over it: `jdwp` fails.
 
 ## Findings
 

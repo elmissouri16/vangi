@@ -6,13 +6,13 @@ A native console for [apksim](https://github.com/aglose/apksim), built with
 It finds running simulators the way `scripts/ctl.py` does (`<state>/tmp/<pid>/control.port`),
 shows the live screen, and drives the instance over its `--control` channel:
 
-- **Simulators** — every running instance, with device and owner; pick one. Choose an APK with the system's file
-  dialog and launch it (`apksim --control auto APK`).
-- **Device** — appearance, device profile (phone, tablet, tv, desktop), font scale, locale, animation speed, lock.
-  Back / Home / Resume / Restart under the screen.
-- **Inspector** — the `ui tree` outline (collapsible), with the selected node outlined on the screen and
-  its fields below.
-- **Log** — every command sent and what apksim answered.
+- **Simulators**: every running instance; pick one, or quit it. Launch an APK with options (device, appearance, locale,
+  permissions, adb, fresh data), or again from the recent ones.
+- **Device**: appearance, device or custom size, skin, font scale, locale, time zone, network, permissions, memory pressure, process death.
+- **App**: the app and what it has stored, who is in control of the simulator, and adb.
+- **Inspector**: the UI tree with search, composable names, recomposition counts and each element's details.
+- **Debug**: the app's log, events and failed requests, recordings, and instrumented tests.
+- **Log**: every command sent and what apksim answered.
 
 ## Run
 
@@ -21,7 +21,8 @@ cargo run --release             # the real thing: needs apksim installed and an 
 APKSIM_UI_MOCK=1 cargo run      # a window against a built-in fake simulator
 ```
 
-`APKSIM_HOME` overrides apksim's state folder.
+`APKSIM_HOME` overrides apksim's state folder. The `apksim` program is `APKSIM_BIN_PATH` if set, else looked for on `PATH`, in
+Homebrew's folders and in `~/.local/bin`. To make a Mac app, see [packaging/README.md](packaging/README.md).
 
 The screen is apksim's own frames, shared as IOSurfaces (`surfacewatch`) and drawn with no copy in this app; if an
 instance refuses, it polls screenshots instead and says so in the Log tab. `APKSIM_UI_STATS=1` prints frame rates.
@@ -33,20 +34,47 @@ No display, no simulator needed:
 ```sh
 cargo test                                                   # UI driven through Rune's Runtime + the wire protocol
 cargo run -- --list-scenes
-cargo run -- --snap shots/inspector.png --scene inspector    # also: empty, device, dark, settings, skin, watch, ask, log
+cargo run -- --snap shots/inspector.png --scene inspector    # --list-scenes has the rest; debug builds only
 cargo run -- --scene device --script shots/steps.json --tree tree.json
 ```
-
-On macOS without the Xcode license accepted, build with
-`DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo ...`.
 
 ## Using the screen
 
 The pointer is a finger: click to tap, hold to long-press, drag to scroll. The wheel or trackpad scrolls too. Click the screen once to give it keyboard focus,
 then type (Esc is Back). **Pick** turns a click into "select the element under it" in the Inspector tab.
 
-Checks against a real apksim (opt in; each launches and quits its own instance):
+Pinch on the trackpad for two fingers, or drag with Option held: the second finger mirrors the first through the middle of the screen.
+
+| | |
+|---|---|
+| Cmd+O | Launch an APK (or drop one on the window) |
+| Cmd+S | Save a screenshot, in `screenshots` in apksim's state folder |
+| Cmd+Backspace, Cmd+Shift+H | Back, Home |
+| Cmd+Shift+U | Return to the app |
+| Cmd+R | Restart the app |
+| Cmd+Shift+] and [ | Next, previous simulator |
+| Cmd+1 to 5 | Tabs |
+
+When a simulator stops answering, its last picture is covered and input is not sent. It goes on by itself when the simulator does.
+
+## adb
+
+Simulators launched here can be reached with adb. **Connect** in the App tab adds one to `adb devices` as `localhost:PORT`;
+launched **As emulator**, it lists itself. One started without adb has to be relaunched with it, which the App tab does.
+Android Studio and Flutter have not been tried, and debuggers cannot attach.
+
+## Control tokens
+
+For a simulator started with `--control-token-file`, the token file is found by itself where possible. Otherwise start this app
+with `APKSIM_CONTROL_TOKEN_FILE` set to it.
+
+## Checks against a real apksim
+
+Opt in; each launches and quits its own instance:
 
 ```sh
-APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_apksim
+APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
 ```
+
+The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
+`APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.
