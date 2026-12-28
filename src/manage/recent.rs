@@ -29,18 +29,22 @@ pub fn read(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Makes one change to the list on disk as it is now, so that two windows do not undo each other, and gives the result.
-/// Written beside the file and renamed over it: whole, or not at all.
 pub fn save(folder: &Path, change: &Change) -> io::Result<Vec<PathBuf>> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = read(folder);
     apply(&mut list, change);
-    fs::create_dir_all(folder)?;
     let names: Vec<&str> = list.iter().filter_map(|p| p.to_str()).collect();
-    let new = folder.join(format!("recent.json.{}", std::process::id()));
-    let written = fs::write(&new, serde_json::to_vec(&names)?).and_then(|()| fs::rename(&new, folder.join("recent.json")));
+    write(folder, "recent.json", &serde_json::to_vec(&names)?).map(|()| list)
+}
+
+/// Writes a file beside where it goes and renames it: whole, or not at all.
+pub fn write(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let new = folder.join(format!("{name}.{}", std::process::id()));
+    let written = fs::write(&new, bytes).and_then(|()| fs::rename(&new, folder.join(name)));
     if written.is_err() { fs::remove_file(&new).ok(); }
-    written.map(|()| list)
+    written
 }
 
 pub fn look(list: Vec<PathBuf>) -> Vec<Recent> { list.into_iter().map(|path| Recent { missing: !path.is_file(), path }).collect() }

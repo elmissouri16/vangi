@@ -1723,7 +1723,7 @@ impl Real {
         let live = Arc::new(Live::new());
         let before: Vec<u32> = live.instances().iter().map(|i| i.pid).collect();
         let args: Vec<String> = ["--control", "auto"].iter().chain(more).map(|a| a.to_string()).chain([apk.clone()]).collect();
-        live.start(&args, Box::new(|why| eprintln!("apksim: {why}"))).expect("apksim starts");
+        live.start(&args, Box::new(|f| eprintln!("apksim: {}", f.why))).expect("apksim starts");
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(inst) = live.instances().into_iter().find(|i| !before.contains(&i.pid) && i.apk == apk.rsplit('/').next().unwrap()) {

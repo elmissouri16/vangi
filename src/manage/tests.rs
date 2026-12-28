@@ -147,7 +147,7 @@ fn a_failed_launch_is_explained_in_apksims_own_words() {
 fn a_program_that_fails_is_heard_and_one_that_ends_well_is_not() {
     let (tx, rx) = std::sync::mpsc::channel();
     let run = |script: &str, tx: std::sync::mpsc::Sender<String>|
-        start(Path::new("/bin/sh"), &["-c".into(), script.into(), "a $(b) 'c'.apk".into()], Box::new(move |w| { tx.send(w).ok(); })).unwrap();
+        start(Path::new("/bin/sh"), &["-c".into(), script.into(), "a $(b) 'c'.apk".into()], Box::new(move |w| { tx.send(w.why).ok(); })).unwrap();
     run("echo \"no good: $0\" >&2; exit 2", tx.clone());
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).as_deref(), Ok("no good: a $(b) 'c'.apk"), "and a file name is never read as shell");
     run("exit 0", tx);
@@ -157,7 +157,7 @@ fn a_program_that_fails_is_heard_and_one_that_ends_well_is_not() {
 #[test]
 fn a_failure_long_after_the_launch_reaches_the_launcher_and_the_new_simulator_is_selected() {
     let (mut rt, _) = app();
-    rt.state.manage.starting.push(Starting { apk: "flutter-gallery.apk".into(), before: vec![48211, 48377] });
+    rt.state.manage.starting.push(Starting { apk: "flutter-gallery.apk".into(), before: vec![48211, 48377], ..Starting::default() });
     rt.state.note = Some(Ok("Launching…".into()));
     listed(&mut rt.state);
     assert_eq!((rt.state.selected, &rt.state.note), (Some(7402), &None), "it has come up: that is the one they wanted");

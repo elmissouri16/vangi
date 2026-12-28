@@ -154,7 +154,7 @@ impl Backend for Slow {
     fn screenshot(&self, i: &Instance) -> Result<Shot, String> { self.inner.screenshot(i) }
     fn launch(&self, a: &str) -> Result<String, String> { self.inner.launch(a) }
     fn running(&self, _: &Instance) -> bool { self.ends.lock().unwrap().is_none_or(|e| Instant::now() < e) }
-    fn start(&self, args: &[String], _: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
+    fn start(&self, args: &[String], _: Box<dyn FnOnce(super::super::launch::Failure) + Send>) -> Result<String, String> {
         assert!(!self.running(&self.inner.instances()[0]), "it still holds its data");
         self.order.lock().unwrap().push(args.join(" "));
         Ok("Launching…".into())

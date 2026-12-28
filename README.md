@@ -69,6 +69,18 @@ Pinch on the trackpad for two fingers, or drag with Option held: the second fing
 
 When a simulator stops answering, its last picture is covered and input is not sent. It goes on by itself when the simulator does.
 
+## When an app does not start
+
+A new file is looked at first (`apksim compat`, under a second). One that cannot run here, such as a build for another processor, is not
+started unless you insist.
+
+If an app ends within 30 seconds and apksim's output points to a fix, it is started once more with it: without a native library that
+crashed (`--skip-library`), or with libraries rearranged that a Mac cannot map (`--move-shared-data`, experimental). The sidebar says so.
+A fix that keeps the app running for 30 seconds is used at once the next time, until the file changes.
+
+Erasing the app's data, and starting it in Google's own simulator (`--engine droidsim`, which needs Google's Android CLI), are
+offered where they may help, and done only after a second click.
+
 ## adb
 
 Simulators launched here can be reached with adb. **Connect** in the App tab adds one to `adb devices` as `localhost:PORT`;

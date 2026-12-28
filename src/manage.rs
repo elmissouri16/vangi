@@ -16,6 +16,7 @@ pub mod adb;
 pub mod data;
 pub mod launch;
 pub mod recent;
+pub mod rescue;
 
 use data::{Facts, Slot};
 use launch::Options;
@@ -45,7 +46,8 @@ pub enum Leaving {
 pub struct Stored { pub port: u16, pub pid: u32, pub package: String, pub activity: String, pub facts: Facts, pub slots: Vec<Slot> }
 
 /// A launch whose simulator has not shown up yet.
-struct Starting { apk: String, before: Vec<u32> }
+#[derive(Default)]
+struct Starting { apk: String, before: Vec<u32>, path: PathBuf, fixes: Vec<rescue::Fix>, second: bool }
 
 #[derive(Default)]
 pub struct Manage {
@@ -72,6 +74,9 @@ pub struct Manage {
     /// The simulators this window holds the lease of.
     held: Vec<u16>,
     starting: Vec<Starting>,
+    /// What can be done about the last failure.
+    offer: Option<rescue::Offer>,
+    trials: Vec<rescue::Trial>,
     pub adb: adb::Adb,
     seen: Option<Instant>,
     /// Read the stored data once more with the next tick.
@@ -101,6 +106,7 @@ pub fn tick(s: &mut State) {
     });
     if changed { redraw(s); }
     if std::mem::take(&mut s.manage.settle) { shown(s); }
+    rescue::tick(s);
     adb::tick(s);
 }
 
@@ -123,13 +129,14 @@ pub fn listed(s: &mut State) {
     m.leaving.retain(|pid, _| instances.iter().any(|i| i.pid == *pid));
     m.held.retain(|port| instances.iter().any(|i| i.port == *port));
     let mut came = None;
-    m.starting.retain(|l| match instances.iter().find(|i| i.apk == l.apk && !l.before.contains(&i.pid)) {
-        Some(i) => { came = Some(i.port); false }
+    m.starting.retain_mut(|l| match instances.iter().find(|i| i.apk == l.apk && !l.before.contains(&i.pid)) {
+        Some(i) => { came = Some((i.port, i.pid, std::mem::take(l))); false }
         None => true,
     });
     // It is the one they asked for, unless a finger is on another's screen.
-    if let Some(port) = came {
+    if let Some((port, pid, l)) = came {
         if s.manage.starting.is_empty() { s.note = None; }
+        rescue::came(s, l, pid);
         if s.touch.is_none() { s.arrive(port); }
     }
     shown(s); // a slot may be free now, or taken
@@ -228,41 +235,14 @@ fn change_recent(s: &mut State, change: Change) {
 /// Starts the chosen APK with the chosen options.
 pub fn launch(s: &mut State) {
     let Some(apk) = s.apk.clone() else { return };
+    s.manage.offer = None;
     let args = match s.manage.options.flags() {
         Ok(flags) => flags,
         Err(e) => { s.manage.options_open = true; s.note = Some(Err(e)); return; }
     };
     // It erases what the app has stored: never by a setting left on.
     s.manage.options.fresh = false;
-    run(s, apk, args, None);
-}
-
-/// Starts an APK, once `after`, if any, has quit.
-fn run(s: &mut State, apk: PathBuf, mut args: Vec<String>, after: Option<Instance>) {
-    let Some(path) = apk.to_str().map(str::to_owned) else { s.note = Some(Err("apksim cannot take this file's name".into())); return };
-    // Flags go before the APK; after it they are the app's.
-    args.splice(0..0, ["--control".to_owned(), "auto".to_owned()]);
-    args.push(path);
-    s.note = Some(Ok("Launching…".into()));
-    if let Some(i) = &after { s.manage.leaving.insert(i.pid, Leaving::Going(Instant::now())); }
-    let name = apk.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    s.manage.starting.push(Starting { apk: name.clone(), before: s.instances.iter().map(|i| i.pid).collect() });
-    let (inbox, waker, failing) = (s.inbox.clone(), s.waker.clone(), name.clone());
-    let failed = Box::new(move |why: String| {
-        inbox.lock().unwrap().push(Msg::Then(Box::new(move |s| { not_started(s, &failing, why); s.refresh_instances(); true })));
-        if let Some(w) = waker { w() }
-    });
-    s.background(move |b| { if let Some(i) = &after { adb::end(b, i)?; } b.start(&args, failed) }, move |s, res| {
-        match res {
-            Ok(m) => { s.note = Some(Ok(m)); change_recent(s, Change::Add(apk)); }
-            Err(e) => {
-                if let Some(r) = s.manage.recent.iter_mut().find(|r| r.path == apk) { r.missing = !apk.is_file(); }
-                not_started(s, &name, e);
-            }
-        }
-        s.refresh_instances();
-        true
-    });
+    rescue::run(s, apk, args, None);
 }
 
 fn not_started(s: &mut State, apk: &str, why: String) {
@@ -302,7 +282,7 @@ pub fn launcher(s: &State, ui: Ui) -> El {
         .child(go);
     if let Some(note) = &s.note {
         let note = match note { Ok(m) => ui.note("note", m.clone()), Err(e) => ui.error("note", e.clone()) };
-        launch = launch.child(col().w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note));
+        launch = launch.child(col().w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note)).children(rescue::view(s, ui));
     }
     // With the options open there is room for the running simulators or for these.
     if s.manage.recent.is_empty() || open { return launch; }
@@ -551,6 +531,11 @@ pub fn scene(s: &mut State, name: &str) {
             s.note = Some(Err("ComposeApp-debug.apk: --device: unknown device: galaxy-s26 (phone, foldable, tablet, desktop, tv, watch, wear, watch-small, watch-large, auto, galaxy-s25, galaxy-s25-plus, galaxy-s25-ultra, galaxy-a56, pixel-10-pro-fold, galaxy-z-fold7, galaxy-z-flip7, galaxy-z-trifold, or WxH[@density] in dp, or WxHpx@Ndpi)".into()));
         }
         "recent" => {}
+        "blocked" | "fallen" => {
+            s.apk = Some("/apks/com.example.player-armeabi-v7a.apk".into());
+            s.note = Some(Err(if name == "blocked" { launch::other_processor("armeabi-v7a") } else { "native crash: SIGSEGV in lib/arm64-v8a/libplayer.so+0x46f8. Starting it without libplayer.so did not help.".into() }));
+            rescue::scene(s, name == "blocked");
+        }
         _ => {
             s.tab = Tab::App;
             shown(s);

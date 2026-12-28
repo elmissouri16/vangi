@@ -203,7 +203,7 @@ impl Backend for Mock {
         Ok(Shot::new(w, h, px))
     }
 
-    fn start(&self, args: &[String], _: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
+    fn start(&self, args: &[String], _: Box<dyn FnOnce(crate::manage::launch::Failure) + Send>) -> Result<String, String> {
         self.sent.lock().unwrap().push(format!("apksim {}", args.join(" ")));
         self.launch(args.last().map_or("", String::as_str))
     }

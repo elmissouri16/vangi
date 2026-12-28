@@ -129,6 +129,8 @@ fn main() {
             // Managing simulators: rows on their way out, a launch that failed, the App tab, and someone else in control.
             ("manage-quit", |s| { mocked(s); manage::scene(s, "quit"); }),
             ("manage-launch", |s| { mocked(s); manage::scene(s, "launch"); }),
+            ("manage-blocked", |s| { mocked(s); manage::scene(s, "blocked"); }),
+            ("manage-fallen", |s| { mocked(s); manage::scene(s, "fallen"); }),
             ("manage-app", |s| { mocked(s); manage::scene(s, "app"); }),
             ("manage-adb", |s| { mocked(s); manage::scene(s, "adb"); }),
             ("manage-relaunch", |s| { mocked(s); manage::scene(s, "relaunch"); }),

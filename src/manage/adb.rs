@@ -243,7 +243,7 @@ fn relaunch(s: &mut State) {
     if let Some(v) = &d.device { args.extend(["--device".into(), v.clone()]); }
     if let Some(dark) = d.dark { args.extend(["--appearance".into(), if dark { "dark" } else { "light" }.into()]); }
     if let Some(l) = d.locale.as_deref().and_then(|l| launch::locale(l).ok()) { args.extend(["--locale".into(), l]); }
-    super::run(s, apk, args, Some(i));
+    super::rescue::run(s, apk, args, Some(i));
 }
 
 /// The data slot a new launch would open once this simulator is gone, if that is not the one it has now.

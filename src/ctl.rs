@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::manage::launch::Failure;
 use crate::feed::Feed;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
@@ -60,9 +61,9 @@ pub trait Backend: Send + Sync {
     fn program(&self) -> Result<PathBuf, String> { Ok("apksim".into()) }
     /// Whether the instance's process still runs.
     fn running(&self, _: &Instance) -> bool { true }
-    /// Starts `apksim` with these arguments, the APK last. `failed` hears apksim's own message if it ends in
+    /// Starts `apksim` with these arguments, the APK last. `failed` hears how, if it ends in
     /// failure, then or later.
-    fn start(&self, args: &[String], _failed: Box<dyn FnOnce(String) + Send>) -> Result<String, String> { self.launch(args.last().map_or("", String::as_str)) }
+    fn start(&self, args: &[String], _failed: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> { self.launch(args.last().map_or("", String::as_str)) }
     /// The write lease that connections to this port are to use, or none.
     fn hold(&self, _port: u16, _lease: Option<String>) {}
 }
@@ -473,7 +474,7 @@ impl Backend for Live {
         Ok(format!("launching {apk}"))
     }
 
-    fn start(&self, args: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
+    fn start(&self, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> {
         let apk = args.last().map_or("", String::as_str);
         if !Path::new(apk).is_file() { return Err(format!("no such file: {apk}")); }
         crate::manage::launch::start(&self.program()?, args, failed)?;

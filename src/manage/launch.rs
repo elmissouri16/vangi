@@ -1,9 +1,11 @@
 //! Starting a simulator: its options as `apksim` takes them, and what apksim says when it fails.
 
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use rune::TextEdit;
 
+use super::rescue::{Fix, SOON};
 use crate::model::custom_size;
 
 /// What the next launch is given. `None` or empty: apksim's own default.
@@ -77,22 +79,46 @@ impl Options {
     }
 }
 
+/// How a launch failed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Failure {
+    /// In apksim's own words, mostly.
+    pub why: String,
+    pub fix: Option<Fix>,
+    /// The app crashed. Else it was apksim that would not start it.
+    pub crashed: bool,
+    /// It may be apksim that cannot run it, so that another simulator could.
+    pub elsewhere: bool,
+    pub soon: bool,
+}
+
+/// Reads the last lines apksim printed and its `status N`. `None`: it did not fail.
+pub fn failure(output: &str, soon: bool) -> Option<Failure> {
+    let why = why(output)?;
+    let native = output.trim_end().rsplit_once("status ").is_some_and(|x| matches!(x.1.trim(), "132" | "133" | "134" | "138" | "139"));
+    let elsewhere = native || output.contains("another engine may run this app");
+    Some(Failure { why, fix: Fix::of(output), crashed: native || output.contains("\n[apksim] exit 10: "), elsewhere, soon })
+}
+
 /// Runs `apksim ARGS` and calls `failed` with apksim's own words if it ends in failure, whenever that is: apksim lives
 /// as long as the simulator does.
 ///
 /// It prints a line for every command it gets, so its output goes through `tail`, which keeps the last lines and hands
 /// them over at the end. A pipe straight to this process would break when the window closes, with the simulator still
 /// running; a file would grow without limit.
-pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
-    let child = Command::new("/bin/sh").args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 60"#, "sh"]).arg(program).args(args)
+pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<(), String> {
+    let begun = Instant::now();
+    let child = Command::new("/bin/sh").args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     std::thread::spawn(move || {
         let Ok(out) = child.wait_with_output() else { return };
-        if let Some(why) = why(&String::from_utf8_lossy(&out.stdout)) { failed(why); }
+        if let Some(f) = failure(&String::from_utf8_lossy(&out.stdout), begun.elapsed() < SOON) { failed(f); }
     });
     Ok(())
 }
+
+pub fn other_processor(has: &str) -> String { format!("this build is for {has} processors. A Mac needs the arm64-v8a build.") }
 
 /// The failures that are about the build or the Mac, in words that say what to do. apksim explains them well, but
 /// in the middle of its output and at length.
@@ -100,7 +126,7 @@ fn cannot_run(said: &str, status: &str) -> Option<String> {
     let line = |has: &str| said.lines().rev().find(|l| l.contains(has));
     // `lib/arm64-v8a/libx.so is not in the APK, which has it for armeabi-v7a only: this computer runs arm64-v8a native code`
     if let Some((_, l)) = line("[apksim] exit ").and_then(|l| l.split_once(" is not in the APK, which has it for ")) {
-        return Some(format!("this build is for {} processors. A Mac needs the arm64-v8a build.", l.split(" only").next().unwrap_or("other")));
+        return Some(other_processor(l.split(" only").next().unwrap_or("other")));
     }
     // `mprotect(PROT_WRITE|PROT_EXEC) refused in lib/arm64-v8a/libnode.so+0x224e81c (Permission denied): macOS …`. Some
     // apps get by without that memory, so it counts only when native code ended it all: by a signal, 128 and up.
@@ -122,6 +148,9 @@ pub fn why(output: &str) -> Option<String> {
     // `[apksim] exit 1: the launch failed: REASON` is the last word when there is one.
     let ended = lines.iter().rev().find_map(|l| Some(l.strip_prefix("[apksim] exit ")?.split_once(": ")?.1.to_owned()))
         .filter(|l| l != "native abort"); // what was said before it tells why
+    // `the app crashed (FATAL EXCEPTION above)`: that is, two lines below `E/AndroidRuntime: FATAL EXCEPTION: main`.
+    let crash = || lines.iter().rposition(|l| l.starts_with("Process: ")).and_then(|n| lines.get(n + 1)).filter(|l| !l.is_empty()).map(|l| format!("it crashed: {l}"));
+    let ended = if ended.as_ref().is_some_and(|e| e.contains("FATAL EXCEPTION above)")) { crash().or(ended) } else { ended };
     let thrown = || lines.iter().rev().find_map(|l| Some(l.strip_prefix("Exception in thread ")?.split_once("\" ")?.1.to_owned()));
     let noise = |l: &str| !l.contains(char::is_alphanumeric) || l.starts_with([' ', '\t']) || l.ends_with(" ms") || l.starts_with("WARNING: ")
         || ["[apksim] control ", "[apksim] known gaps", "[apksim] gaps", "[apksim] saved ", "[apksim] translated ", "[apksim] exit ", "[apksim] loaded ", "<---"].iter().any(|p| l.starts_with(p));
