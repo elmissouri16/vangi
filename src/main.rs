@@ -229,6 +229,8 @@ fn main() {
             ("android-get", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); }),
             ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
             ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
+            ("android-new", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); }),
+            ("android-edit", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, true); }),
             ("android-delete", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::manager::scene(s); }),
             // The sidebar with parts of it folded; and Launch alone, with something chosen.
             ("folded", |s| {

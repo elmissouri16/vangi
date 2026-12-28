@@ -1,5 +1,5 @@
 //! The window with what Google's emulator keeps on this Mac: the virtual devices and the Android versions, what they
-//! take of the disk, and deleting them; `getting` has the versions to get. It stands by itself, with or without the console.
+//! take of the disk, and deleting them; `getting` has the versions to get, `editor` the devices to make and change. It stands by itself, with or without the console.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -8,10 +8,11 @@ use rune::tok::{self, space, type_};
 use rune::{Cx, El, ScrollSpec, SharedWindowSpec, Tx, WindowHandle, col, row, text};
 
 use super::disk::{Device, Held, Version, What};
+use super::editor::{self, Editor};
 use super::getting::{self, Gets};
 use crate::manage::data::human;
 use crate::model::State;
-use crate::ui::{NOTE, TRASH, Ui};
+use crate::ui::{NOTE, SET, TRASH, Ui};
 use crate::view::BAND;
 
 pub const KEY: &str = "android";
@@ -27,12 +28,18 @@ pub struct Manager {
     pub held: Option<Held>,
     next: Option<Instant>,
     /// Whose Delete was clicked, until it is confirmed.
-    asked: Option<What>,
-    going: Option<What>,
-    failed: Option<(What, String)>,
+    pub asked: Option<What>,
+    pub going: Option<What>,
+    pub failed: Option<(What, String)>,
     /// What was deleted or has arrived last.
     pub done: Option<String>,
     pub get: Gets,
+    pub edit: Option<Editor>,
+}
+
+impl Manager {
+    /// What was asked, and what was said of the last thing done.
+    pub fn clear(&mut self) { (self.asked, self.failed, self.done) = (None, None, None); }
 }
 
 /// Opens the window, or brings it forward.
@@ -46,7 +53,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
 
 pub fn window() -> SharedWindowSpec<State> {
     SharedWindowSpec::new(KEY, "Android Versions and Devices", (560.0, 560.0), view).min_size((440.0, 320.0)).titlebar(rune::Titlebar::new(BAND)).poll(poll)
-        .on_close(|s: &mut State, _| { let m = &mut s.android; m.get.closed(); (m.window, m.asked, m.failed, m.done, m.next) = (None, None, None, None, None); })
+        .on_close(|s: &mut State, _| { let m = &mut s.android; m.get.closed(); m.clear(); (m.window, m.next, m.edit) = (None, None, None); })
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -83,14 +90,14 @@ pub fn look(s: &mut State) {
 }
 
 /// Whether it runs, or is about to.
-fn runs(s: &State, d: &Device) -> bool { d.running || s.instances.iter().any(|i| i.emulated && i.dir == d.dir) || starts(s, d) }
+pub fn runs(s: &State, d: &Device) -> bool { d.running || s.instances.iter().any(|i| i.emulated && i.dir == d.dir) || starts(s, d) }
 fn starts(s: &State, d: &Device) -> bool { s.virtuals.starting.get(&d.id).is_some_and(Option::is_none) }
 
 fn users<'a>(s: &'a State, path: &'a str) -> impl Iterator<Item = &'a Device> { s.android.held.iter().flat_map(|h| &h.devices).filter(move |d| d.needs.iter().any(|n| n == path)) }
 
-fn ask(s: &mut State, what: What) { let m = &mut s.android; (m.asked, m.failed, m.done) = (Some(what), None, None); }
+pub fn ask(s: &mut State, what: What) { let m = &mut s.android; (m.asked, m.failed, m.done) = (Some(what), None, None); }
 
-fn delete(s: &mut State) {
+pub fn delete(s: &mut State) {
     if s.android.going.is_some() { return; }
     let Some(what) = s.android.asked.take() else { return };
     let name = name_of(s, &what);
@@ -99,9 +106,12 @@ fn delete(s: &mut State) {
         s.android.going = None;
         match res {
             Ok(freed) => {
-                let gone = match &what { What::Device(id) => vec![id.clone()], What::Version { with, .. } => with.clone() };
+                let gone = match &what { What::Data(_) => vec![], What::Device(id) => vec![id.clone()], What::Version { with, .. } => with.clone() };
                 s.virtuals.starting.retain(|id, _| !gone.contains(id));
-                s.android.done = Some(format!("Deleted {name}. {} are free again.", human(freed)));
+                let does = if matches!(what, What::Data(_)) { "Erased the data of" } else { "Deleted" };
+                s.android.done = Some(format!("{does} {name}. {} are free again.", human(freed)));
+                // Now all of it can be changed.
+                if let What::Data(id) = &what { if s.android.edit.is_some() { let done = s.android.done.take(); editor::open(s, id); s.android.done = done; } }
             }
             Err(why) => s.android.failed = Some((what, why)),
         }
@@ -113,7 +123,7 @@ fn delete(s: &mut State) {
 fn name_of(s: &State, what: &What) -> String {
     let held = s.android.held.as_ref();
     match what {
-        What::Device(id) => held.and_then(|h| h.devices.iter().find(|d| d.id == *id)).map(|d| d.name.clone()),
+        What::Device(id) | What::Data(id) => held.and_then(|h| h.devices.iter().find(|d| d.id == *id)).map(|d| d.name.clone()),
         What::Version { path, .. } => held.and_then(|h| h.versions.iter().find(|v| v.path == *path)).map(|v| format!("{} ({})", v.name, v.kind)),
     }.unwrap_or_else(|| "it".into())
 }
@@ -131,16 +141,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let m = &s.android;
     let mut page = col().key("android").w_full().px(EDGE).pt(space::S1).pb(EDGE).gap(20.0);
     page = match &m.held {
+        Some(_) if m.edit.is_some() && !m.get.open => page.children(m.edit.as_ref().map(|e| editor::view(s, e, ui))),
         Some(_) if m.get.open => page.child(getting::view(s, ui)),
         None => page.child(ui.note("android-looking", "Looking…").px(space::S3)),
         Some(h) => page.child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")),
     };
-    let (title, back) = if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
+    let (title, back) = if let Some(e) = m.edit.as_ref().filter(|_| !m.get.open) { (e.of.as_ref().map_or("New Device", |o| o.1.name.as_str()), Some(ui.step("editor-back", "Back", true, editor::close))) } else if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
     let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).gap(space::S2).center_y().window_drag().children(back)
-        .child(text(title).font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
+        .child(text(title.to_owned()).font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
     let done = m.done.as_ref().map(|d| ui.note("android-done", d.clone()).px(EDGE + space::S3).pb(space::S3));
     col().w_full().h_full().fill(ui.t.bg).child(band)
-        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done).children(m.get.shows_licence().then(|| getting::licence_buttons(ui)))
+        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done).children(m.edit.as_ref().filter(|_| !m.get.open).map(|e| editor::buttons(e, ui))).children(m.get.shows_licence().then(|| getting::licence_buttons(ui)))
 }
 
 fn sum(ui: Ui, key: &str, bytes: impl Iterator<Item = u64>) -> Option<El> {
@@ -150,8 +161,10 @@ fn sum(ui: Ui, key: &str, bytes: impl Iterator<Item = u64>) -> Option<El> {
 
 fn devices(s: &State, h: &Held, ui: Ui) -> El {
     let mut rows: Vec<El> = h.devices.iter().map(|d| device(s, h, d, ui)).collect();
-    if rows.is_empty() { rows.push(ui.note("no-devices", "No virtual devices. Android Studio’s Device Manager makes them.").px(space::S2).py(10.0)); }
-    ui.section_with("Devices", sum(ui, "devices-size", h.devices.iter().map(|d| d.bytes)), rows, None)
+    if rows.is_empty() { rows.push(ui.note("no-devices", "No virtual devices yet.").px(space::S2).py(10.0)); }
+    let side = row().gap(space::S1).center_y().children(sum(ui, "devices-size", h.devices.iter().map(|d| d.bytes)))
+        .children(h.sdk.is_some().then(|| ui.button("device-new", "New Device…", editor::new)));
+    ui.section_with("Devices", Some(side), rows, None)
 }
 
 fn device(s: &State, h: &Held, d: &Device, ui: Ui) -> El {
@@ -168,8 +181,10 @@ fn device(s: &State, h: &Held, d: &Device, ui: Ui) -> El {
         None if runs(s, d) || lost => None,
         None => { let id = id.clone(); Some(ui.button(format!("device-start-{id}"), "Start", move |s| super::view::start(s, id.clone()))) }
     };
-    let error = if lost { Some("Its Android version is gone, so it cannot start.".to_owned()) } else { s.virtuals.starting.get(&d.id).cloned().flatten() };
+    let error = if lost { Some(d.needs.iter().find_map(|n| getting::state(s, n)).unwrap_or_else(|| "Its Android version is not on this Mac, so it cannot start.".to_owned())) } else { s.virtuals.starting.get(&d.id).cloned().flatten() };
     let says = if runs(s, d) { Err(format!("{} is running. Quit it first.", d.name)) } else { Ok((format!("This deletes {}, with its apps and all they have stored. It cannot be undone.", d.name), "Delete")) };
+    let edit = { let id = id.clone(); ui.glyph(format!("device-edit-{id}"), &SET, &format!("Change {}", d.name), ui.t.text_secondary, move |s| editor::open(s, &id)) };
+    let does = Some(row().gap(space::S1).center_y().children(does).child(edit));
     entry(s, ui, Entry { key: format!("device-{id}"), name: &d.name, sub, bytes: d.bytes, does, error, what, says })
 }
 
@@ -220,7 +235,7 @@ struct Entry<'a> {
 
 /// Whether both are about the same thing, whichever devices go with it.
 fn same(a: &What, b: &What) -> bool {
-    match (a, b) { (What::Device(a), What::Device(b)) => a == b, (What::Version { path: a, .. }, What::Version { path: b, .. }) => a == b, _ => false }
+    match (a, b) { (What::Device(a), What::Device(b)) | (What::Data(a), What::Data(b)) => a == b, (What::Version { path: a, .. }, What::Version { path: b, .. }) => a == b, _ => false }
 }
 
 fn entry(s: &State, ui: Ui, e: Entry) -> El {

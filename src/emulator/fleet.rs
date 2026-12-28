@@ -10,6 +10,7 @@ use super::Emulators;
 use super::apps::{self, Refusal, Step};
 use super::disk::{self, Held, What};
 use super::logcat::App;
+use super::make::{self, Setup};
 use super::store::{self, Ended, Licence, Offer, Shop};
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
@@ -19,6 +20,7 @@ use crate::manage::launch::Failure;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
 
+const NO_HOME: &str = "There is no home folder.";
 const NO_SDK: &str = "There is no Android SDK on this Mac.";
 /// Longer than any start: the first one of a new device takes about a minute.
 const UP: Duration = Duration::from_secs(240);
@@ -78,6 +80,9 @@ impl Backend for Fleet {
         store::get(&sdk, o, &busy, stop, step)
     }
     fn discard(&self, path: &str) -> Result<(), String> { store::discard(&virt::sdk().ok_or(NO_SDK)?, path) }
+    fn setup(&self, id: &str) -> Option<(Setup, bool)> { make::read(&virt::home()?, virt::sdk().as_deref(), id) }
+    fn make(&self, s: &Setup) -> Result<String, String> { make::make(&virt::home().ok_or(NO_HOME)?, s) }
+    fn change(&self, id: &str, old: &Setup, new: &Setup) -> Result<(), String> { make::change(&virt::home().ok_or(NO_HOME)?, virt::sdk().as_deref(), id, old, new) }
     fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         // Those of others are left as they are: a test may count on it.
         if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }

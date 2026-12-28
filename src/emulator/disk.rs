@@ -47,7 +47,12 @@ pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devi
 
 /// What to delete. A version that devices need goes only with them: those the user was told of.
 #[derive(Clone, Debug, PartialEq)]
-pub enum What { Device(String), Version { path: String, with: Vec<String> } }
+pub enum What {
+    Device(String),
+    /// All that a device has stored. It stays, as new.
+    Data(String),
+    Version { path: String, with: Vec<String> },
+}
 
 pub(super) fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 
@@ -111,16 +116,21 @@ fn versions(images: &Path) -> Vec<Version> {
     all
 }
 
+/// The versions that a device's `config.ini` names, as `Version::path`.
+pub(super) fn needs(config: &str, sdk: Option<&Path>) -> Vec<String> {
+    config.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().starts_with("image.sysdir.")).filter_map(|(_, dir)| {
+        // From the SDK on; some tools write all of it.
+        let dir = Path::new(dir.trim());
+        let dir = sdk.and_then(|s| dir.strip_prefix(s).ok()).unwrap_or(dir).strip_prefix("system-images").ok()?;
+        let parts: Vec<&str> = dir.iter().filter_map(|p| p.to_str()).collect();
+        (parts.len() == 3).then(|| parts.join("/"))
+    }).collect()
+}
+
 fn devices(home: &Path, sdk: Option<&Path>) -> Vec<Device> {
     virt::read(home).into_iter().map(|v| {
         let config = fs::read_to_string(v.dir.join("config.ini")).unwrap_or_default();
-        let needs: Vec<String> = config.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().starts_with("image.sysdir.")).filter_map(|(_, dir)| {
-            // From the SDK on; some tools write all of it.
-            let dir = Path::new(dir.trim());
-            let dir = sdk.and_then(|s| dir.strip_prefix(s).ok()).unwrap_or(dir).strip_prefix("system-images").ok()?;
-            let parts: Vec<&str> = dir.iter().filter_map(|p| p.to_str()).collect();
-            (parts.len() == 3).then(|| parts.join("/"))
-        }).collect();
+        let needs = needs(&config, sdk);
         let platform = needs.first().and_then(|n| n.split('/').next()).map(str::to_owned).or_else(|| value(&config, "target"));
         Device { android: platform.map(|p| virt::version(&p).0).unwrap_or_else(|| "Android".into()), running: running(&v.dir), bytes: size(&v.dir), needs, id: v.id, name: v.name, dir: v.dir }
     }).collect()
@@ -148,6 +158,11 @@ pub fn delete(sdk: Option<&Path>, home: Option<&Path>, what: &What, open: &[Path
             let d = all.iter().find(|d| d.id == *id).ok_or("It is no longer there.")?;
             may_go(home, &all, d, open)?;
             device(home, d)
+        }
+        What::Data(id) => {
+            let d = all.iter().find(|d| d.id == *id).ok_or("It is no longer there.")?;
+            may_go(home, &all, d, open)?;
+            data(home, d)
         }
         What::Version { path, with } => {
             let images = sdk.ok_or("there is no Android SDK")?.join("system-images");
@@ -195,6 +210,26 @@ fn device(home: &Path, d: &Device) -> Result<u64, String> {
     let name = d.dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let freed = remove(home, &d.dir, &name)?;
     match fs::remove_file(&ini) { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", ini.display())), _ => Ok(freed) }
+}
+
+/// What the emulator keeps in a device's folder: the disks (and what was written since, in `.qcow2`), the state it goes
+/// on from, and notes of its own. What it is set to is none of this.
+const DISKS: [&str; 4] = ["userdata-qemu.img", "cache.img", "encryptionkey.img", "sdcard.img.qcow2"];
+const NOTES: [&str; 8] = ["snapshots", "data", "modem_simulator", "bootcompleted.ini", "hardware-qemu.ini", "initrd", "read-snapshot.txt", "version_num.cache"];
+
+/// Empties a device: all of that goes at once, by way of a folder beside it.
+fn data(home: &Path, d: &Device) -> Result<u64, String> {
+    sweep(home);
+    let going = home.join(format!("{GOING}{}-{}-data", std::process::id(), d.id));
+    let failed = |e: io::Error| format!("could not erase it: {e}");
+    fs::create_dir(&going).map_err(failed)?;
+    let of = |n: &str| NOTES.contains(&n) || DISKS.iter().any(|f| n.strip_prefix(f).is_some_and(|r| r.is_empty() || r == ".qcow2"));
+    for e in fs::read_dir(&d.dir).map_err(failed)?.flatten() {
+        if e.file_name().to_str().is_some_and(of) { fs::rename(e.path(), going.join(e.file_name())).map_err(failed)?; }
+    }
+    let bytes = size(&going);
+    fs::remove_dir_all(&going).map_err(|e| format!("could not erase all of it: {e}. What is left is in {}.", going.display()))?;
+    Ok(bytes)
 }
 
 /// Deletes a folder by way of another name in `under`, which is on the same disk.

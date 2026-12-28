@@ -16,6 +16,7 @@ use crate::feed::Feed;
 use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
+use crate::emulator::make::Setup;
 use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting};
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
@@ -93,6 +94,11 @@ pub trait Backend: Send + Sync {
     fn get(&self, _: &Offer, _stop: &AtomicBool, _step: &dyn Fn(Getting)) -> Result<(), Ended> { Err(Some("no Android SDK".into())) }
     /// Throws away what had arrived of a version.
     fn discard(&self, _path: &str) -> Result<(), String> { Ok(()) }
+    /// What a device is set to, and whether it has never been started.
+    fn setup(&self, _id: &str) -> Option<(Setup, bool)> { None }
+    /// Makes a device. Its id.
+    fn make(&self, _: &Setup) -> Result<String, String> { Err("no Android Emulator".into()) }
+    fn change(&self, _id: &str, _old: &Setup, _new: &Setup) -> Result<(), String> { Err("no Android Emulator".into()) }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.
     fn start_virtual(&self, _id: &str, _failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> { Err("no Android Emulator".into()) }
     /// Opens an APK in the virtual device of this folder, once that is up. Blocks. With a package to `replace`, that

@@ -26,6 +26,8 @@ static LEFT: Icon = Icon { name: "left", view: 16.0, body: r#"<path d="m9.5 5-3 
 pub static CLOSE: Icon = Icon { name: "close", view: 16.0, body: r#"<path d="m5 5 6 6m0-6-6 6" stroke-linecap="round" stroke="currentColor" stroke-width="1.5"/>"# };
 pub static POWER: Icon = Icon { name: "power", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.4"><path d="M8 2.75v4.5"/><path d="M5 4.4a4.6 4.6 0 1 0 6 0"/></g>"# };
 pub static TRASH: Icon = Icon { name: "trash", view: 16.0, body: r#"<g stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.3"><path d="M2.75 4.25h10.5M6 4.25V2.9c0-.4.3-.65.65-.65h2.7c.35 0 .65.25.65.65v1.35M4 4.25l.55 8.3c.05.7.6 1.2 1.3 1.2h4.3c.7 0 1.25-.5 1.3-1.2l.55-8.3"/><path d="M6.75 7v4M9.25 7v4"/></g>"# };
+/// Knobs on their lines: to change how something is set.
+pub static SET: Icon = Icon { name: "set", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.3"><path d="M2.5 5h5.2M11.3 5h2.2M2.5 11h2.2M8.3 11h5.2"/><circle cx="9.5" cy="5" r="1.7"/><circle cx="6.5" cy="11" r="1.7"/></g>"# };
 /// Two screens side by side; a window with its left part marked, and with its right one.
 pub static BESIDE: Icon = Icon { name: "beside", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="4.5" height="10" rx="1.2"/><rect x="9" y="3" width="4.5" height="10" rx="1.2"/></g>"# };
 pub static LEFT_SIDE: Icon = Icon { name: "left-side", view: 16.0, body: r#"<g stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="3" width="12.5" height="10" rx="2.2"/><path d="M6.25 3v10"/></g>"# };

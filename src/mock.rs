@@ -13,6 +13,7 @@ use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::device::{self, Battery};
 use crate::emulator::disk::{Device, Held, Version, What};
 use crate::emulator::logcat::App;
+use crate::emulator::make::Setup;
 use crate::emulator::store::{self, Ended, Licence, Offer, Shop, Step as Getting};
 use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
@@ -33,7 +34,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -56,6 +57,8 @@ impl Mock {
             got: Mutex::default(),
             agreed: Mutex::default(),
             breaks: Mutex::default(),
+            made: Mutex::default(),
+            fresh: Mutex::default(),
         }
     }
 
@@ -140,8 +143,10 @@ impl Backend for Mock {
     }
 
     fn virtuals(&self) -> Vec<Virtual> {
-        let deleted = self.deleted.lock().unwrap();
-        [("pixel_9", "Pixel 9", false), ("tests", "Android 14 Emulator", true)].into_iter().filter(|v| !deleted.iter().any(|d| d == v.0)).map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), named: !bare, dir: format!("/avd/{id}.avd").into(), bare }).collect()
+        let (deleted, made) = (self.deleted.lock().unwrap(), self.made.lock().unwrap());
+        [("pixel_9", "Pixel 9", false), ("tests", "Android 14 Emulator", true)].into_iter().filter(|v| !deleted.iter().any(|d| d == v.0)).map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), named: !bare, dir: format!("/avd/{id}.avd").into(), bare })
+            .map(|v| made.iter().find(|m| m.0 == v.id).map_or(v.clone(), |m| Virtual { name: m.1.name.clone(), named: true, ..v }))
+            .chain(made.iter().filter(|m| !["pixel_9", "tests"].contains(&m.0.as_str()) && !deleted.contains(&m.0)).map(|(id, s)| Virtual { id: id.clone(), name: s.name.clone(), named: true, dir: format!("/avd/{id}.avd").into(), bare: false })).collect()
     }
 
     fn sdk(&self) -> Option<PathBuf> { Some("/sdk".into()) }
@@ -157,18 +162,38 @@ impl Backend for Mock {
                 version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path))
                 .chain(self.got.lock().unwrap().iter().map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
             parts: self.breaks.lock().unwrap().iter().map(|o| store::Part { path: o.path.clone(), name: o.name.clone(), kind: o.kind.clone(), api: o.api.clone(), have: o.bytes / 3, all: o.bytes }).collect(),
-            devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); Device { needs: vec![n.into()], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
+            devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); let n = self.made.lock().unwrap().iter().find(|m| m.0 == v.id).map_or(n.to_owned(), |m| m.1.version.clone()); Device { needs: vec![n], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
         }
     }
 
     fn delete(&self, what: &What) -> Result<u64, String> {
-        self.sent.lock().unwrap().push(match what { What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")) });
+        self.sent.lock().unwrap().push(match what { What::Data(id) => format!("erase {id}"), What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")) });
         let mut deleted = self.deleted.lock().unwrap();
         if let What::Version { path, .. } = what { self.got.lock().unwrap().retain(|o| o.path != *path); }
-        match what { What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
+        match what { What::Data(id) => self.fresh.lock().unwrap().push(id.clone()), What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
         Ok(3_020_000_000)
     }
 
+    fn setup(&self, id: &str) -> Option<(Setup, bool)> {
+        if let Some(m) = self.made.lock().unwrap().iter().find(|m| m.0 == id) { return Some((m.1.clone(), true)); }
+        let mut s = Setup::new(if id == "tests" { "android-34/aosp_atd/arm64-v8a" } else { "android-36/google_apis_playstore/arm64-v8a" }.into());
+        if id == "tests" { s = Setup { name: "Android 14 Emulator".into(), model: None, size: (1080, 2340), dpi: 440, quick: false, sound: false, ..s }; }
+        Some((s, self.fresh.lock().unwrap().iter().any(|f| f == id)))
+    }
+    fn make(&self, s: &Setup) -> Result<String, String> {
+        let id = s.name.replace(' ', "_");
+        self.sent.lock().unwrap().push(format!("make {id} {}", s.version));
+        self.made.lock().unwrap().push((id.clone(), s.clone()));
+        Ok(id)
+    }
+    fn change(&self, id: &str, old: &Setup, new: &Setup) -> Result<(), String> {
+        self.sent.lock().unwrap().push(format!("change {id} {} MB to {} MB", old.ram, new.ram));
+        if new.name == "Taken" { return Err("There is a device called Taken already.".into()); }
+        let mut made = self.made.lock().unwrap();
+        made.retain(|m| m.0 != id);
+        made.push((id.to_owned(), new.clone()));
+        Ok(())
+    }
     fn shop(&self) -> Result<Shop, String> {
         let of = |tag: &str, all: &[(&str, u64)]| all.iter().map(|(p, mb)| store::made_up(&format!("android-{p}/{tag}/arm64-v8a"), *mb, p.contains('-') || tag.ends_with("ps16k"))).collect::<Vec<_>>();
         let mut offers = [of("google_apis_playstore_ps16k", &[("38.0-beta2", 2524)]), of("google_apis_playstore", &[("37.2", 2326), ("36.1", 1958), ("36", 1886), ("35", 1789), ("34", 1548), ("33", 1713)]),

@@ -22,7 +22,7 @@ recorded under "Findings" below, not assumed.
 | adb | done; works with `flutter run`; not tried with Android Studio |
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
-| Android versions and devices, folding sidebar | folding sidebar, seeing, deleting and downloading versions done; making devices planned |
+| Android versions and devices, folding sidebar | done, except clearing up leftovers |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -245,8 +245,9 @@ What was asked for: fold the Launch part of the sidebar away; get, manage and de
 - [x] C. **Download versions.** (`src/emulator/store.rs`, `getting.rs`) Android 5 to the newest, by Android's name. Type: Plain, Google APIs, Google Play, For tests. Only the newest
       revision of finished versions; betas and 16 KB page variants behind a switch. Progress, cancel, going on after a break, and a check of
       the space first. Google's licence is shown when it has not been accepted yet. An installed version with a newer revision offers an update.
-- [ ] D. **Make and edit devices.** New: name, version (one not installed is downloaded first), model. More: screen size and density, memory, cores,
+- [x] D. **Make and edit devices.** (`src/emulator/make.rs`, `editor.rs`) New: name, version (one not installed is downloaded first), model. More: screen size and density, memory, cores,
       storage, keyboard, cameras, sound, full start or quick start. Edit, Duplicate, Erase Data, Show in Finder. Changes count from the next start.
+      Left out: foldables, and the Mac's microphone (the emulator passes on silence unless started with a flag that lets it listen).
 - [ ] E. **Leftovers.** Versions no device uses, devices whose version is gone, broken downloads, a second copy of the emulator: listed with their
       sizes, deleted one by one, never by themselves.
 
@@ -269,6 +270,15 @@ user's own versions and devices are only ever read by checks.
 70. Measured: Android 5, 211 MB, there after 29 s and 0.5 GB on the disk; Android 14 for tests, 599 MB, after 52 s. `sdkmanager --list_installed`
     knows both. Killed with -9 in the middle, `curl` ends too (it writes to this app, not to the file) and the next try goes on.
 71. All that is on its way is in `system-images/.apksim-ui-get`, with a lock, so two copies of this app take turns.
+
+72. The emulator (37.3.10) raises what a device is set to. Memory: 1 GB up to Android 7, 1.5 GB for 8 and 9, 2 GB for 10 to 13, 2.5 GB
+    for 14 to 16, 4 GB from 17 on. Storage: 6 GB from Android 7 on. The menus start there and say so.
+73. It needs few lines in `config.ini` and never writes to it. `target` is the name of the platform's folder.
+74. Measured with Android 17 and 5: first start 7 to 15 s, quick start 2 to 3 s, start after a change 8 to 25 s. When the settings differ from
+    the saved state, it starts cold by itself. The saved state takes 2 to 3 GB on the disk, as much as the device's memory in use.
+75. `hw.keyboard=no`, the default where the line is missing, drops every key sent from the Mac. The keyboard on the screen shows either way.
+76. A keyed button that moves slides to its new place. **Make Device** slid past where **Close** had been and took a click meant for **Cancel**,
+    so the editor's buttons keep their places.
 
 Measured before planning:
 - Lists for arm64: four XML files, about 850 KB, 0.3 s each. Android 14 plain is a 705 MB download, Google Play versions up to 2.4 GB. Google's

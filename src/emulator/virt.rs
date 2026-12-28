@@ -51,9 +51,12 @@ pub fn version(platform: &str) -> (String, String) {
     if more.starts_with("ext") { (name, of(api, &spaced)) } else { (of(&name, &spaced), api.to_owned()) }
 }
 
+/// In the `config.ini` of a device that got its name here: it is one even when it is the same as the id.
+pub const NAMED: &str = "apksim-ui.named";
+
 /// What to call a device, and whether someone named it. Android Studio asks for a name; `avdmanager` only for an id.
 pub fn title(id: &str, config: &str) -> (String, bool) {
-    if let Some(n) = value(config, "avd.ini.displayname").filter(|n| n != id) { return (n, true); }
+    if let Some(n) = value(config, "avd.ini.displayname").filter(|n| n != id || value(config, NAMED).is_some()) { return (n, true); }
     (format!("{} Emulator", value(config, "target").and_then(|t| android(&t)).unwrap_or_else(|| "Android".into())), false)
 }
 

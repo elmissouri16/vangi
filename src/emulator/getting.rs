@@ -9,7 +9,7 @@ use rune::tok::{radius, space};
 use rune::{El, col, el, row, text};
 
 use super::disk::Version;
-use super::manager;
+use super::{editor, manager};
 use super::store::{Licence, Offer, Part, Shop, Step, numbers};
 use crate::manage::data::human;
 use crate::model::State;
@@ -110,10 +110,11 @@ fn agree(s: &mut State) {
 
 fn start(s: &mut State, o: Offer) {
     let g = &mut s.android.get;
-    if g.runs.iter().any(|r| r.offer.path == o.path) { return; }
+    if g.runs.iter().any(|r| r.offer.path == o.path) { return editor::chosen(s, &o.path); }
     let way = Arc::new(Way { stop: false.into(), step: Mutex::new(Step::Waiting) });
     g.runs.push(Run { offer: o.clone(), way: way.clone(), seen: Step::Waiting });
     s.android.done = None;
+    editor::chosen(s, &o.path);
     s.background(move |b| { let got = b.get(&o, &way.stop, &|at| *way.step.lock().unwrap() = at); (o, got) }, |s, (o, got)| {
         s.android.get.runs.retain(|r| r.offer.path != o.path);
         match got {
@@ -138,6 +139,19 @@ fn discard(s: &mut State, path: &str) {
         manager::look(s);
         true
     });
+}
+
+/// The versions that are loading, or whose download has stopped on the way.
+pub fn on_the_way(s: &State) -> impl Iterator<Item = String> {
+    s.android.get.runs.iter().map(|r| r.offer.path.clone()).chain(s.android.held.iter().flat_map(|h| &h.parts).map(|p| p.path.clone()))
+}
+
+/// What there is to say of a version that is not here yet. `None`: it is not on its way.
+pub fn state(s: &State, path: &str) -> Option<String> {
+    if let Some(r) = s.android.get.runs.iter().find(|r| r.offer.path == path) {
+        return Some(match r.seen { Step::Loading { have, .. } => format!("On its way: {} of {}", human(have), human(r.offer.bytes)), Step::Waiting => "On its way: it waits for its turn".into(), _ => "On its way: nearly there".into() });
+    }
+    s.android.held.iter().flat_map(|h| &h.parts).any(|p| p.path == path).then(|| "Its download has stopped. It is among the Android versions.".into())
 }
 
 /// Takes over how far each is. Whether that is news, and whether any is under way.

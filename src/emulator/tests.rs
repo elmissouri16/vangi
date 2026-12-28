@@ -795,3 +795,21 @@ fn real_emulator_turns_copies_and_is_set() {
         assert!(!lines.is_empty() && lines.iter().any(|l| l.tag == "ActivityTaskManager") == others);
     }
 }
+
+/// Types into the search field of Android's settings, as the window does. A device
+/// without a keyboard (`APKSIM_UI_REAL_KEYS=no`) must not get any of it: that is what the editor says of the switch.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_types() {
+    let (e, port) = real();
+    let adb = crate::manage::adb::server();
+    crate::manage::adb::reach(adb, port).unwrap();
+    let sh = |l: &str| crate::manage::adb::shell(adb, port, l).unwrap();
+    sh("am start -W --activity-clear-task -a android.settings.APP_SEARCH_SETTINGS");
+    std::thread::sleep(Duration::from_millis(2500));
+    println!("keyboard on the screen: {}", sh("dumpsys input_method | grep -o 'mInputShown=[a-z]*' | head -1").trim());
+    e.command(port, "type Hello").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let x = sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
+    assert_eq!(x.contains("Hello"), std::env::var("APKSIM_UI_REAL_KEYS").as_deref() != Ok("no"), "{x}");
+}

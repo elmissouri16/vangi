@@ -120,6 +120,12 @@ is quit. An installed version that Google has newer images of offers **Update**;
 without their zeros, so some take a fraction of what Android Studio makes of them. For all this, `dl.google.com` is asked for its lists when the window
 is opened, at most once a day.
 
+**New Device…** makes one: its name, its Android version (one that is not installed is downloaded first) and its model, a phone or tablet or a
+screen of your own. Memory, processor cores, storage, keyboard, sound, cameras and quick start can be set there too. The sliders beside a device
+change the same things later; changes count from its next start. The Android version and the storage can only change after **Erase…** has
+emptied the device. **Duplicate…** makes another with the same settings and nothing in it. Android raises too little memory or storage to what it needs,
+so the menus start at that. With quick start a device goes on where it was within 2 to 3 seconds, and keeps 2 to 3 GB on the Mac for it.
+
 **Opening an app in one:** choose it under **Run in**, above Launch, or **Choose an APK…** in its panel. A device that is off is started
 first. Launch, the recent APKs and dropped files then all go there, until **Run in** says apksim again. What the app has stored in the
 device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,
