@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::launch::Failure;
 use super::recent::Change;
+use crate::emulator::view as emulator;
 use super::{Leaving, Starting, adb, change_recent, not_started};
 use crate::ctl::Backend;
 use crate::model::{Instance, Msg, State};
@@ -76,14 +77,26 @@ pub struct Try {
 }
 
 /// What can be done about the last failure, by a click.
-pub struct Offer { of: Try, blocked: bool, erase: bool, google: bool, sure: Option<Sure> }
+pub struct Offer {
+    of: Try,
+    blocked: bool,
+    erase: bool,
+    google: bool,
+    /// Another Android may run it: one of the virtual devices.
+    emulator: bool,
+    sure: Option<Sure>,
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Sure { Erase, Google { installed: bool } }
 
 /// An app that came up with a fix, watched until it has lasted.
 pub struct Trial { apk: PathBuf, fixes: Vec<Fix>, pid: u32, at: Instant }
 
-enum Stop { Blocked(String), Failed(String) }
+enum Stop { Blocked(Blocked), Failed(String) }
+
+/// Why a file is not started, and whether that is for apksim alone and not for every Mac.
+#[derive(Debug, PartialEq)]
+struct Blocked { why: String, here: bool }
 
 /// Starts an APK, once `after`, if any, has quit.
 pub fn run(s: &mut State, apk: PathBuf, args: Vec<String>, after: Option<Instance>) {
@@ -128,9 +141,9 @@ fn go(s: &mut State, mut t: Try, after: Option<Instance>) {
                 if let Some(l) = s.manage.starting.iter_mut().rfind(|l| l.path == apk) { l.fixes = fixes; if !l.second { s.note = Some(Ok(m)); } }
                 change_recent(s, Change::Add(apk));
             }
-            Err((Stop::Blocked(why), t)) => {
-                not_started(s, &name, why);
-                offer(s, Offer { of: t, blocked: true, erase: false, google: false, sure: None });
+            Err((Stop::Blocked(b), t)) => {
+                not_started(s, &name, b.why);
+                offer(s, Offer { of: t, blocked: true, erase: false, google: false, emulator: b.here, sure: None });
             }
             Err((Stop::Failed(e), _)) => {
                 if let Some(r) = s.manage.recent.iter_mut().find(|r| r.path == apk) { r.missing = !apk.is_file(); }
@@ -145,14 +158,14 @@ fn go(s: &mut State, mut t: Try, after: Option<Instance>) {
 fn name(apk: &Path) -> String { apk.file_name().unwrap_or_default().to_string_lossy().into_owned() }
 
 /// Why this file cannot run here, if apksim is sure enough. It takes well under a second.
-fn blocked(b: &dyn Backend, apk: &str) -> Option<String> {
+fn blocked(b: &dyn Backend, apk: &str) -> Option<Blocked> {
     let said: Value = serde_json::from_str(&b.apksim(&["compat", "--json", apk]).ok()?).ok()?;
     let f = said["findings"].as_array()?.iter().find(|f| f["status"] == "likely blocker" && f["check"] != "pages")?; // for that there is a fix
     if f["check"] == "abi" {
         let has: Vec<&str> = said["abis"].as_array()?.iter().filter_map(Value::as_str).collect();
-        if !has.is_empty() { return Some(super::launch::other_processor(&has.join(" and "))); }
+        if !has.is_empty() { return Some(Blocked { why: super::launch::other_processor(&has.join(" and ")), here: false }); }
     }
-    Some(f["message"].as_str()?.to_owned())
+    Some(Blocked { why: f["message"].as_str()?.to_owned(), here: true })
 }
 
 /// It has ended in failure, now or long after it came up.
@@ -174,8 +187,10 @@ fn fell(s: &mut State, t: Try, f: Failure) {
     };
     not_started(s, &name, why);
     let fresh = t.args.iter().any(|a| a == "--fresh");
-    let o = Offer { blocked: false, erase: f.crashed && f.soon && t.stored && !fresh && !t.google, google: f.elsewhere && f.soon && !t.google, sure: None, of: t };
-    if o.erase || o.google { offer(s, o); }
+    let devices = emulator::places(s);
+    let o = Offer { blocked: false, erase: f.crashed && f.soon && t.stored && !fresh && !t.google, google: f.elsewhere && f.soon && !t.google && (google() || devices.is_empty()),
+        emulator: f.soon && (f.elsewhere || f.crashed) && !devices.is_empty(), sure: None, of: t };
+    if o.erase || o.google || o.emulator { offer(s, o); }
 }
 
 fn offer(s: &mut State, o: Offer) {
@@ -254,6 +269,14 @@ fn take(s: &mut State, change: impl FnOnce(&mut Try)) {
     go(s, o.of, None);
 }
 
+/// Another launch, elsewhere: what could be done about the last one is in the past.
+pub fn forget(s: &mut State) { s.manage.offer = None; }
+
+fn elsewhere(s: &mut State, dir: PathBuf) {
+    let Some(apk) = s.manage.offer.as_ref().map(|o| o.of.apk.clone()) else { return };
+    emulator::open(s, dir, apk, None);
+}
+
 /// What stands under a failure.
 pub fn view(s: &State, ui: Ui) -> Option<El> {
     let o = s.manage.offer.as_ref().filter(|_| matches!(s.note, Some(Err(_))))?;
@@ -267,6 +290,11 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
         Some(Sure::Google { installed: false }) => ask_first("Google’s own simulator may run this app. apksim can use it once you have installed Google’s Android CLI.",
             ui.button("rescue-google-how", "How to Install", |_| {}).on_press(|s: &mut State, tx: &mut Tx| { ask(s, None); tx.open_url(ABOUT_GOOGLE).ok(); })),
         None => col().w_full().px(space::S2).child(row().w_full().flex_wrap().gap(6.0)
+            .children(o.emulator.then(|| match &emulator::places(s)[..] {
+                [] => None,
+                [(dir, name)] => { let dir = dir.clone(); Some(ui.button("rescue-emulator", &format!("Open in {}", emulator::label(name)), move |s| elsewhere(s, dir.clone()))) }
+                _ => Some(ui.menu("rescue-emulator", "Open in", "Open in Emulator…", emulator::choices, |s, id| elsewhere(s, id.into()))),
+            }).flatten())
             .children(o.blocked.then(|| ui.button("rescue-anyway", "Launch Anyway", |s| take(s, |_| {}))))
             .children(o.erase.then(|| ui.button("rescue-erase", "Erase Data and Retry…", |s| ask(s, Some(Sure::Erase)))))
             .children(o.google.then(|| ui.button("rescue-google", "Try Google’s Simulator…", |s| ask(s, Some(Sure::Google { installed: google() })))))),
@@ -275,7 +303,7 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
 
 /// For the scenes.
 pub fn scene(s: &mut State, blocked: bool) {
-    s.manage.offer = Some(Offer { of: Try::default(), blocked, erase: !blocked, google: !blocked, sure: None });
+    s.manage.offer = Some(Offer { of: Try::default(), blocked, erase: !blocked, google: !blocked, emulator: true, sure: None });
 }
 
 #[cfg(test)]

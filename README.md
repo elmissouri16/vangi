@@ -98,12 +98,18 @@ without a window of its own, and it joins the simulators here: live screen, taps
 several at once, a window of its own, and Quit. It needs the SDK's `emulator`, looked for where Android Studio puts it and in
 `ANDROID_HOME`.
 
+**Opening an app in one:** choose it under **Run in**, above Launch, or **Choose an APK…** in its panel. A device that is off is started
+first. Launch, the recent APKs and dropped files then all go there, until **Run in** says apksim again. What the app has stored in the
+device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,
+the sidebar offers **Open in** a virtual device under the reason. An app that crashes within four seconds says why.
+
+- **Names:** one that nobody named goes by its Android, "Android 14 Emulator", with its id under it or in its tooltip.
 - **It is a whole Android**, so it costs more than an apksim: 14 to 50 seconds to start and about 2 GB of memory. At rest it
   uses a few percent of one core.
 - **One started elsewhere** is listed and says that its owner keeps control. Quit it there and start it here.
 - **Devices for automated tests** ("ATD" images) have no home screen. They stay blank until an app is opened, and one that was open
   before Android had fully started has to be opened again.
-- **Not yet:** installing or launching an APK from here (use `adb install`), settings, the clipboard, turning the device, and typing
+- **Not yet:** apps in several files (`.apks`, `.xapk`), settings, the clipboard, turning the device, and typing
   anything but plain English letters, digits and signs.
 
 ## adb
@@ -125,8 +131,9 @@ Opt in; each launches and quits its own instance:
 APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
 ```
 
-The emulator checks need a running one started with `-grpc-use-token` and `dev.apksim.composeapp` open in it:
-`cargo test -- --ignored --test-threads=1 real_emulator`.
+The emulator checks install and erase apps, so they take only the running device named in `APKSIM_UI_REAL_AVD`, started with
+`-grpc-use-token` and with `dev.apksim.composeapp` open in it: `cargo test -- --ignored --test-threads=1 real_emulator`. They also need
+`APKSIM_UI_REAL_OTHER_KEY`, the same APK signed with another key, and `APKSIM_UI_REAL_ELSEWHERE`, an app that only Android runs.
 
 The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

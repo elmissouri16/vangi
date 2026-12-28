@@ -8,11 +8,12 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::manage::launch::Failure;
 use crate::feed::Feed;
+use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
@@ -73,6 +74,9 @@ pub trait Backend: Send + Sync {
     fn virtuals(&self) -> Vec<Virtual> { vec![] }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.
     fn start_virtual(&self, _id: &str, _failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> { Err("no Android Emulator".into()) }
+    /// Opens an APK in the virtual device of this folder, once that is up. Blocks. With a package to `replace`, that
+    /// one and its data go first. `stop` ends the wait for the device.
+    fn open_app(&self, _dir: &Path, _apk: &Path, _replace: Option<&str>, _stop: &AtomicBool, _step: &dyn Fn(Step)) -> Result<(), Refusal> { Err("no Android Emulator".to_owned().into()) }
 }
 
 pub const INSTALL: &str = "brew install aglose/apksim/apksim";

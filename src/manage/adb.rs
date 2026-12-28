@@ -110,20 +110,38 @@ fn ask(server: u16, what: &str, limit: Duration) -> Result<Option<String>, Strin
     match &ok { b"OKAY" => Ok(Some(said)), b"FAIL" => Err(said), _ => Err("the adb server gave an odd answer".into()) }
 }
 
-/// Runs a line in the shell of the emulator with this console port, and waits until it has ended.
-pub fn shell(server: u16, console: u16, line: &str) -> Result<String, String> {
+/// A service of the emulator with this console port, ready to be spoken to: `shell:LINE`, for one.
+pub fn transport(server: u16, console: u16, what: &str, limit: Duration) -> Result<TcpStream, String> {
     let told = |e: std::io::Error| format!("adb server: {e}");
     let mut s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, server)), Duration::from_secs(1)).map_err(told)?;
-    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    for what in [format!("host:transport:emulator-{console}"), format!("shell:{line}")] {
+    s.set_read_timeout(Some(limit)).ok();
+    for what in [&format!("host:transport:emulator-{console}"), what] {
         s.write_all(format!("{:04x}{what}", what.len()).as_bytes()).map_err(told)?;
         let mut ok = [0; 4];
         s.read_exact(&mut ok).map_err(told)?;
         if &ok != b"OKAY" { return Err(format!("adb refused {what}")); }
     }
-    let mut said = String::new();
-    s.read_to_string(&mut said).map_err(told)?;
-    Ok(said)
+    Ok(s)
+}
+
+/// Runs a line in the shell of the emulator with this console port, and waits until it has ended.
+pub fn shell(server: u16, console: u16, line: &str) -> Result<String, String> {
+    let mut said = vec![];
+    transport(server, console, &format!("shell:{line}"), Duration::from_secs(20))?.read_to_end(&mut said).map_err(|e| format!("adb server: {e}"))?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
+/// Waits until the server can reach the emulator with this console port, and starts a server if there is none.
+pub fn reach(server: u16, console: u16) -> Result<(), String> {
+    if ask(server, "host:version", Duration::from_secs(2))?.is_none() { serve(server)?; }
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        match shell(server, console, "echo up") {
+            Ok(s) if s.trim() == "up" => return Ok(()),
+            r if Instant::now() > end => return Err(r.err().unwrap_or_else(|| "adb cannot reach this device".into())),
+            _ => std::thread::sleep(Duration::from_millis(300)),
+        }
+    }
 }
 
 /// The adb server's port.
@@ -146,16 +164,21 @@ fn program(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> 
         .map(|d| d.join("adb")).find(|p| p.is_file())
 }
 
+/// Starts a server where there is none.
+fn serve(server: u16) -> Result<(), String> {
+    let adb = program(|k| std::env::var_os(k)).ok_or("adb is not installed. Install it with: brew install --cask android-platform-tools")?;
+    // Its server lives on, so it gets none of our pipes.
+    Command::new(&adb).args(["-P", &server.to_string(), "start-server"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .status().map(drop).map_err(|e| format!("could not run {}: {e}", adb.display()))
+}
+
 fn connect(server: u16, serial: &str) -> Result<(), String> {
     let cmd = format!("host:connect:{serial}");
     let limit = Duration::from_secs(12);
     let said = match ask(server, &cmd, limit)? {
         Some(said) => said,
         None => {
-            let adb = program(|k| std::env::var_os(k)).ok_or("adb is not installed. Install it with: brew install --cask android-platform-tools")?;
-            // Its server lives on, so it gets none of our pipes.
-            Command::new(&adb).args(["-P", &server.to_string(), "start-server"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-                .status().map_err(|e| format!("could not run {}: {e}", adb.display()))?;
+            serve(server)?;
             ask(server, &cmd, limit)?.ok_or("the adb server did not start")?
         }
     };

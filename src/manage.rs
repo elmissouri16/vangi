@@ -225,7 +225,7 @@ fn look_again(s: &mut State) {
     });
 }
 
-fn change_recent(s: &mut State, change: Change) {
+pub(crate) fn change_recent(s: &mut State, change: Change) {
     let mut paths: Vec<PathBuf> = s.manage.recent.iter().map(|r| r.path.clone()).collect();
     recent::apply(&mut paths, &change);
     let old = std::mem::take(&mut s.manage.recent);
@@ -241,6 +241,7 @@ fn change_recent(s: &mut State, change: Change) {
 /// Starts the chosen APK with the chosen options.
 pub fn launch(s: &mut State) {
     let Some(apk) = s.apk.clone() else { return };
+    if let Some(dir) = s.virtuals.target.clone() { return crate::emulator::view::open(s, dir, apk, None); }
     s.manage.offer = None;
     let args = match s.manage.options.flags() {
         Ok(flags) => flags,
@@ -267,14 +268,16 @@ pub fn launcher(s: &State, ui: Ui) -> El {
             .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().min_w(0.0).truncate_middle())
         .children(chosen.is_some().then(|| text("Change").font(NOTE).color(t.text_secondary)))
         .on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(false, tx));
+    // The options are apksim's: a device of Google's emulator has its own settings.
+    let emulator = s.virtuals.target.is_some();
     let go = el().key("launch").role("button").label("Launch").focusable(true).w_full().h(32.0).center().radius(radius::MD)
         .fill(ui.accent()).press_scale(0.98)
-        .child(text(if o.fresh { "Launch with Fresh Data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
+        .child(text(if o.fresh && !emulator { "Launch with Fresh Data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
         // Nothing chosen yet: choose first, then launch it.
         .on_press(|s: &mut State, tx: &mut Tx| if s.apk.is_some() { s.launch() } else { s.choose_apk(true, tx) });
 
     let summary = o.summary();
-    let open = s.manage.options_open;
+    let open = s.manage.options_open && !emulator;
     let fold = row().key("options").role("button").label("Launch options").expanded(open).focusable(true).w_full().h(26.0).pl(space::S2).pr(4.0).gap(6.0).center_y().radius(radius::MD).hover(t.hover).press(t.press)
         .child(text(if summary.is_empty() || open { "Options".into() } else { summary.clone() }).font(NOTE)
             .color(if open || summary.is_empty() { t.text_secondary } else { t.text }).grow(1.0).shrink().min_w(0.0).truncate())
@@ -282,13 +285,13 @@ pub fn launcher(s: &State, ui: Ui) -> El {
         .on_press(|s: &mut State| s.manage.options_open = !s.manage.options_open);
 
     let mut launch = col().w_full().px(space::S2).pb(space::S3).gap(space::S2).child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
-        .child(col().w_full().gap(space::S1).child(part(ui, "Launch", None)).child(picker).child(fold)
+        .child(col().w_full().gap(space::S1).child(part(ui, "Launch", None)).child(picker).children(crate::emulator::view::run_in(s, ui)).children((!emulator).then_some(fold))
             // It scrolls past a certain height, and so does the note, so that the running simulators stay in sight.
             .children(open.then(|| col().w_full().max_h(252.0).scroll(ScrollSpec { stick_bottom: false }).child(options(s, ui)))))
         .child(go);
     if let Some(note) = &s.note {
         let note = match note { Ok(m) => ui.note("note", m.clone()), Err(e) => ui.error("note", e.clone()) };
-        launch = launch.child(col().w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note)).children(rescue::view(s, ui));
+        launch = launch.child(col().key("said").w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note)).children(rescue::view(s, ui)).children(crate::emulator::view::replace(s, ui));
     }
     // With the options open there is room for the running simulators or for these.
     if s.manage.recent.is_empty() || open { return launch; }

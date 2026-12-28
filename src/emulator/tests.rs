@@ -148,6 +148,7 @@ fn a_running_emulator_is_found_and_looked_at() {
     let (e, dir) = announced("found", &format!("grpc.port={}\ngrpc.token=secret\n", phone(Default::default())));
     let all = e.instances();
     assert_eq!(all.iter().map(|i| (i.port, i.apk.as_str(), i.emulated, i.dir.to_str().unwrap())).collect::<Vec<_>>(), [(5554, "Pixel 9", true, "/avd/p.avd")]);
+    assert_eq!(all[0].device, "Android 14", "without having been selected");
     let dev = e.look(5554).unwrap();
     assert_eq!((dev.device.as_deref(), dev.size, dev.booting), (Some("Android 14"), Some((392, 850)), false));
     assert_eq!((e.trouble(5554), e.has(5556)), (None, false));
@@ -159,7 +160,7 @@ fn a_running_emulator_is_found_and_looked_at() {
 #[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
-    e.instances();
+    assert_eq!(e.instances()[0].device, "Android Emulator");
     assert!(e.command(5554, "back").is_err());
     assert!(matches!(e.trouble(5554), Some(Trouble::Locked(why)) if why.contains("Another program")));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -198,6 +199,7 @@ fn window() -> (rune::Runtime<crate::model::State>, Arc<crate::mock::Mock>) {
 
 fn click(rt: &mut rune::Runtime<crate::model::State>, key: &str) {
     crate::tests::tap(rt, key);
+    rt.update(|s, _| { s.drain(); });
     crate::beside::tests::settle(rt);
 }
 
@@ -241,6 +243,76 @@ fn an_emulator_has_a_screen_and_keys_and_none_of_apksims_controls() {
     assert!(rt.find("pane-inspect").is_some() && rt.find("nav-pick").is_some());
 }
 
+/// Launches a file in the device `Pixel 9`, which runs or not.
+fn launched(file: &str, running: bool) -> (rune::Runtime<crate::model::State>, Arc<crate::mock::Mock>) {
+    let (mut rt, mock) = window();
+    if running { mock.emulator(true); rt.update(|s, _| s.refresh_instances()); }
+    assert!(rt.find("run-in").is_some() && rt.find("options").is_some());
+    rt.update(|s, _| { s.virtuals.target = Some("/avd/pixel_9.avd".into()); s.apk = Some(format!("/apks/{file}").into()); });
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("options").is_none(), "those are apksim's");
+    click(&mut rt, "launch");
+    (rt, mock)
+}
+
+fn opened(mock: &crate::mock::Mock) -> Vec<String> { mock.sent().into_iter().filter(|c| c.starts_with("open ")).collect() }
+
+#[test]
+fn an_app_opens_in_a_running_device_and_is_kept_among_the_recent() {
+    let (rt, mock) = launched("a.apk", true);
+    assert_eq!(opened(&mock), ["open /avd/pixel_9.avd /apks/a.apk -"]);
+    assert_eq!((rt.state.selected, rt.state.note.clone()), (Some(crate::mock::EMULATOR), None));
+    assert_eq!(rt.state.manage.recent[0].path, std::path::Path::new("/apks/a.apk"));
+}
+
+#[test]
+fn a_device_that_is_off_is_started_for_the_app() {
+    let (mut rt, mock) = launched("a.apk", false);
+    rt.update(|s, _| s.refresh_instances());
+    assert_eq!((opened(&mock).len(), rt.state.selected), (1, Some(crate::mock::EMULATOR)));
+    // One that does not start gets no app, and says so where the launch was asked for.
+    let (mut rt, mock) = window();
+    rt.update(|s, _| view::open(s, "/avd/tests.avd".into(), "/apks/a.apk".into(), None));
+    assert!(opened(&mock).is_empty());
+    assert!(matches!(&rt.state.note, Some(Err(e)) if e.starts_with("Android 14 Emulator did not start: ")), "{:?}", rt.state.note);
+    // A device that has been deleted.
+    rt.update(|s, _| view::open(s, "/avd/gone.avd".into(), "/apks/a.apk".into(), None));
+    assert!(matches!(&rt.state.note, Some(Err(e)) if e.contains("no longer there")));
+}
+
+#[test]
+fn another_build_is_replaced_only_when_they_say_so() {
+    let (mut rt, mock) = launched("other-key.apk", true);
+    assert_eq!(opened(&mock).len(), 1);
+    assert!(matches!(&rt.state.note, Some(Err(e)) if e.contains("another key")) && rt.find("replace").is_some());
+    click(&mut rt, "replace-cancel");
+    assert!(rt.find("replace").is_none() && opened(&mock).len() == 1);
+    click(&mut rt, "launch");
+    click(&mut rt, "replace-go");
+    assert_eq!(opened(&mock)[2], "open /avd/pixel_9.avd /apks/other-key.apk com.example.player");
+    assert!(rt.find("replace").is_none() && rt.state.note.is_none());
+}
+
+#[test]
+fn an_app_that_crashes_there_says_so() {
+    let (rt, _) = launched("crash.apk", true);
+    assert_eq!(rt.state.note, Some(Err("crash.apk: it crashed: java.lang.IllegalStateException: no key".into())));
+}
+
+#[test]
+fn a_device_without_a_name_says_what_it_is() {
+    let (mut rt, mock) = window();
+    mock.emulator(true);
+    rt.update(|s, _| { s.refresh_instances(); });
+    crate::beside::tests::settle(&mut rt);
+    let s = &mut rt.state;
+    let i = s.instances.iter().find(|i| i.emulated).unwrap().clone();
+    s.virtuals.list[0] = virt::Virtual { id: "pm_test".into(), name: "Android 16 Emulator".into(), named: false, ..s.virtuals.list[0].clone() };
+    assert_eq!((s.name_of(&i), view::under(s, &Instance { device: "Android 16".into(), ..i.clone() })), ("Android 16 Emulator".into(), "pm_test · emulator-5554".into()));
+    assert_eq!(view::under(s, &Instance { device: STARTING.into(), ..i }), "Starting… · emulator-5554");
+    assert_eq!((view::label("Pixel 9"), view::label("Android 16 Emulator")), ("Pixel 9 (Emulator)".into(), "Android 16 Emulator".into()));
+}
+
 #[test]
 fn quitting_one_closes_its_window_and_offers_the_device_again() {
     let (mut rt, mock) = window();
@@ -261,9 +333,11 @@ fn quitting_one_closes_its_window_and_offers_the_device_again() {
 
 // ── against a running emulator ─────────────────────────────────────────────
 
+/// The one named in `APKSIM_UI_REAL_AVD`, and never another: someone may be using that.
 fn real() -> (Emulators, u16) {
+    let name = std::env::var("APKSIM_UI_REAL_AVD").expect("set APKSIM_UI_REAL_AVD to the name of a virtual device to test with");
     let e = Emulators::default();
-    let port = e.instances().first().expect("start an emulator with -grpc-use-token first").port;
+    let port = e.instances().iter().find(|i| i.apk == name).expect("start it with -grpc-use-token first").port;
     let end = Instant::now() + Duration::from_secs(60);
     while e.look(port).is_none_or(|d| d.booting) { assert!(Instant::now() < end, "it does not start: {:?}", e.trouble(port)); std::thread::sleep(Duration::from_millis(500)); }
     (e, port)
@@ -345,4 +419,43 @@ fn real_emulator_slow_wheel_is_no_tap() {
     eprintln!("saved and first item: {before:?}, after slow steps {after:?}, back {back:?}");
     assert_eq!(before.0, back.0, "a step was taken for a tap");
     assert_ne!(before.1, after.1, "it did not scroll");
+}
+
+/// `APKSIM_UI_REAL_APK` is an app that runs; `APKSIM_UI_REAL_OTHER_KEY` the same one signed with another key.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_opens_apps() {
+    use apps::Step;
+    let var = |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
+    let (apk, other) = (var("APKSIM_UI_REAL_APK"), var("APKSIM_UI_REAL_OTHER_KEY"));
+    let (e, port) = real();
+    let adb = crate::manage::adb::server();
+    crate::manage::adb::reach(adb, port).unwrap();
+    let steps = Mutex::new(vec![]);
+    let open = |apk: &Path, replace: Option<&str>| {
+        steps.lock().unwrap().clear();
+        let t = Instant::now();
+        let r = apps::open(adb, port, apk, replace, true, &|s| steps.lock().unwrap().push(s));
+        println!("{} in {:.1?}: {r:?}", apk.display(), t.elapsed());
+        r
+    };
+    let up = || crate::manage::adb::shell(adb, port, "dumpsys activity activities | grep -m1 ResumedActivity").unwrap();
+    // Whichever build was there, this one is afterwards.
+    if let Err(r) = open(&apk, None) { open(&apk, Some(&r.replace.expect("only another key is in the way"))).unwrap(); }
+    assert_eq!(*steps.lock().unwrap(), [Step::Installing, Step::Open(port)]);
+    let first = up();
+    open(&apk, None).unwrap(); // over itself
+    let r = open(&other, None).unwrap_err();
+    assert!(r.why.contains("another key"), "{r:?}");
+    let package = r.replace.expect("which package is in the way");
+    assert!(first.contains(&package), "{first}");
+    open(&other, Some(&package)).unwrap();
+    // Not an app at all.
+    let text = std::env::temp_dir().join(format!("apksim-ui-not-{}.apk", std::process::id()));
+    std::fs::write(&text, "hello").unwrap();
+    let r = open(&text, None).unwrap_err();
+    assert!(r.why.starts_with("this file is not an Android app") && r.replace.is_none(), "{r:?}");
+    std::fs::remove_file(&text).unwrap();
+    open(&apk, Some(&package)).unwrap();
+    assert!(e.look(port).is_some());
 }

@@ -31,7 +31,7 @@ fn is_link(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_symlin
 fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 
 /// `[A-Za-z][A-Za-z0-9_]*` twice or more, with dots between: never a path.
-fn is_package(p: &str) -> bool {
+pub fn is_package(p: &str) -> bool {
     p.contains('.') && p.split('.').all(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 

@@ -8,7 +8,10 @@ use std::process::{Command, Stdio};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Virtual {
     pub id: String,
+    /// What people call it, or which Android it is: `Pixel 9`, `Android 14 Emulator`.
     pub name: String,
+    /// Someone gave it that name. Else it has only its `id`, which says little.
+    pub named: bool,
     pub dir: PathBuf,
     /// Made for automated tests (Google's ATD images): it has no home screen, and draws nothing until told to.
     pub bare: bool,
@@ -22,8 +25,23 @@ fn homes(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 
 pub fn list() -> Vec<Virtual> { homes(&|k| std::env::var_os(k)).map(|d| read(&d)).unwrap_or_default() }
 
+fn value(raw: &str, k: &str) -> Option<String> {
+    raw.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k)).map(|(_, v)| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// `Android 14` for `android-34`. Google counts both up by one a year since 13.
+fn android(target: &str) -> Option<String> {
+    let api: u32 = target.strip_prefix("android-")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    Some(format!("Android {}", match api { 0..26 => return None, 26 => "8".into(), 27 => "8.1".into(), 28 => "9".into(), 29 => "10".into(), 30 => "11".into(), 31 => "12".into(), 32 => "12L".into(), _ => (api - 20).to_string() }))
+}
+
+/// What to call a device, and whether someone named it. Android Studio asks for a name; `avdmanager` only for an id.
+pub fn title(id: &str, config: &str) -> (String, bool) {
+    if let Some(n) = value(config, "avd.ini.displayname").filter(|n| n != id) { return (n, true); }
+    (format!("{} Emulator", value(config, "target").and_then(|t| android(&t)).unwrap_or_else(|| "Android".into())), false)
+}
+
 pub fn read(home: &Path) -> Vec<Virtual> {
-    let value = |raw: &str, k: &str| raw.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k)).map(|(_, v)| v.trim().to_owned()).filter(|v| !v.is_empty());
     let mut all: Vec<Virtual> = std::fs::read_dir(home).into_iter().flatten().flatten().filter_map(|e| {
         let path = e.path();
         let id = path.file_name()?.to_str()?.strip_suffix(".ini")?.to_owned();
@@ -31,9 +49,13 @@ pub fn read(home: &Path) -> Vec<Virtual> {
         // The folder may have been moved along with this one.
         let dir = value(&raw, "path").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(|| home.join(format!("{id}.avd")));
         let config = std::fs::read_to_string(dir.join("config.ini")).ok()?;
-        Some(Virtual { name: value(&config, "avd.ini.displayname").unwrap_or_else(|| id.replace('_', " ")), bare: value(&config, "tag.id").is_some_and(|t| t.ends_with("atd")), id, dir })
+        let (name, named) = title(&id, &config);
+        Some(Virtual { name, named, bare: value(&config, "tag.id").is_some_and(|t| t.ends_with("atd")), id, dir })
     }).collect();
-    all.sort_by_key(|v| v.name.to_lowercase());
+    all.sort_by_key(|v| (v.name.to_lowercase(), v.id.clone()));
+    // Two that would be called the same are told apart by their ids.
+    let names: Vec<String> = all.iter().map(|v| v.name.clone()).collect();
+    for v in &mut all { if names.iter().filter(|n| **n == v.name).count() > 1 { v.name = format!("{} ({})", v.name, v.id); } }
     all
 }
 
@@ -82,7 +104,7 @@ mod tests {
     #[test]
     fn devices_are_read_from_their_files() {
         let home = std::env::temp_dir().join(format!("apksim-ui-avd-{}", std::process::id()));
-        for (id, config) in [("Pixel_9", "avd.ini.displayname = Pixel 9 (work)\n"), ("a_tablet", "hw.ramSize=2048\ntag.id = google_atd\n")] {
+        for (id, config) in [("Pixel_9", "avd.ini.displayname = Pixel 9 (work)\n"), ("a_tablet", "avd.ini.displayname=a_tablet\ntarget=android-34\ntag.id = google_atd\n"), ("b", "target = android-36.1\n"), ("c", "target=android-36\n"), ("d", "")] {
             std::fs::create_dir_all(home.join(format!("{id}.avd"))).unwrap();
             std::fs::write(home.join(format!("{id}.avd/config.ini")), config).unwrap();
             // As it says after the whole folder was moved here.
@@ -90,8 +112,11 @@ mod tests {
         }
         std::fs::write(home.join("gone.ini"), "path=/nowhere\n").unwrap();
         let all = read(&home);
-        assert_eq!(all.iter().map(|v| (v.id.as_str(), v.name.as_str())).collect::<Vec<_>>(), [("a_tablet", "a tablet"), ("Pixel_9", "Pixel 9 (work)")]);
-        assert_eq!((&all[1].dir, all[0].bare, all[1].bare), (&home.join("Pixel_9.avd"), true, false));
+        assert_eq!(all.iter().map(|v| (v.id.as_str(), v.name.as_str())).collect::<Vec<_>>(), [
+            ("a_tablet", "Android 14 Emulator"), ("b", "Android 16 Emulator (b)"), ("c", "Android 16 Emulator (c)"), ("d", "Android Emulator"), ("Pixel_9", "Pixel 9 (work)")]);
+        assert_eq!((&all[4].dir, all[0].bare, all[4].bare), (&home.join("Pixel_9.avd"), true, false));
+        assert_eq!((all[0].named, all[4].named), (false, true));
+        assert_eq!(["android-26", "android-32", "android-33", "android-37", "android-Baklava"].map(android).map(Option::unwrap_or_default), ["Android 8", "Android 12L", "Android 13", "Android 17", ""]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

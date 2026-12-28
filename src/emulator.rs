@@ -7,9 +7,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+pub mod apps;
 pub mod fleet;
 pub mod grpc;
 pub mod input;
@@ -53,6 +55,8 @@ struct Emulator {
     facts: Mutex<Option<Facts>>,
     scroll: Mutex<Option<Scroll>>,
     trouble: Mutex<Option<Trouble>>,
+    /// Android has started. It stays so.
+    up: AtomicBool,
 }
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -110,9 +114,10 @@ impl Emulator {
             f.clone()
         };
         let booted = In::int(&status, 3) != 0;
+        self.up.store(booted, Ordering::Relaxed);
         let dp = |px: u32| (px * 160).checked_div(facts.dpi).unwrap_or(px);
         Ok(Dev {
-            device: Some(if !booted { STARTING.into() } else if facts.android.is_empty() { "Android Emulator".into() } else { format!("Android {}", facts.android) }),
+            device: Some(if booted { called(&facts.android) } else { STARTING.into() }),
             size: Some((dp(facts.px.0), dp(facts.px.1))),
             booting: !booted,
             ..Dev::default()
@@ -177,6 +182,8 @@ impl Emulator {
     }
 }
 
+fn called(android: &str) -> String { if android.is_empty() { "Android Emulator".into() } else { format!("Android {android}") } }
+
 /// `14.0 (U) - API 34` as people say it.
 fn version(raw: &str) -> String { let v = raw.split(' ').next().unwrap_or(""); v.strip_suffix(".0").unwrap_or(v).to_owned() }
 
@@ -202,7 +209,9 @@ fn read(path: &Path) -> Option<(Instance, Known)> {
     let raw = std::fs::read_to_string(path).ok()?;
     let get = |k: &str| raw.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").trim().to_owned();
     let port = get("port.serial").parse().ok()?;
-    let name = Some(get("avd.name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Android Emulator".into());
+    // The announcement has the name too, but not which Android it is, for one without.
+    let config = std::fs::read_to_string(Path::new(&get("avd.dir")).join("config.ini")).ok();
+    let name = config.map(|c| virt::title(&get("avd.id"), &c).0).or_else(|| Some(get("avd.name")).filter(|n| !n.is_empty())).unwrap_or_else(|| "Android Emulator".into());
     Some((Instance { pid, port, apk: name, device: STARTING.into(), owner: String::new(), dir: get("avd.dir").into(), emulated: true },
         Known { pid, grpc: get("grpc.port").parse().unwrap_or(0), token: get("grpc.token"), dir: get("avd.dir").into() }))
 }
@@ -216,11 +225,20 @@ impl Emulators {
         found.sort_by_key(|(i, _)| i.pid);
         let mut known = held(&self.known);
         known.retain(|port, e| found.iter().any(|(i, _)| i.port == *port && i.pid == e.of.pid));
-        found.into_iter().map(|(i, of)| {
+        let all: Vec<(Instance, Arc<Emulator>)> = found.into_iter().map(|(i, of)| {
             // The service comes a moment after the announcement.
             if known.get(&i.port).is_none_or(|e| e.of.grpc != of.grpc || e.of.token != of.token) {
-                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default() }));
+                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false) }));
             }
+            let e = known[&i.port].clone();
+            (i, e)
+        }).collect();
+        drop(known);
+        // Each is asked until it is up, selected or not. One that does not answer holds up the list only once.
+        all.into_iter().map(|(mut i, e)| {
+            if !e.up.load(Ordering::Relaxed) && !e.of.token.is_empty() && *held(&e.trouble) != Some(Trouble::Silent) { e.look().ok(); }
+            let android = held(&e.facts).as_ref().map(|f| f.android.clone()).unwrap_or_default();
+            if e.up.load(Ordering::Relaxed) || e.of.token.is_empty() { i.device = called(&android); }
             i
         }).collect()
     }

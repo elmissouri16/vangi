@@ -43,6 +43,8 @@ impl State {
     pub fn name(&self, port: u16) -> String { self.instances.iter().find(|i| i.port == port).map_or_else(|| "apksim".into(), |i| self.name_of(i)) }
 
     pub fn name_of(&self, i: &Instance) -> String {
+        // A virtual device is called the same whether it runs or not.
+        if let Some(v) = self.virtuals.list.iter().find(|v| i.emulated && v.dir == i.dir) { return v.name.clone(); }
         match self.numbers.get(&i.pid) {
             Some(n) if *n > 1 || self.instances.iter().any(|o| o.pid != i.pid && o.apk == i.apk) => format!("{} ({n})", i.apk),
             _ => i.apk.clone(),

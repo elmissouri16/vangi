@@ -92,7 +92,7 @@ fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
     let port = i.port;
     let (on, staged, out) = (s.selected == Some(port), s.stage.contains(&port), s.detached.has(port));
     let name = s.name_of(i);
-    let sub = if i.emulated { format!("{} · emulator-{port}", s.device_of(i)) } else if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
+    let sub = if i.emulated { crate::emulator::view::under(s, i) } else if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
     let trouble = s.phone(port).is_some_and(|p| p.trouble.is_some());
     // The only one on the stage stays there, so it has no switch for that.
     let beside = (!out && several && (!staged || s.stage.len() > 1)).then(|| ui.glyph(format!("beside-{port}"), &BESIDE, if staged { "Take off the stage" } else { "Show beside the others" },

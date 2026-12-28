@@ -20,7 +20,7 @@ recorded under "Findings" below, not assumed.
 | 5. Testing and debugging | done |
 | 6. Shipping | done except signing for other Macs |
 | adb | done; not tried with Android Studio or Flutter |
-| Google's Android Emulator | step 1 done (screen and input); steps 2 and 3 not started |
+| Google's Android Emulator | steps 1 (screen and input) and 2 (apps) done; step 3 not started |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -193,7 +193,8 @@ Findings from this phase:
 
 - [x] 1. Screen and input (`src/emulator/`): virtual devices in the sidebar, started without a window; live screen, fingers, wheel, keys;
       side by side, own windows, quitting.
-- [ ] 2. Apps: launch an APK on either, and offer the emulator for one that apksim cannot run.
+- [x] 2. Apps (`src/emulator/apps.rs`): **Run in** sends a launch to apksim or a device, starting that first; the emulator is offered for
+      an app that apksim cannot run. Stremio, which fails in apksim, was open in a device that was off 25 s after the click.
 - [ ] 3. Controls: clipboard, battery, location, logs, turning the device.
 
 Measured with emulator 37.3.10, Android 14 (API 34, ATD image), 1080×2340: 55 to 57 frames a second in a drag, about 5 ms from drawn to
@@ -208,6 +209,9 @@ here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the firs
 48. Phones ignore `wheel` events, so a finger stands in. A touch cannot be cancelled, only lifted.
 49. Touches count in the device's upright pixels. Turning it is not handled.
 50. `sendKey` types ASCII only.
+51. The adb server streams an install with `exec:cmd package install -r -t -S SIZE`, then the file: no `adb` program, nothing left behind.
+    31 MB takes about 3 s, 78 MB 8 s. Android does not say which package it was; the newest `base.apk` of the same size tells.
+52. Whichever emulator starts first is `emulator-5554`. Checks that install or erase must find theirs by its name.
 
 ## Findings
 

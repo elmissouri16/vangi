@@ -148,6 +148,28 @@ fn a_file_that_cannot_run_is_not_started_unless_they_insist() {
 }
 
 #[test]
+fn a_virtual_device_is_offered_for_what_apksim_cannot_run() {
+    let device = |s: &mut State| s.virtuals.list = vec![crate::emulator::virt::Virtual { id: "p".into(), name: "Pixel 9".into(), named: true, dir: "/avd/p.avd".into(), bare: false }];
+    // It fails twice in native code.
+    let (mut rt, b, folder) = window(&[Some(MAP), Some(MAP)], "");
+    device(&mut rt.state);
+    launch(&mut rt);
+    let n = ran(&b, &folder).len();
+    tap(&mut rt, "rescue-emulator");
+    assert_eq!(ran(&b, &folder).len(), n, "apksim has no part in it");
+    assert_eq!(error(&rt.state), "Pixel 9 did not start: no Android Emulator", "this stand-in has none");
+    assert!(rt.find("rescue").is_none(), "that offer has been taken");
+    // Not for a build that no Mac runs, but for one that only apksim cannot.
+    for (check, offered) in [("abi", false), ("webview", true)] {
+        let said = format!(r#"{{"abis":["armeabi-v7a"],"findings":[{{"check":"{check}","status":"likely blocker","message":"m"}}]}}"#);
+        let (mut rt, _, _) = window(&[], &said);
+        device(&mut rt.state);
+        launch(&mut rt);
+        assert_eq!((rt.find("rescue-anyway").is_some(), rt.find("rescue-emulator").is_some()), (true, offered), "{check}");
+    }
+}
+
+#[test]
 fn erasing_and_the_other_simulator_are_never_done_without_a_second_click() {
     let (mut rt, b, folder) = window(&[None, Some(MAP), Some(MAP)], "");
     launch(&mut rt);
@@ -164,7 +186,7 @@ fn erasing_and_the_other_simulator_are_never_done_without_a_second_click() {
     assert_eq!(ran(&b, &folder)[4..], ["--fresh a.apk"]);
     assert!(rt.find("rescue").is_none());
 
-    offer(&mut rt.state, Offer { of: Try { apk: folder.join("a.apk"), args: vec!["--adb".into(), "auto".into()], ..Try::default() }, blocked: false, erase: false, google: true, sure: Some(Sure::Google { installed: true }) });
+    offer(&mut rt.state, Offer { of: Try { apk: folder.join("a.apk"), args: vec!["--adb".into(), "auto".into()], ..Try::default() }, blocked: false, erase: false, google: true, emulator: false, sure: Some(Sure::Google { installed: true }) });
     rt.update(|s, _| s.note = Some(Err("x".into())));
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
     tap(&mut rt, "rescue-google-sure");
@@ -177,7 +199,7 @@ fn a_choice_is_seen_with_the_sidebar_closed_and_is_gone_with_the_next_launch() {
     launch(&mut rt);
     launch(&mut rt);
     rt.state.sidebar = false;
-    offer(&mut rt.state, Offer { of: Try::default(), blocked: true, erase: false, google: false, sure: None });
+    offer(&mut rt.state, Offer { of: Try::default(), blocked: true, erase: false, google: false, emulator: false, sure: None });
     tap(&mut rt, "tab-device");
     assert!(rt.find("rescue-anyway").is_some());
     launch(&mut rt);
@@ -239,4 +261,45 @@ fn until_up(s: &mut State, says: &str) {
         s.drain();
         s.refresh_instances();
     }
+}
+
+/// `APKSIM_UI_REAL_ELSEWHERE` is an app that apksim cannot run and Android can, `APKSIM_UI_REAL_AVD` the device to run it in, which is
+/// started if it is off.
+#[test]
+#[ignore = "needs apksim, the Android Emulator, and APKSIM_HOME set to a scratch folder"]
+fn real_emulator_takes_over_what_apksim_cannot_run() {
+    let apk = PathBuf::from(std::env::var("APKSIM_UI_REAL_ELSEWHERE").expect("set APKSIM_UI_REAL_ELSEWHERE"));
+    let device = std::env::var("APKSIM_UI_REAL_AVD").expect("set APKSIM_UI_REAL_AVD");
+    std::env::var("APKSIM_HOME").expect("set APKSIM_HOME to a scratch folder");
+    let mut s = State { backend: Arc::new(crate::emulator::fleet::Fleet::new()), auto: false, ..State::default() };
+    let began = Instant::now();
+    let wait = |s: &mut State, what: &str, done: &dyn Fn(&State) -> bool| {
+        let (mut said, mut look) = (s.note.clone(), Instant::now());
+        while !done(s) {
+            assert!(began.elapsed() < Duration::from_secs(170), "{what}: {:?}", s.note);
+            if look.elapsed() > Duration::from_secs(1) { look = Instant::now(); s.refresh_instances(); }
+            std::thread::sleep(Duration::from_millis(20));
+            s.drain();
+            if said != s.note { said = s.note.clone(); println!("{:5.1} s  {said:?}", began.elapsed().as_secs_f32()); }
+        }
+        println!("{:5.1} s  {what}", began.elapsed().as_secs_f32());
+    };
+    emulator::look(&mut s);
+    s.refresh_instances();
+    wait(&mut s, "the device is known", &|s| emulator::places(s).iter().any(|p| p.1 == device));
+    s.apk = Some(apk);
+    s.launch();
+    wait(&mut s, "apksim failed", &|s| s.manage.offer.is_some());
+    assert!(s.manage.offer.as_ref().unwrap().emulator);
+    let dir = emulator::places(&s).into_iter().find(|p| p.1 == device).unwrap().0;
+    elsewhere(&mut s, dir.clone());
+    wait(&mut s, "it is open", &|s| s.note.is_none() || matches!(s.note, Some(Err(_))));
+    assert_eq!(s.note, None);
+    assert_eq!(s.current().map(|i| &i.dir), Some(&dir), "on the stage");
+    // It lasts longer than the look for a crash.
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end { s.drain(); std::thread::sleep(Duration::from_millis(50)); }
+    assert_eq!(s.note, None);
+    let port = s.selected.unwrap();
+    println!("{}", adb::shell(adb::server(), port, "dumpsys activity activities | grep -m1 ResumedActivity; getprop ro.boot.qemu.avd_name").unwrap());
 }

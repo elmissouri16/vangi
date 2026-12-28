@@ -1,20 +1,48 @@
 //! apksim's simulators and Google's emulators as one: what is asked of a port goes to whichever is there.
 
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::Emulators;
+use super::apps::{self, Refusal, Step};
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::Feed;
+use crate::manage::adb;
 use crate::manage::launch::Failure;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
 
+/// Longer than any start: the first one of a new device takes about a minute.
+const UP: Duration = Duration::from_secs(240);
+
 pub struct Fleet { sims: Live, emulators: Emulators }
 
-impl Fleet { pub fn new() -> Self { Fleet { sims: Live::new(), emulators: Emulators::default() } } }
+impl Fleet {
+    pub fn new() -> Self { Fleet { sims: Live::new(), emulators: Emulators::default() } }
+
+    /// Waits until Android is up on the device of this folder. The port of its console.
+    fn up(&self, dir: &Path, stop: &AtomicBool) -> Result<u16, String> {
+        let (end, mut seen) = (Instant::now() + UP, false);
+        while Instant::now() < end && !stop.load(Ordering::Relaxed) {
+            let i = self.emulators.instances().into_iter().find(|i| i.dir == dir);
+            if seen && i.is_none() { return Err("the emulator has quit".into()); }
+            if let Some(i) = i {
+                seen = true;
+                match self.emulators.look(i.port) {
+                    Some(d) if !d.booting => return Ok(i.port),
+                    Some(_) => {}
+                    None => if let Some(Trouble::Locked(why)) = self.emulators.trouble(i.port) { return Err(why) },
+                }
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Err("Android has not come up on this device".into())
+    }
+}
 
 impl Backend for Fleet {
     fn instances(&self) -> Vec<Instance> { let mut all = self.sims.instances(); all.extend(self.emulators.instances()); all }
@@ -31,6 +59,12 @@ impl Backend for Fleet {
         // Those of others are left as they are: a test may count on it.
         if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }
         virt::start(id, failed)
+    }
+    fn open_app(&self, dir: &Path, apk: &Path, replace: Option<&str>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Refusal> {
+        let port = self.up(dir, stop)?;
+        adb::reach(adb::server(), port)?;
+        let bare = virt::list().iter().any(|v| v.bare && v.dir == dir);
+        apps::open(adb::server(), port, apk, replace, bare, step)
     }
 
     // apksim's alone.

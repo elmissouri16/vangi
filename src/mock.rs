@@ -4,10 +4,12 @@
 //! `APKSIM_UI_MOCK=1` asks for it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use crate::ctl::Backend;
+use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
@@ -93,12 +95,22 @@ impl Backend for Mock {
     }
 
     fn virtuals(&self) -> Vec<Virtual> {
-        [("pixel_9", "Pixel 9", false), ("tests", "Tests on API 34", true)].map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), dir: format!("/avd/{id}.avd").into(), bare }).into()
+        [("pixel_9", "Pixel 9", false), ("tests", "Android 14 Emulator", true)].map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), named: !bare, dir: format!("/avd/{id}.avd").into(), bare }).into()
     }
 
     fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         if id != "pixel_9" { return Err("Running multiple emulators with the same AVD is an experimental feature".into()); }
         self.emulator(false);
+        Ok(())
+    }
+
+    fn open_app(&self, dir: &Path, apk: &Path, replace: Option<&str>, _: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Refusal> {
+        self.sent.lock().unwrap().push(format!("open {} {} {}", dir.display(), apk.display(), replace.unwrap_or("-")));
+        step(Step::Installing);
+        let name = apk.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("other-key") && replace.is_none() { return Err(Refusal { why: "another build of this app is installed there, signed with another key.".into(), replace: Some("com.example.player".into()) }); }
+        step(Step::Open(EMULATOR));
+        if name.starts_with("crash") { return Err("it crashed: java.lang.IllegalStateException: no key".to_owned().into()); }
         Ok(())
     }
 

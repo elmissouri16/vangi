@@ -202,6 +202,16 @@ fn main() {
             // Google's emulator beside them: running and selected, one that is starting, and one that would not.
             ("emulator", |s| { emulated(s, true); s.select(mock::EMULATOR); }),
             ("emulator-beside", |s| { emulated(s, false); s.show_beside(mock::EMULATOR); emulator::view::start(s, "tests".into()); }),
+            // An app that apksim cannot run, to be opened in the emulator; and one in the way of another build there.
+            ("emulator-offer", |s| { emulated(s, true); s.select(7400); manage::scene(s, "fallen"); }),
+            ("emulator-replace", |s| {
+                emulated(s, true);
+                s.select(mock::EMULATOR);
+                s.apk = Some("/apks/other-key.apk".into());
+                s.virtuals.target = Some("/avd/pixel_9.avd".into());
+                s.launch();
+                s.drain();
+            }),
             ("no-sidebar", |s| { mocked(s); s.sidebar = false; }),
             ("no-panel", |s| { mocked(s); s.panel = false; }),
             ("drop", |s| { mocked(s); s.dropping = true; }),
