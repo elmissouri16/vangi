@@ -1,0 +1,183 @@
+//! The only unsafe code here: `kill(pid, 0)`, and apksim's C client for `surfacewatch`
+//! (native/surfaceclient.h), which hands over an instance's screen as IOSurfaces. Rune imports
+//! those as textures, so a frame reaches the window with no pixel copied by this process.
+
+#![allow(unsafe_code)]
+
+unsafe extern "C" { safe fn kill(pid: i32, sig: i32) -> i32; }
+
+/// Whether `pid` is a running process of this user. Signal 0 checks and sends nothing.
+pub fn alive(pid: u32) -> bool { i32::try_from(pid).is_ok_and(|p| p > 0 && kill(p, 0) == 0) }
+
+#[cfg(target_os = "macos")]
+pub use mac::watch;
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch(_: u16, _: &crate::feed::Feed) -> Result<(), String> { Err("shared surfaces are Mac only".into()) }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::ptr::{NonNull, null};
+    use std::sync::{Arc, Mutex, Weak};
+    use std::time::{Duration, Instant};
+
+    use rune::NativeSurface;
+    use rune::native_surface::{ColorInfo, Matrix, Transfer, macos::PixelBuffer};
+
+    use crate::feed::Feed;
+
+    #[repr(C)]
+    struct RawClient { _opaque: [u8; 0] }
+
+    /// `ApksimSurfaceFrame`.
+    #[repr(C)]
+    struct Frame {
+        surface: *mut c_void,
+        seq: i64,
+        index: c_int,
+        generation: c_int,
+        width: c_int,
+        height: c_int,
+        present_us: i64,
+        copy_us: c_int,
+        dropped: i64,
+    }
+
+    unsafe extern "C" {
+        fn apksim_surface_attach(port: c_int, token: *const c_char, err: *mut c_char, err_len: usize) -> *mut RawClient;
+        fn apksim_surface_next(c: *mut RawClient, f: *mut Frame, timeout_ms: c_int) -> c_int;
+        fn apksim_surface_release(c: *mut RawClient, seq: i64);
+        fn apksim_surface_interrupt(c: *mut RawClient);
+        fn apksim_surface_close(c: *mut RawClient);
+    }
+
+    /// What any thread may do with the connection: write releases, and shut it down.
+    struct Client { raw: NonNull<RawClient>, writing: Mutex<()> }
+
+    // SAFETY: `release` and `interrupt` only read the client's `fd`, which is fixed from attach to
+    // close; close runs once, in Drop, when no other reference is left. All that changes the
+    // client (`next`) goes through `Reader`, which is neither Clone nor shared.
+    unsafe impl Send for Client {}
+    // SAFETY: as above; `writing` keeps two releases from interleaving on the socket.
+    unsafe impl Sync for Client {}
+
+    impl Client {
+        fn release(&self, seq: i64) {
+            let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+            // SAFETY: `raw` is live until Drop.
+            unsafe { apksim_surface_release(self.raw.as_ptr(), seq) }
+        }
+        // SAFETY: `raw` is live until Drop, so the call returns before any close.
+        fn interrupt(&self) { unsafe { apksim_surface_interrupt(self.raw.as_ptr()) } }
+    }
+
+    impl Drop for Client {
+        // SAFETY: the last reference, so nothing else uses `raw`.
+        fn drop(&mut self) { unsafe { apksim_surface_close(self.raw.as_ptr()) } }
+    }
+
+    struct Reader(Arc<Client>);
+
+    impl Reader {
+        fn attach(port: u16) -> Result<Reader, String> {
+            let mut err = [0 as c_char; 256];
+            // SAFETY: a null token means none; `err` is writable for its length and ends up NUL-terminated.
+            let raw = unsafe { apksim_surface_attach(port.into(), null(), err.as_mut_ptr(), err.len()) };
+            match NonNull::new(raw) {
+                Some(raw) => Ok(Reader(Arc::new(Client { raw, writing: Mutex::new(()) }))),
+                // SAFETY: zeroed above, and vsnprintf terminates what it writes.
+                None => Err(unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().trim().to_owned()),
+            }
+        }
+
+        /// The next frame, `None` when none came in `timeout_ms` (-1: wait for ever), `Err` at the end.
+        /// The frame's surface belongs to the client's ring: use it before calling this again.
+        fn next(&mut self, timeout_ms: c_int) -> Result<Option<Frame>, ()> {
+            let mut f = std::mem::MaybeUninit::<Frame>::uninit();
+            // SAFETY: `&mut self` on the only Reader: no other `next` runs. 1 means `f` was filled in.
+            match unsafe { apksim_surface_next(self.0.raw.as_ptr(), f.as_mut_ptr(), timeout_ms) } {
+                1 => Ok(Some(unsafe { f.assume_init() })),
+                0 => Ok(None),
+                _ => Err(()),
+            }
+        }
+    }
+
+    /// An instance draws its current screen at once when a watch starts; this is how long to believe that.
+    const FIRST_FRAME_MS: c_int = 3000;
+
+    /// Shows the instance's frames until the UI stops the feed (`Ok`) or the instance ends it (`Err`).
+    /// Blocks on the socket between frames, so a still screen costs nothing.
+    pub fn watch(port: u16, feed: &Feed) -> Result<(), String> {
+        let mut reader = Reader::attach(port)?;
+        // Weak, so a last frame still on screen does not keep the connection and its ring of four alive.
+        let client = Arc::downgrade(&reader.0);
+        let c = client.clone();
+        if !feed.on_stop(move || { if let Some(c) = c.upgrade() { c.interrupt() } }) { return Ok(()); }
+
+        let ended = |why: &str| if feed.link.stopped() { Ok(()) } else { Err(why.to_owned()) };
+        let mut shown: Option<(NativeSurface, c_int, c_int)> = None;
+        let mut stats = Stats::from_env(port);
+        loop {
+            let mut frame = match reader.next(if shown.is_none() { FIRST_FRAME_MS } else { -1 }) {
+                Ok(Some(f)) => f,
+                Ok(None) => return ended("no frame came"),
+                Err(()) => return ended("the instance ended the stream"),
+            };
+            // Behind? Show only the newest frame that has already arrived.
+            loop {
+                match reader.next(0) {
+                    Ok(Some(newer)) => { reader.0.release(frame.seq); frame = newer; }
+                    Ok(None) => break,
+                    Err(()) => return ended("the instance ended the stream"),
+                }
+            }
+            let buffer = import(&frame, client.clone())?;
+            feed.mark();
+            match &shown {
+                Some((s, w, h)) if (*w, *h) == (frame.width, frame.height) => s.push(buffer, frame.seq as u64)?,
+                _ => {
+                    let s = feed.surface();
+                    s.push(buffer, frame.seq as u64)?;
+                    feed.screen(s.clone(), frame.width as u32, frame.height as u32);
+                    shown = Some((s, frame.width, frame.height));
+                }
+            }
+            if let (Some(st), Some((s, ..))) = (&mut stats, &shown) { st.frame(&frame, s); }
+        }
+    }
+
+    /// Wraps the frame's surface for Rune, which gives it back to the instance once the last GPU
+    /// command reading it is done (or at once, if a newer frame replaced it undrawn).
+    fn import(f: &Frame, client: Weak<Client>) -> Result<PixelBuffer, String> {
+        let color = ColorInfo { matrix: Matrix::Bt709, transfer: Transfer::Srgb, ..ColorInfo::default() };
+        let seq = f.seq;
+        // SAFETY: a live IOSurfaceRef from the client's current ring, which `from_iosurface` retains. The
+        // instance does not draw into it again until `r SEQ`, sent only by the release callback.
+        let buffer = unsafe { PixelBuffer::from_iosurface(f.surface, color) }?;
+        Ok(buffer.on_release(move || { if let Some(c) = client.upgrade() { c.release(seq) } }))
+    }
+
+    /// `APKSIM_UI_STATS=1`: a line a second on stderr while frames come.
+    struct Stats { port: u16, since: Instant, frames: u32, lag_us: i64, draws: u64, dropped: i64 }
+
+    impl Stats {
+        fn from_env(port: u16) -> Option<Stats> {
+            std::env::var_os("APKSIM_UI_STATS")?;
+            Some(Stats { port, since: Instant::now(), frames: 0, lag_us: 0, draws: 0, dropped: 0 })
+        }
+        fn frame(&mut self, f: &Frame, s: &NativeSurface) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);
+            self.frames += 1;
+            self.lag_us += now - f.present_us;
+            let secs = self.since.elapsed();
+            if secs < Duration::from_secs(1) { return; }
+            let draws = s.counts().0;
+            eprintln!("[frames :{}] {:.0}/s in, {:.0}/s drawn, {:.2} ms from present to here, {} dropped", self.port,
+                f64::from(self.frames) / secs.as_secs_f64(), draws.saturating_sub(self.draws) as f64 / secs.as_secs_f64(),
+                self.lag_us as f64 / f64::from(self.frames) / 1000.0, f.dropped - self.dropped);
+            *self = Stats { port: self.port, since: Instant::now(), frames: 0, lag_us: 0, draws, dropped: f.dropped };
+        }
+    }
+}

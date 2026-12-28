@@ -1,0 +1,15 @@
+[package]
+name = "apksim-ui"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "A native console for apksim, built with Rune"
+
+[dependencies]
+# native-file-dialog is off by default; without it `Tx::open_file` only answers with an error.
+rune = { git = "https://github.com/anomalyco/rune", rev = "0d37cf922cfcb891d4fad74a70f79cd95b99cd72", features = ["native-file-dialog"] }
+serde_json = "1"
+png = "0.17"
+
+[build-dependencies]
+cc = "1"

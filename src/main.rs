@@ -1,0 +1,103 @@
+//! A native console for apksim, built with Rune: running simulators, a live screen, device
+//! controls, a UI-tree inspector and a command log, all over apksim's `--control` channel.
+//!
+//! `cargo run` opens the window. Headless, with no simulator needed:
+//! `cargo run -- --snap out.png --scene device` (see `--list-scenes`).
+
+#![deny(unsafe_code)] // allowed only in ffi.rs
+
+mod ctl;
+mod feed;
+mod ffi;
+mod mock;
+mod model;
+mod queue;
+mod skin;
+mod view;
+
+use std::sync::Arc;
+
+use rune::{AppSpec, Tx};
+
+use model::{State, Tab};
+
+/// A state backed by the mock, with everything answered inline so a snapshot is deterministic.
+fn mocked(s: &mut State) {
+    s.backend = Arc::new(mock::Mock::new());
+    s.sync = true;
+    s.auto = false;
+    s.refresh_instances();
+}
+
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.set_visible(tx.window_visible());
+    s.tick(now); // sets the clock, and on the slow timer looks for instances
+    let changed = s.drain();
+    if s.visible {
+        if let Some(at) = s.follow(now) { tx.wake_at(at); }
+        if s.auto { tx.wake_at(s.next_poll); }
+    }
+    changed
+}
+
+/// The real backend with its frame stream, waited for until the first frame, so a snapshot shows it.
+fn streamed(s: &mut State) {
+    s.auto = false;
+    s.refresh_instances();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while (!s.stream.as_ref().is_some_and(|x| x.live) || (s.dev.skin.is_some() && s.skin().is_none())) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.drain();
+    }
+}
+
+fn main() {
+    let spec = AppSpec::<State> {
+        scenes: &[
+            ("empty", |s| { s.auto = false; }),
+            // The real backend against whatever apksim is running, read once and inline.
+            ("live", |s| { s.sync = true; s.auto = false; s.refresh_instances(); }),
+            // The same through the frame stream.
+            ("stream", streamed),
+            ("device", |s| { mocked(s); }),
+            ("dark", |s| { mocked(s); s.send("appearance dark"); s.send("device tablet"); }),
+            // Changed behind the window's back: the controls follow.
+            ("settings", |s| {
+                mocked(s);
+                for c in ["appearance dark", "device galaxy-s25", "fontscale 1.15", "locale ja-JP", "lock"] { let _ = s.backend.command(7400, c); }
+                s.refresh_view();
+            }),
+            ("skin", |s| { mocked(s); for c in ["skin galaxy-s25", "timezone Asia/Kolkata", "memory low"] { s.send(c); } }),
+            ("watch", |s| { mocked(s); s.send("device watch-large"); s.size = rune::TextEdit::new("99999x99999"); s.set_size(); }),
+            // The app asks for the camera on a slow network.
+            ("ask", |s| {
+                let mock = Arc::new(mock::Mock::new());
+                mocked(s);
+                mock.ask(7400, &["CAMERA"]);
+                s.backend = mock;
+                for c in ["network 3g", "permission grant POST_NOTIFICATIONS ACCESS_COARSE_LOCATION", "process-death"] { s.send(c); }
+            }),
+            ("inspector", |s| {
+                mocked(s);
+                s.tab = Tab::Inspect;
+                s.collapsed.insert("c14".into());
+                s.picked = Some("c13".into());
+            }),
+            ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
+        ],
+        setup: Some(|s, waker| s.waker = Some(waker)),
+        poll: Some(poll),
+        min_size: Some((960.0, 660.0)),
+        ..AppSpec::new("apksim", (1160.0, 720.0), || {
+            let mut s = State::default();
+            if std::env::var_os("APKSIM_UI_MOCK").is_some() {
+                s.backend = Arc::new(mock::Mock::new());
+            }
+            s
+        }, view::view)
+    };
+    rune::run(spec);
+}
+
+#[cfg(test)]
+mod tests;

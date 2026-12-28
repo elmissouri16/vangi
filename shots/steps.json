@@ -1,0 +1,5 @@
+{"events": [
+  {"t": 0.10, "type": "tap", "key": "tab-inspect", "hold": 0.03},
+  {"t": 0.25, "type": "tap", "key": "node-c13", "hold": 0.03},
+  {"t": 0.40, "type": "tap", "key": "fold-c14", "hold": 0.03}
+]}

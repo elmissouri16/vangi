@@ -1,0 +1,266 @@
+//! A stand-in for apksim: two canned instances that accept the same commands, keep the device
+//! settings they are given, and draw a small "Trips" screen from them. It lets the UI be driven
+//! and snapshotted headlessly on a machine with no simulator. It is not used unless a scene or
+//! `APKSIM_UI_MOCK=1` asks for it.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use crate::ctl::Backend;
+use crate::model::{Instance, Shot};
+use crate::skin::SkinInfo;
+
+const W: u32 = 540;
+const H: u32 = 1170;
+
+#[derive(Clone)]
+struct Dev { dark: bool, device: String, font: String, locale: String, behind: &'static str, scroll: i32, finger: Option<i32>,
+    net: String, wifi: bool, cell: bool, granted: Vec<String>, waiting: Vec<String>, zone: String, skin: Option<String> }
+
+const SKINS: [(&str, &str, &str); 3] = [("galaxy-a56", "Galaxy A56", "phone"), ("galaxy-s25", "Galaxy S25", "phone"), ("galaxy-z-flip7", "Galaxy Z Flip7", "foldable")];
+/// The mock skins' bezel, and the radius of their screen's corners.
+const BEZEL: u32 = 24;
+const CORNER: u32 = 57;
+
+/// Each instance has its own settings.
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>> }
+
+impl Mock {
+    pub fn new() -> Self {
+        Mock {
+            dev: Mutex::default(),
+            sent: Mutex::new(vec![]),
+        }
+    }
+
+    /// The app asks for these permissions, one request each, as after a tap on its button.
+    pub fn ask(&self, port: u16, names: &[&str]) {
+        let mut devs = self.dev.lock().unwrap();
+        devs.entry(port).or_insert_with(|| Dev::of(port)).waiting.extend(names.iter().map(|n| n.to_string()));
+    }
+
+    /// Every command the UI has sent, in order, for tests.
+    #[cfg(test)]
+    pub fn sent(&self) -> Vec<String> { self.sent.lock().unwrap().clone() }
+}
+
+impl Dev {
+    fn of(port: u16) -> Dev {
+        let device = if port == 7402 { "tablet" } else { "phone" };
+        Dev { dark: false, device: device.into(), font: "1.0".into(), locale: "en-US".into(), behind: "none", scroll: 0, finger: None,
+            net: "off (no --network option)".into(), wifi: true, cell: false, granted: vec![], waiting: vec![], zone: "UTC".into(), skin: None }
+    }
+}
+
+impl Default for Mock { fn default() -> Self { Self::new() } }
+
+fn inst(pid: u32, port: u16, apk: &str, device: &str, owner: &str) -> Instance {
+    Instance { pid, port, apk: apk.into(), device: device.into(), owner: owner.into(), dir: PathBuf::from("/nonexistent") }
+}
+
+impl Backend for Mock {
+    fn instances(&self) -> Vec<Instance> {
+        vec![
+            inst(48211, 7400, "ComposeApp-debug.apk", "phone", "checkout tests"),
+            inst(48377, 7401, "rn-demo-release.apk", "phone", ""),
+            inst(48590, 7402, "flutter-gallery.apk", "tablet", "claude · session 3f9a"),
+        ]
+    }
+
+    fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
+        self.sent.lock().unwrap().push(cmd.to_owned());
+        let mut w = cmd.split_whitespace();
+        let (verb, arg) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+        let mut devs = self.dev.lock().unwrap();
+        let d = devs.entry(port).or_insert_with(|| Dev::of(port));
+        match (verb, arg) {
+            ("info", _) => return Ok(format!("width={W} height={H} density=2.0 rotation=0 round={} night={} fontScale={} locales={} api=37 package=dev.apksim.composeapp activity=dev.apksim.composeapp.MainActivity behind={} kind=phone name={}",
+                d.device.starts_with("watch"), d.dark, d.font, d.locale, d.behind, d.device)),
+            ("device", "") => return Ok(format!("{} 270x585 dp ({W}x{H} px); presets: phone, foldable, tablet, desktop, tv, watch, wear, watch-small, watch-large, auto, galaxy-s25, galaxy-s25-plus, galaxy-s25-ultra, galaxy-a56, pixel-10-pro-fold, galaxy-z-fold7, galaxy-z-flip7, galaxy-z-trifold", d.device)),
+            ("network", "") => {
+                let now = if !d.wifi && !d.cell { "live, offline (Wi-Fi and mobile data are off)" } else { &d.net };
+                return Ok(format!("network: {now}; wifi {}; mobile data {}", if d.wifi { "on, connected, -50 dBm (level 4 of 4)" } else { "off" },
+                    if d.cell { "on, connected (LTE)" } else { "off" }));
+            }
+            ("network", "wifi") => d.wifi = cmd.ends_with(" on"),
+            ("network", "cellular") => d.cell = cmd.ends_with(" on"),
+            ("network", "online" | "offline" | "3g" | "lossy" | "latency") => {
+                d.net = format!("live, {}", &cmd["network ".len()..]);
+                if arg == "3g" { d.net += " (rtt 300 ms, 750/250 kbps)"; }
+            }
+            ("permission", "") => {
+                let list = |l: &[String]| if l.is_empty() { "none".to_owned() } else { l.join(", ") };
+                return Ok(format!("waiting: {}; granted: {}", list(&d.waiting[..d.waiting.len().min(1)]), list(&d.granted)));
+            }
+            ("permission", "allow" | "deny") => {
+                if d.waiting.is_empty() { return Err("no permission request is waiting".into()); }
+                let p = d.waiting.remove(0);
+                if arg == "allow" { d.granted.push(p); }
+            }
+            ("permission", "grant" | "revoke") => for p in w {
+                d.granted.retain(|g| g != p);
+                if arg == "grant" { d.granted.push(p.to_owned()); }
+            },
+            ("permission", "reset") => d.granted.clear(),
+            ("process-death", _) => return Ok("ok, 1 activity rebuilt from saved state".into()),
+            ("timezone", "") => return Ok(d.zone.clone()),
+            ("timezone", z) if z == "UTC" || z.contains('/') => { d.zone = z.to_owned(); return Ok(z.to_owned()); }
+            ("timezone", z) => return Err(format!("java.time.zone.ZoneRulesException: Unknown time-zone ID: {z}")),
+            ("memory", "" | "moderate" | "low" | "critical") => {}
+            ("skin", "") => {
+                let now = d.skin.as_ref().map_or("off".to_owned(), |s| format!("{s}: frame {}x{} px (x0.500, 0 deg), screen at {BEZEL},{BEZEL} {W}x{H}, corners {CORNER}, cutout 253,40-287,74", W + 2 * BEZEL, H + 2 * BEZEL));
+                return Ok(format!("{now}; stored: {}", SKINS.map(|s| s.0).join(", ")));
+            }
+            ("skin", "off") => { d.skin = None; return Ok("off".into()); }
+            ("skin", name) => {
+                if !SKINS.iter().any(|s| s.0 == name) { return Err(format!("no skin named {name} (apksim skin list)")); }
+                (d.skin, d.device) = (Some(name.to_owned()), name.to_owned());
+                return Ok(format!("skin {name}: ok, 1 activity updated"));
+            }
+            ("lock" | "home", _) => d.behind = if verb == "lock" { "lock" } else { "home" },
+            ("unlock" | "resume", _) => d.behind = "none",
+            ("locale", a) if !a.is_empty() => d.locale = a.to_owned(),
+            ("ui", "tree") => return Ok(tree_json(d.scroll)),
+            ("ui", "at") => {
+                let n: Vec<i64> = cmd.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
+                let [x, y] = n[..] else { return Err("usage: ui at X Y".into()) };
+                return match hit(d.scroll, x, y) {
+                    Some((id, path)) => Ok(format!(r#"{{"rev":1,"point":[{x},{y}],"id":"{id}","path":{},"node":{{}}}}"#, serde_json::json!(path))),
+                    None => Err("no node there".into()),
+                };
+            }
+            ("swipe" | "drag", _) => {
+                let n: Vec<i32> = cmd.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+                if n.len() < 4 { return Err(format!("usage: {verb} X1 Y1 X2 Y2 [MS]")); }
+                d.scroll = (d.scroll - (n[3] - n[1])).clamp(0, 200);
+            }
+            ("touch", _) => {
+                let n: Vec<i32> = cmd.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
+                let [_, y] = n[..] else { return Err("usage: touch down|move|up|cancel X Y".into()) };
+                // The list stays under the finger.
+                if arg == "move" { if let Some(from) = d.finger { d.scroll = (d.scroll + from - y).clamp(0, 200); } }
+                d.finger = matches!(arg, "down" | "move").then_some(y);
+            }
+            ("wheel", _) => {
+                let n: Vec<f32> = cmd.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+                if n.len() < 3 { return Err("usage: wheel X Y AMOUNT".into()); }
+                d.scroll = (d.scroll as f32 - n[2] * 128.0).round().clamp(0.0, 200.0) as i32;
+            }
+            ("appearance", "dark" | "light") => d.dark = arg == "dark",
+            ("device", a) if !a.is_empty() => { d.device = a.to_owned(); d.skin = None; }
+            ("fontscale", a) if !a.is_empty() => d.font = a.to_owned(),
+            ("animscale" | "back" | "restart" | "tap" | "type" | "key", _) => {}
+            _ => return Err(format!("unknown command: {cmd}")),
+        }
+        Ok("ok".into())
+    }
+
+    fn screenshot(&self, i: &Instance) -> Result<Shot, String> {
+        Ok(draw(self.dev.lock().unwrap().entry(i.port).or_insert_with(|| Dev::of(i.port))))
+    }
+
+    fn skins(&self) -> Result<Vec<SkinInfo>, String> {
+        Ok(SKINS.iter().map(|&(name, title, kind)| SkinInfo { name: name.into(), title: title.into(), kind: kind.into(), file: "frame.png".into() }).collect())
+    }
+
+    /// A dark slab with a hole for the screen and a camera in it, twice the size it is drawn at.
+    fn skin_picture(&self, _: &SkinInfo) -> Result<Shot, String> {
+        let (w, h) = ((W + 2 * BEZEL) * 2, (H + 2 * BEZEL) * 2);
+        // How far a point is outside a rounded box inset by `inset`.
+        let out = |x: u32, y: u32, inset: f32, r: f32| {
+            let d = |v: u32, len: u32| ((v as f32 + 0.5 - len as f32 / 2.0).abs() - (len as f32 / 2.0 - inset - r)).max(0.0);
+            d(x, w).hypot(d(y, h)) - r
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (body, hole) = (out(x, y, 0.0, (CORNER + BEZEL) as f32 * 2.0), out(x, y, BEZEL as f32 * 2.0, CORNER as f32 * 2.0));
+                let camera = (x as f32 - w as f32 / 2.0).hypot(y as f32 - 114.0) < 34.0;
+                if body < 0.0 && (hole > 0.0 || camera) {
+                    let c = if body > -8.0 { 150 } else { 12 };
+                    px[((y * w + x) * 4) as usize..][..4].copy_from_slice(&[c, c, c, 255]);
+                }
+            }
+        }
+        Ok(Shot::new(w, h, px))
+    }
+
+    fn launch(&self, apk: &str) -> Result<String, String> {
+        if apk.ends_with(".apk") { Ok(format!("launching {apk}")) } else { Err(format!("no such file: {apk}")) }
+    }
+}
+
+fn rect(px: &mut [u8], (x0, y0, x1, y1): (u32, u32, u32, u32), c: [u8; 3]) {
+    for y in y0..y1.min(H) {
+        for x in x0..x1.min(W) {
+            let i = ((y * W + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+}
+
+fn draw(d: &Dev) -> Shot {
+    let (bg, card, ink, bar, fab) = if d.dark {
+        ([18, 18, 24], [38, 38, 50], [236, 234, 244], [56, 48, 92], [208, 188, 255])
+    } else {
+        ([254, 247, 255], [243, 237, 247], [29, 27, 32], [232, 222, 248], [103, 80, 164])
+    };
+    let mut px = vec![0u8; (W * H * 4) as usize];
+    rect(&mut px, (0, 0, W, H), bg);
+    rect(&mut px, (0, 0, W, 48), bar);
+    rect(&mut px, (0, 48, W, 168), bar);
+    rect(&mut px, (24, 92, 180, 124), ink);
+    for (i, w) in [(0u32, 210u32), (1, 150), (2, 250)] {
+        let y = (200 + i as i32 * 190 - d.scroll) as u32;
+        rect(&mut px, (24, y, 516, y + 170), card);
+        rect(&mut px, (48, y + 36, 48 + w, y + 64), ink);
+        rect(&mut px, (48, y + 92, 48 + w / 2 + 60, y + 108), [140, 136, 150]);
+        rect(&mut px, (440, y + 28, 492, y + 80), bar);
+    }
+    rect(&mut px, (400, 1040, 500, 1140), fab);
+    Shot::new(W, H, px)
+}
+
+pub fn tree_json(scroll: i32) -> String {
+    let node = |id: &str, class: &str, name: Option<&str>, b: [u32; 4], extra: &str, kids: &str| {
+        let name = name.map(|n| format!(r#","name":"{n}""#)).unwrap_or_default();
+        format!(r#"{{"id":"{id}","type":"{}","class":"{class}"{name},"bounds":[{},{},{},{}]{extra},"children":[{kids}]}}"#,
+            if id.starts_with('c') { "compose" } else { "view" }, b[0], b[1], b[2], b[3])
+    };
+    let card = |i: u32, title: &str| {
+        let y = (200 + i as i32 * 190 - scroll) as u32;
+        let n = 20 + i * 10;
+        let text = node(&format!("c{}", n + 1), "", Some("Text"), [48, y + 36, 300, y + 64], &format!(r#","text":"{title}","src":"TripsScreen.kt:{}""#, 58 + i), "");
+        let rename = node(&format!("c{}", n + 2), "", Some("IconButton"), [440, y + 28, 492, y + 80], &format!(r#","testTag":"rename-{i}","desc":"Rename""#), "");
+        node(&format!("c{n}"), "", Some("Card"), [24, y, 516, y + 170], r#","src":"TripsScreen.kt:52""#, &format!("{text},{rename}"))
+    };
+    let bar = node("c12", "", Some("TopAppBar"), [0, 48, 540, 168], r#","src":"TripsScreen.kt:31""#,
+        &node("c13", "", Some("Text"), [24, 92, 180, 124], r#","text":"Trips""#, ""));
+    let list = node("c14", "", Some("LazyColumn"), [0, 168, 540, 1170], r#","src":"TripsScreen.kt:48""#,
+        &format!("{},{},{}", card(0, "Kyoto"), card(1, "Lisbon"), card(2, "Oaxaca")));
+    let fab = node("c90", "", Some("FloatingActionButton"), [400, 1040, 500, 1140], r#","testTag":"add-trip","src":"TripsScreen.kt:77""#, "");
+    let column = node("c11", "", Some("Scaffold"), [0, 0, 540, 1170], r#","src":"TripsScreen.kt:27""#, &format!("{bar},{list},{fab}"));
+    let host = node("v7", "androidx.compose.ui.platform.AndroidComposeView", None, [0, 0, 540, 1170], r#","compose":{"source":"layout"}"#, &column);
+    let content = node("v5", "android.widget.FrameLayout", None, [0, 0, 540, 1170], r#","resId":"android:id/content""#, &node("v6", "androidx.compose.ui.platform.ComposeView", None, [0, 0, 540, 1170], "", &host));
+    let window = format!(
+        r#"{{"id":"w2","type":"window","class":"com.android.internal.policy.DecorView","bounds":[0,0,540,1170],"title":"dev.apksim.composeapp/.MainActivity","state":"resumed","children":[{}]}}"#,
+        node("v2", "com.android.internal.policy.DecorView", None, [0, 0, 540, 1170], "", &content));
+    format!(r#"{{"rev":13,"frame":8,"display":{{"width":{W},"height":{H},"density":2}},"activity":"dev.apksim.composeapp.MainActivity","nodes":24,"windows":[{window}]}}"#)
+}
+
+/// The deepest node containing `(x, y)` and its ancestors, outermost first: what `ui at X Y` answers.
+fn hit(scroll: i32, x: i64, y: i64) -> Option<(String, Vec<String>)> {
+    let tree = crate::model::parse_tree(&tree_json(scroll)).ok()??;
+    let mut stack: Vec<&crate::model::Node> = vec![];
+    let mut best = None;
+    for n in &tree.nodes {
+        stack.truncate(n.depth);
+        stack.push(n);
+        let [l, t, r, b] = n.bounds.map(i64::from);
+        if (l..r).contains(&x) && (t..b).contains(&y) {
+            best = Some((n.id.clone(), stack.iter().map(|a| a.id.clone()).collect()));
+        }
+    }
+    best
+}
