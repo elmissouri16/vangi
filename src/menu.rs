@@ -1,0 +1,114 @@
+//! What the menu bar and its shortcuts do, and APKs opened with the app or dropped on its window. All
+//! shortcuts have Command in them: every other key goes to the device while its screen has the focus.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rune::{App, MenuItem, Shortcut, Tx};
+
+use crate::model::{Shot, State, Tab};
+
+fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut Tx)) -> MenuItem<State> {
+    let i = MenuItem::new(title, act).id(id).menu(menu);
+    match keys.parse::<Shortcut>() { Ok(k) => i.key_equivalent(k), Err(_) => i }
+}
+
+/// The same as a click on the tab: what it shows starts to be read.
+fn show(s: &mut State, tab: Tab) {
+    s.tab = tab;
+    crate::inspect::sync(s);
+}
+
+fn items() -> Vec<MenuItem<State>> {
+    vec![
+        item("Launch an APK…", "File", "launch", "mod+o", |s, tx| s.choose_apk(true, tx)),
+        item("Save Screenshot", "File", "screenshot", "mod+s", |s, _| s.save_screen()),
+        // A text field uses this chord itself: to delete to the start of the line.
+        item("Back", "Device", "back", "mod+backspace", |s, _| s.send("back")).keys_first(),
+        item("Home", "Device", "home", "mod+shift+h", |s, _| s.send("home")),
+        item("Return to the App", "Device", "resume", "mod+shift+u", |s, _| s.send(if s.dev.behind.as_deref() == Some("lock") { "unlock" } else { "resume" })),
+        item("Restart the App", "Device", "restart", "mod+r", |s, _| s.send("restart")),
+        MenuItem::separator().menu("Device"),
+        item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
+        item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
+        item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
+        item("Inspector", "View", "tab-2", "mod+2", |s, _| show(s, Tab::Inspect)),
+        item("Log", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Log)),
+    ]
+}
+
+/// Adds the menus, and takes the APKs that Finder opens with this app.
+pub fn install(app: App<State>) -> App<State> {
+    items().into_iter().fold(app, App::menu_item).on_open_files(|s, files, _| s.open_apks(files))
+}
+
+fn is_apk(p: &Path) -> bool { p.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) }
+
+/// `apksim-2026-12-28-140501.png` in UTC, as apksim names its own but for the zone.
+fn name(at: SystemTime) -> String {
+    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, s) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // Days to a date: Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("apksim-{y}-{m:02}-{d:02}-{:02}{:02}{:02}.png", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// A new file: two in one second do not overwrite each other.
+fn write_png(shot: &Shot, dir: &Path) -> Result<PathBuf, String> {
+    let say = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(say)?;
+    let first = name(SystemTime::now());
+    let stem = first.trim_end_matches(".png");
+    for n in 1..100 {
+        let path = dir.join(if n == 1 { first.clone() } else { format!("{stem}-{n}.png") });
+        let file = match std::fs::File::create_new(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(say(e)),
+        };
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), shot.w, shot.h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(&shot.rgba)).map_err(|e| e.to_string())?;
+        return Ok(path);
+    }
+    Err(format!("{}: too many screenshots at once", dir.display()))
+}
+
+impl State {
+    /// Launches what was opened with the app or dropped on it.
+    pub fn open_apks(&mut self, files: &[PathBuf]) {
+        let (apks, other): (Vec<_>, Vec<_>) = files.iter().partition(|f| is_apk(f));
+        for a in &apks { self.apk = Some(a.to_path_buf()); self.launch(); }
+        if let (true, Some(f)) = (apks.is_empty(), other.first()) {
+            self.note = Some(Err(format!("Not an APK: {}", f.file_name().unwrap_or_default().to_string_lossy())));
+        }
+    }
+
+    /// Selects the simulator `by` places further down the list, going round.
+    pub fn step(&mut self, by: isize) {
+        let n = self.instances.len() as isize;
+        let Some(at) = self.instances.iter().position(|i| Some(i.port) == self.selected) else { return };
+        let port = self.instances[(at as isize + by).rem_euclid(n) as usize].port;
+        self.select(port);
+    }
+
+    /// Saves the screen as a picture where apksim's own window puts its screenshots.
+    pub fn save_screen(&mut self) {
+        let Some(inst) = self.current().cloned() else { return };
+        self.background(move |b| {
+            let dir = b.state().ok_or("no folder for screenshots")?.join("screenshots");
+            write_png(&b.screenshot(&inst)?, &dir)
+        }, |s, saved| { s.saved = Some(saved); true });
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use rune::{FileDialogOptions, Key, KeyEvent, NativeSurface, Pixels, TextEdit, Tx, Waker};
 use serde_json::Value;
 
-use crate::ctl::{Backend, Live};
+use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::{Feed, Link};
 use crate::queue::{Job, Kind, Queue};
 use crate::skin::{self, Skin, SkinInfo};
@@ -260,6 +260,8 @@ pub struct LogLine { pub cmd: String, pub reply: Result<String, String> }
 pub enum Msg {
     /// What is running, and the settings of the one that was selected.
     Instances(Vec<Instance>, Option<(u16, Dev)>),
+    /// The same after a look at the selected one, with no list when that one was stuck.
+    Looked(u16, Option<Dev>, Option<Vec<Instance>>),
     /// `quiet`: input from the screen (taps, swipes, keys), logged only if it fails.
     Done { port: u16, cmd: String, res: Result<String, String>, quiet: bool },
     /// The UI tree, and the settings read with it.
@@ -330,8 +332,23 @@ pub struct State {
     pub log: Vec<LogLine>,
     /// A click on the screen selects the node under it (`ui at`) instead of tapping.
     pub pick_mode: bool,
-    /// Commands run in order on one worker, so a tap and the swipe after it cannot swap places.
-    pub(crate) queue: Option<Queue>,
+    /// Commands run in order on one worker for each simulator, so a tap and the swipe after it cannot swap
+    /// places, and one that hangs holds up no other.
+    pub(crate) queues: HashMap<u16, Queue>,
+    /// What keeps the selected simulator from answering, and whether a finger was down when it began.
+    pub trouble: Option<Trouble>,
+    pub(crate) cut: bool,
+    /// The settings are being read for the once-a-second look.
+    pub(crate) looking: bool,
+    /// The second finger on the screen, while `touch` is the first, and the trackpad pinch that moves both.
+    pub(crate) second: Option<(i32, i32)>,
+    pub(crate) pinch: Option<crate::touch::Pinch>,
+    /// Where the last screenshot was saved, or why not.
+    pub saved: Option<Result<PathBuf, String>>,
+    /// Files are held over the window.
+    pub dropping: bool,
+    /// Why no simulator can be started here.
+    pub no_program: Option<String>,
     pub(crate) now: f64,
     pub(crate) burst_until: f64,
     pub(crate) next_follow: f64,
@@ -369,7 +386,8 @@ impl Default for State {
             backend: Arc::new(Live::new()), inbox: Default::default(), waker: None, sync: false, auto: true, next_poll: 0.0,
             instances: vec![], selected: None, apk: None, note: None, tab: Tab::Device,
             dev: Dev::default(), tree: None, collapsed: HashSet::new(), picked: None, shot: None, shot_hash: 0,
-            stash: HashMap::new(), log: vec![], pick_mode: false, queue: None, now: 0.0, burst_until: 0.0,
+            stash: HashMap::new(), log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
+            trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
             inspect: Default::default(),
@@ -471,15 +489,18 @@ impl State {
     }
 
     /// Queues one control command behind the ones before it.
-    fn enqueue(&mut self, port: u16, cmd: String, kind: Kind) {
+    pub(crate) fn enqueue(&mut self, port: u16, cmd: String, kind: Kind) {
+        // Typed at a screen that is covered.
+        if kind != Kind::Command && self.trouble.is_some() && self.selected == Some(port) { return; }
         if self.sync {
             let res = self.backend.command(port, &cmd);
             if let Some(m) = answered(Job { port, cmd, kind }, res) { self.apply(m); }
             return;
         }
-        let queue = self.queue.get_or_insert_with(|| {
+        let (backend, inbox, waker) = (&self.backend, &self.inbox, &self.waker);
+        let queue = self.queues.entry(port).or_insert_with(|| {
             let queue = Queue::default();
-            let (jobs, backend, inbox, waker) = (queue.jobs(), self.backend.clone(), self.inbox.clone(), self.waker.clone());
+            let (jobs, backend, inbox, waker) = (queue.jobs(), backend.clone(), inbox.clone(), waker.clone());
             std::thread::spawn(move || {
                 for job in jobs {
                     let res = backend.command(job.port, &job.cmd);
@@ -502,14 +523,18 @@ impl State {
     /// Opens the selected instance's frame stream, unless it is open or answers must come inline.
     fn start_stream(&mut self) {
         // Behind the lock or home screen an instance draws nothing, not even for a new watcher.
-        if self.sync || !self.visible || self.stream.is_some() || self.dev.behind.is_some() || self.now < self.stream_retry { return; }
+        if self.sync || !self.visible || self.stream.is_some() || self.dev.behind.is_some() || self.trouble.is_some() || self.now < self.stream_retry { return; }
         let Some(inst) = self.current().cloned() else { return };
         let link = Arc::new(Link::default());
         let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone() };
         self.stream = Some(Stream { link: link.clone(), live: false });
         let backend = self.backend.clone();
         std::thread::spawn(move || {
-            if let Err(e) = backend.watch(&inst, &feed) { feed.send(Msg::StreamEnd(link, e)); }
+            let Err(mut e) = backend.watch(&inst, &feed) else { return };
+            // The connection closes a moment before the process is gone. One that has quit is no failure.
+            if !link.stopped() { std::thread::sleep(std::time::Duration::from_millis(if feed.link.dirty() { 100 } else { 0 })); }
+            if !backend.running(&inst) { e.clear(); }
+            feed.send(Msg::StreamEnd(link, e));
         });
     }
 
@@ -531,12 +556,28 @@ impl State {
     /// Looks for instances. Reads the selected one's settings too: locking, for one, draws no frame
     /// that would say to look.
     pub fn refresh_instances(&mut self) {
-        let port = self.selected;
+        let port = self.selected.filter(|_| !self.looking);
+        let stuck = self.trouble.is_some();
+        // The list does not wait for one that is stuck.
+        if port.is_none() || stuck { self.post(|b| Msg::Instances(b.instances(), None)); }
+        let Some(port) = port else { return };
+        self.looking = true;
         self.post(move |b| {
-            let list = b.instances();
-            let port = port.filter(|p| list.iter().any(|i| i.port == *p));
-            Msg::Instances(list, port.and_then(|p| Some((p, read_info(b, p)?))))
+            // One plain command waits longer than a read: a stuck app's answer comes the moment it goes on, and
+            // it gets no new connection every second meanwhile.
+            let dev = if stuck && b.command(port, "info").is_err() { None } else { read_info(b, port) };
+            Msg::Looked(port, dev, (!stuck).then(|| b.instances()))
         });
+    }
+
+    /// Reads the screen and its tree again after a break.
+    pub(crate) fn resume_view(&mut self) { self.start_stream(); self.refresh_view(); }
+
+    /// Lets go of the selected simulator: it is gone, or another has taken its port.
+    fn drop_selected(&mut self) {
+        self.selected = None; self.tree = None; self.shot = None; self.picked = None; self.stream = None;
+        (self.touch, self.second, self.pinch, self.saved) = (None, None, None, None);
+        self.dev = Dev::default();
     }
 
     /// Takes on settings read from the selected instance. True when they are news.
@@ -601,7 +642,7 @@ impl State {
     /// The selected instance's tree, and its screen unless that is streamed. One read at a time: asked
     /// again meanwhile, it reads once more when the first answers, so the last request is never lost.
     pub fn refresh_view(&mut self) {
-        let Some(inst) = self.current().cloned() else { return };
+        let Some(inst) = self.current().cloned().filter(|_| self.trouble.is_none()) else { return };
         if self.inflight > 0 { self.refresh_again = true; return; }
         let (port, streamed) = (inst.port, self.stream.is_some());
         self.inflight = if streamed { 1 } else { 2 };
@@ -633,9 +674,15 @@ impl State {
         let (shot, hash, tree, dev) = self.stash.remove(&port).unwrap_or_default();
         (self.shot, self.shot_hash, self.tree, self.dev) = (shot, hash, tree, dev);
         self.picked = None;
+        // The last one's reads are not waited for: it may be stuck.
+        (self.inflight, self.refresh_again, self.looking, self.trouble, self.cut, self.saved) = (0, false, false, None, false, None);
         self.load_skins();
         self.start_stream();
         self.refresh_view();
+        self.switched();
+    }
+
+    fn switched(&mut self) {
         crate::inspect::switched(self);
     }
 
@@ -702,6 +749,7 @@ impl State {
     pub fn drag(&mut self, at: (f32, f32), size: (f32, f32)) {
         let (Some((port, last)), Some(p)) = (self.touch, self.device_point(at, size)) else { return };
         if p == last { return; }
+        if self.second.is_some() { return self.drag_two(p); }
         self.touch = Some((port, p));
         // Without a stream, follow the drag with screenshots.
         if self.stream.is_none() { self.burst_until = self.now + FOLLOW_SECS; }
@@ -716,11 +764,13 @@ impl State {
             return;
         }
         self.drag(at, size);
+        self.second_up();
         if let Some((port, p)) = self.touch.take() { self.enqueue(port, format!("touch up {} {}", p.0, p.1), Kind::Input); }
     }
 
     /// Takes the finger away without the app acting on it.
     pub fn cancel_touch(&mut self) {
+        (self.second, self.pinch) = (None, None);
         if let Some((port, p)) = self.touch.take() { self.enqueue(port, format!("touch cancel {} {}", p.0, p.1), Kind::Input); }
     }
 
@@ -753,16 +803,26 @@ impl State {
         let changed = match msg {
             Msg::Instances(list, info) => {
                 let mut changed = list != self.instances;
-                if changed { self.instances = list; }
+                // Another instance on a port that was in use: nothing known of the last one holds.
+                let reused: Vec<u16> = self.instances.iter().filter(|o| list.iter().any(|n| n.port == o.port && n.pid != o.pid)).map(|o| o.port).collect();
+                let again = self.selected.filter(|p| reused.contains(p));
+                for p in reused { self.stash.remove(&p); self.presets.remove(&p); self.stream_told.remove(&p); self.queues.remove(&p); }
+                if changed { self.instances = list; self.queues.retain(|p, _| self.instances.iter().any(|i| i.port == *p)); }
+                if let Some(p) = again { self.drop_selected(); self.switched(); self.select(p); }
+                if self.instances.is_empty() {
+                    let why = self.backend.program().err();
+                    changed |= why != self.no_program;
+                    self.no_program = why;
+                }
                 if let Some((_, dev)) = info.filter(|(p, _)| self.selected == Some(*p)) { changed |= self.set_dev(dev); }
                 match self.selected {
                     Some(p) if !self.instances.iter().any(|i| i.port == p) => {
-                        self.selected = None; self.tree = None; self.shot = None; self.picked = None; self.stream = None;
+                        self.drop_selected();
                         let live: Vec<u16> = self.instances.iter().map(|i| i.port).collect();
                         self.stash.retain(|p, _| live.contains(p));
                         self.stream_told.retain(|p| live.contains(p));
                         self.presets.retain(|p, _| live.contains(p));
-                        crate::inspect::switched(self);
+                        self.switched();
                     }
                     _ => {}
                 }
@@ -771,9 +831,19 @@ impl State {
                 }
                 changed
             }
+            Msg::Looked(port, dev, list) => {
+                if self.selected == Some(port) { self.looking = false; }
+                let dev = dev.map(|d| (port, d));
+                match (list, dev) {
+                    (Some(list), dev) => self.apply(Msg::Instances(list, dev)),
+                    (None, Some((_, dev))) if self.selected == Some(port) => self.set_dev(dev),
+                    _ => false,
+                }
+            }
             Msg::Done { port, cmd, res, quiet } => {
                 if res.is_ok() && self.selected == Some(port) { self.remember(&cmd); }
-                let told = !quiet || res.is_err();
+                // Input lost to a simulator in trouble is not worth a line each: the cover over its screen says it.
+                let told = !quiet || res.is_err() && self.backend.trouble(port).is_none();
                 if cmd == "process-death" && self.selected == Some(port) { self.dev.rebuilt = Some(res.clone()); }
                 if let (Some(level), true) = (cmd.strip_prefix("memory "), self.selected == Some(port)) {
                     self.dev.memory = Some(res.clone().map(|_| level.to_owned()));
@@ -794,10 +864,10 @@ impl State {
                     match res {
                         Ok(None) => {}
                         Ok(t) => { self.tree = t; crate::inspect::tree_changed(self); }
-                        Err(e) => self.log.push(LogLine { cmd: "ui tree".into(), reply: Err(e) }),
+                        Err(e) => { self.fault(Some(port), "ui tree", e); }
                     }
+                    self.read_done();
                 }
-                self.read_done();
                 changed
             }
             Msg::Shot(port, res) => {
@@ -805,9 +875,9 @@ impl State {
                 let changed = self.selected == Some(port) && self.stream.is_none() && match res {
                     Ok(s) if s.hash == self.shot_hash && self.shot.is_some() => false, // unchanged: keep the texture
                     Ok(s) => { self.shot_hash = s.hash; self.shot = Some((Picture::Still(Pixels::from_rgba(s.w, s.h, s.rgba)), s.w, s.h)); true }
-                    Err(e) => { self.log.push(LogLine { cmd: "shot".into(), reply: Err(e) }); true }
+                    Err(e) => self.fault(Some(port), "shot", e),
                 };
-                self.read_done();
+                if self.selected == Some(port) { self.read_done(); }
                 changed
             }
             Msg::Screen(link, surface, w, h) => {
@@ -820,10 +890,12 @@ impl State {
             Msg::StreamEnd(link, why) => {
                 if !self.is_mine(&link) { return false; }
                 self.stream = None;
+                // It has quit: the list says so.
+                if why.is_empty() { self.refresh_instances(); return false; }
                 self.stream_retry = self.now + STREAM_RETRY_SECS;
                 // Locked before the first frame came: no failure. It is opened again when the app is back.
                 if self.dev.behind.is_some() { self.stream_retry = 0.0; self.refresh_view(); return false; }
-                let told = self.selected.is_some_and(|p| self.stream_told.insert(p));
+                let told = self.selected.is_some_and(|p| self.backend.trouble(p).is_none() && self.stream_told.insert(p));
                 if told { self.log.push(LogLine { cmd: "surfacewatch".into(), reply: Err(format!("{why}; polling screenshots instead")) }); }
                 self.refresh_view();
                 told
@@ -869,6 +941,7 @@ impl State {
                 true
             }
         };
+        let changed = self.check_trouble() | changed;
         let extra = self.log.len().saturating_sub(200);
         self.log.drain(..extra);
         changed
@@ -905,6 +978,8 @@ impl State {
         if !self.auto || !self.visible || now < self.next_poll { return false; }
         self.next_poll = now + 1.0;
         self.refresh_instances();
+        // Nothing else is asked of a simulator that does not answer.
+        if self.trouble.is_some() { return true; }
         if self.stream.is_none() {
             self.start_stream();
             // A covered app stays as it is: one picture will do.

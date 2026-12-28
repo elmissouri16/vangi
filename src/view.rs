@@ -2,7 +2,7 @@
 //! UI tree and command log on the right.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, Cx, Drag, El, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text, text_input};
+use rune::{Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text, text_input};
 
 use crate::model::{NO_RADIO, Picture, State, Tab};
 
@@ -12,6 +12,8 @@ const PANEL: f32 = 380.0;
 const FIT: (f32, f32) = (420.0, 560.0);
 /// What a skin, or without one the plain border, may add to that.
 const BORDER: f32 = 8.0;
+/// How wide the buttons under the screen are in one row.
+const NAV_W: f32 = 330.0;
 /// The permissions with a chip: its key, its label, and what it grants, in apksim's short names.
 const PERMISSIONS: &[(&str, &str, &[&str])] = &[
     ("camera", "Camera", &["CAMERA"]),
@@ -29,9 +31,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     row().w_full().h_full().fill(t.bg)
         .child(sidebar(s, t, dark))
-        .child(stage(s, t, dark))
+        .child(stage(s, t, dark, cx.layout_size("stage")))
         .child(el().w(1.0).h_full().fill(t.separator))
         .child(panel(s, t, dark))
+        .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| { s.dropping = false; s.open_apks(files); })
+        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.dropping = over)
 }
 
 pub(crate) fn heading(t: Theme, label: &str) -> El {
@@ -89,7 +93,7 @@ fn sidebar(s: &State, t: Theme, dark: bool) -> El {
                 .w_full().px(10.0).py(8.0).gap(10.0).center_y().radius(radius::MD)
                 .fill(if on { accent.alpha(0.18) } else { Color::TRANSPARENT })
                 .hover(t.hover).press(t.press)
-                .child(el().size(8.0, 8.0).radius(4.0).fill(tok::accent(4, dark)))
+                .child(el().size(8.0, 8.0).radius(4.0).fill(tok::accent(if on && s.trouble.is_some() { 3 } else { 4 }, dark)))
                 .child(col().grow(1.0).shrink().gap(2.0)
                     .child(text(i.apk.clone()).font(type_::TITLE).color(t.text).truncate())
                     .child(text(sub).font(type_::LABEL).color(t.text_secondary).truncate()))
@@ -130,16 +134,26 @@ fn sidebar(s: &State, t: Theme, dark: bool) -> El {
 
 // ── the screen ─────────────────────────────────────────────────────────────
 
-fn stage(s: &State, t: Theme, dark: bool) -> El {
+/// `room`: what the stage has in the window, once that is known.
+fn stage(s: &State, t: Theme, dark: bool, room: Option<[f32; 2]>) -> El {
+    let [room_w, room_h] = room.unwrap_or([1160.0, 720.0]);
+    // Narrow, the buttons under the screen take two rows. They, the lines around them and the gaps are what the screen leaves free.
+    let two_rows = room_w < NAV_W + 16.0;
+    let fit = (FIT.0.min(room_w - 2.0 * BORDER - 16.0).max(80.0), FIT.1.min(room_h - 2.0 * BORDER - if two_rows { 154.0 } else { 118.0 }).max(80.0));
     let body = match (s.current(), &s.shot) {
-        (None, _) => empty(t),
-        (Some(_), None) => text("Waiting for the first frame…").font(type_::BODY).color(t.text_secondary),
+        (None, _) => empty(s, t),
+        (Some(_), None) => match &s.trouble {
+            Some(why) => col().key("trouble").w(360.0).items_center().gap(8.0)
+                .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(t.text))
+                .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::BODY).color(t.text_secondary)),
+            None => text("Waiting for the first frame…").font(type_::BODY).color(t.text_secondary),
+        },
         (Some(inst), Some((picture, w, h))) => {
             // With a skin on, its picture is what has to fit.
             let skin = s.skin();
             let k = match skin {
-                Some((skin, _)) => ((FIT.0 + 2.0 * BORDER) / skin.frame.0 as f32).min((FIT.1 + 2.0 * BORDER) / skin.frame.1 as f32),
-                None => (FIT.0 / *w as f32).min(FIT.1 / *h as f32),
+                Some((skin, _)) => ((fit.0 + 2.0 * BORDER) / skin.frame.0 as f32).min((fit.1 + 2.0 * BORDER) / skin.frame.1 as f32),
+                None => (fit.0 / *w as f32).min(fit.1 / *h as f32),
             };
             let (fw, fh) = (*w as f32 * k, *h as f32 * k);
             let corner = match skin {
@@ -159,15 +173,25 @@ fn stage(s: &State, t: Theme, dark: bool) -> El {
                 .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
                     let (at, size) = ((d.x, d.y), (d.w, d.h));
                     match d.phase {
+                        // With Option held there are two fingers, as in Android Studio.
+                        Phase::Down if d.press_mods().alt => s.press_two(at, size),
                         Phase::Down => s.press(at, size),
-                        // Nothing the view reads changes: the frames show it. Polling needs the timer, though.
-                        Phase::Move => { s.drag(at, size); if s.stream.is_some() { tx.live_only(); } }
+                        // Nothing the view reads changes: the frames show it. Polling needs the timer, though,
+                        // and two fingers are drawn.
+                        Phase::Move => { s.drag(at, size); if s.stream.is_some() && s.second.is_none() { tx.live_only(); } }
                         Phase::Up if d.cancelled => s.cancel_touch(),
                         Phase::Up => s.release((d.start_x, d.start_y), at, size),
                     }
                 })
                 .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel((e.x, e.y), e.dy, size); true })
+                .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| s.magnify(&e, size))
                 .on_key(|s: &mut State, k: &KeyEvent, _: &mut Tx| s.key(k));
+            if let (Some((_, a)), Some(b)) = (s.touch, s.second) {
+                for (key, p) in [("finger-1", a), ("finger-2", b)] {
+                    screen = screen.child(el().key(key).absolute(p.0 as f32 * k - 11.0, p.1 as f32 * k - 11.0).size(22.0, 22.0).radius(11.0)
+                        .fill(Color::WHITE.alpha(0.45)).border(1.5, Color::BLACK.alpha(0.55)));
+                }
+            }
             if let (Some(n), Some(tree)) = (s.picked_node(), &s.tree) {
                 let (dw, dh) = (tree.display.0.max(1) as f32, tree.display.1.max(1) as f32);
                 let [l, tp, r, b] = n.bounds.map(|v| v as f32);
@@ -175,8 +199,15 @@ fn stage(s: &State, t: Theme, dark: bool) -> El {
                 screen = screen.child(el().key("pick").absolute(l / dw * fw, tp / dh * fh)
                     .size((r - l) / dw * fw, (b - tp) / dh * fh).fill(accent.alpha(0.25)).border(2.0, accent).radius(2.0));
             }
+            // The last picture must not look alive when nothing answers behind it.
+            if let Some(why) = &s.trouble {
+                screen = screen.child(col().key("trouble").label(why.title()).absolute(0.0, 0.0).size(fw, fh).center().gap(6.0).px(20.0)
+                    .fill(Color::BLACK.alpha(0.82)).on_press(|_: &mut State| {})
+                    .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(Color::WHITE))
+                    .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::LABEL).color(Color::WHITE.alpha(0.7))));
+            }
             // A headless apksim leaves the app's last frame up when it is locked or sent home.
-            if let Some(b) = &s.dev.behind {
+            else if let Some(b) = &s.dev.behind {
                 let locked = b == "lock";
                 let title = if locked { "Locked" } else { "On the home screen" };
                 screen = screen.child(col().key("behind").role("button").label(title).focusable(true).absolute(0.0, 0.0).size(fw, fh)
@@ -202,13 +233,13 @@ fn stage(s: &State, t: Theme, dark: bool) -> El {
             }
             let caption = format!("{} · {}×{} px{}", inst.apk, w, h,
                 s.tree.as_ref().filter(|t| !t.activity.is_empty()).map(|t| format!(" · {}", t.activity.rsplit('.').next().unwrap_or(""))).unwrap_or_default());
-            let nav = row().gap(8.0)
+            let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
                 .child(chip(t, dark, "nav-back".into(), "Back", false, |s| s.send("back")))
                 .child(chip(t, dark, "nav-home".into(), "Home", s.dev.behind.as_deref() == Some("home"), |s| s.send("home")))
                 .child(chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")))
                 .child(chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")))
                 .child(chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode));
-            let hint = if s.pick_mode { "Click an element to inspect it" } else { "Click, hold, drag or scroll · click, then type" };
+            let hint = if s.pick_mode { "Click an element to inspect it" } else { "Click, hold, drag, scroll or pinch · click, then type" };
             col().items_center().gap(14.0)
                 .child(match skin {
                     None => el().padding(BORDER).radius(corner + BORDER).fill(t.card).child(screen),
@@ -220,19 +251,42 @@ fn stage(s: &State, t: Theme, dark: bool) -> El {
                             .child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(picture, SurfaceFit::Stretch))
                     }
                 })
-                .child(text(caption).font(type_::LABEL).color(t.text_secondary).truncate_middle().max_w(FIT.0))
+                .child(text(caption).font(type_::LABEL).color(t.text_secondary).truncate_middle().max_w(FIT.0.min(room_w - 16.0)))
                 .child(nav)
-                .child(text(hint).key("hint").font(type_::LABEL).color(t.text_secondary))
+                .child(match &s.saved {
+                    None => text(hint).key("hint").font(type_::LABEL).color(t.text_secondary),
+                    Some(Ok(path)) => {
+                        let (name, path) = (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path.clone());
+                        row().key("saved").gap(8.0).center_y()
+                            .child(text(format!("Saved {name}")).font(type_::LABEL).color(t.text_secondary))
+                            .child(text("Show").key("saved-show").role("button").focusable(true).font(type_::LABEL).color(tok::accent(0, dark))
+                                .on_press(move |s: &mut State, tx: &mut Tx| s.saved = tx.reveal_path(&path).err().map(|e| Err(e.to_string()))))
+                    }
+                    Some(Err(e)) => text(format!("Screenshot not saved: {e}")).key("saved-failed").max_w(FIT.0.min(room_w - 16.0)).wrap().font(type_::LABEL).color(tok::accent(3, dark)),
+                })
         }
     };
-    col().grow(1.0).h_full().min_w(0.0).center().child(body)
+    let stage = col().key("stage").grow(1.0).h_full().min_w(0.0).center();
+    if s.dropping {
+        let accent = tok::accent(0, dark);
+        return stage.padding(16.0).child(col().key("drop").w_full().h_full().center().gap(6.0).radius(radius::MD).fill(accent.alpha(0.12)).border(2.0, accent)
+            .child(text("Drop an APK to launch it").font(type_::TITLE.lh(20.0)).color(t.text)));
+    }
+    stage.child(body)
 }
 
-fn empty(t: Theme) -> El {
-    col().items_center().gap(8.0)
-        .child(text("No running simulators").font(type_::TITLE.lh(20.0)).color(t.text))
-        .child(text("Launch an APK from the sidebar, or start one with").font(type_::BODY).color(t.text_secondary))
-        .child(text("apksim app-debug.apk --control auto").font(type_::BODY.mono()).color(t.text))
+fn empty(s: &State, t: Theme) -> El {
+    let c = col().items_center().gap(8.0);
+    if let Some(why) = &s.no_program {
+        let missing = why.ends_with(crate::ctl::INSTALL);
+        let c = c.key("no-program").child(text(if missing { "apksim is not installed" } else { "apksim was not found" }).font(type_::TITLE.lh(20.0)).color(t.text));
+        if !missing { return c.child(text(why.clone()).font(type_::BODY).color(t.text_secondary)); }
+        return c.child(text("Install it in Terminal with").font(type_::BODY).color(t.text_secondary))
+            .child(text(crate::ctl::INSTALL).selectable(true).font(type_::BODY.mono()).color(t.text));
+    }
+    c.child(text("No running simulators").font(type_::TITLE.lh(20.0)).color(t.text))
+        .child(text("Launch an APK from the sidebar or drop one here, or start one with").font(type_::BODY).color(t.text_secondary))
+        .child(text("apksim --control auto app-debug.apk").font(type_::BODY.mono()).color(t.text))
 }
 
 // ── the right-hand panel ───────────────────────────────────────────────────

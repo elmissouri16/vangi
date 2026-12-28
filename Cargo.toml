@@ -13,3 +13,14 @@ png = "0.17"
 
 [build-dependencies]
 cc = "1"
+
+# `rune bundle`: see packaging/README.md
+[package.metadata.rune.bundle]
+name = "apksim UI"
+id = "dev.rune.apksim-ui" # for a release: one of your own
+icon = "packaging/apksim-ui.icns"
+category = "public.app-category.developer-tools"
+copyright = "Apache-2.0"
+min_macos = "13.0"
+file_types = ["apk:application/vnd.android.package-archive"]
+formats = ["app"]

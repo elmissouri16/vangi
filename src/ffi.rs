@@ -13,7 +13,7 @@ pub fn alive(pid: u32) -> bool { i32::try_from(pid).is_ok_and(|p| p > 0 && kill(
 pub use mac::watch;
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch(_: u16, _: &crate::feed::Feed) -> Result<(), String> { Err("shared surfaces are Mac only".into()) }
+pub fn watch(_: u16, _: Option<&std::ffi::CStr>, _: &crate::feed::Feed) -> Result<(), String> { Err("shared surfaces are Mac only".into()) }
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -80,10 +80,10 @@ mod mac {
     struct Reader(Arc<Client>);
 
     impl Reader {
-        fn attach(port: u16) -> Result<Reader, String> {
+        fn attach(port: u16, token: Option<&CStr>) -> Result<Reader, String> {
             let mut err = [0 as c_char; 256];
-            // SAFETY: a null token means none; `err` is writable for its length and ends up NUL-terminated.
-            let raw = unsafe { apksim_surface_attach(port.into(), null(), err.as_mut_ptr(), err.len()) };
+            // SAFETY: a null token means none, and another is NUL-terminated and only read during the call; `err` is writable for its length and ends up NUL-terminated.
+            let raw = unsafe { apksim_surface_attach(port.into(), token.map_or(null(), CStr::as_ptr), err.as_mut_ptr(), err.len()) };
             match NonNull::new(raw) {
                 Some(raw) => Ok(Reader(Arc::new(Client { raw, writing: Mutex::new(()) }))),
                 // SAFETY: zeroed above, and vsnprintf terminates what it writes.
@@ -109,8 +109,8 @@ mod mac {
 
     /// Shows the instance's frames until the UI stops the feed (`Ok`) or the instance ends it (`Err`).
     /// Blocks on the socket between frames, so a still screen costs nothing.
-    pub fn watch(port: u16, feed: &Feed) -> Result<(), String> {
-        let mut reader = Reader::attach(port)?;
+    pub fn watch(port: u16, token: Option<&CStr>, feed: &Feed) -> Result<(), String> {
+        let mut reader = Reader::attach(port, token)?;
         // Weak, so a last frame still on screen does not keep the connection and its ring of four alive.
         let client = Arc::downgrade(&reader.0);
         let c = client.clone();

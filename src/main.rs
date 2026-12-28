@@ -10,10 +10,14 @@ mod ctl;
 mod feed;
 mod ffi;
 mod inspect;
+mod menu;
 mod mock;
 mod model;
 mod queue;
 mod skin;
+mod token;
+mod touch;
+mod trouble;
 mod view;
 
 use std::sync::Arc;
@@ -110,6 +114,16 @@ fn main() {
                 inspect::show(s, "c4998", "cell 99");
             }),
             ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
+            // A simulator that hangs, one that wants a token, no apksim program, two fingers, a file over the window.
+            ("trouble", |s| { mocked(s); s.trouble = Some(ctl::Trouble::Silent); }),
+            ("locked", |s| {
+                mocked(s);
+                s.trouble = Some(ctl::Trouble::Locked(format!("It wants a control token. Start this app with {} set to its token file.", token::VAR)));
+            }),
+            ("no-program", |s| { s.auto = false; s.no_program = Some(format!("apksim is not installed. Install it with: {}", ctl::INSTALL)); }),
+            ("fingers", |s| { mocked(s); s.press_two((100.0, 200.0), (270.0, 585.0)); }),
+            ("drop", |s| { mocked(s); s.dropping = true; }),
+            ("saved", |s| { mocked(s); s.saved = Some(Ok("/Users/me/screenshots/apksim-2026-12-28-101500.png".into())); }),
         ],
         setup: Some(|s, waker| s.waker = Some(waker)),
         poll: Some(poll),
@@ -122,7 +136,7 @@ fn main() {
             s
         }, view::view)
     };
-    rune::run(spec);
+    menu::install(rune::App::new(spec)).run();
 }
 
 #[cfg(test)]

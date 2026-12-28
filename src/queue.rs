@@ -39,6 +39,8 @@ impl Queue {
         drop(q);
         self.0.more.notify_one();
     }
+    /// Forgets the input still waiting: an app that was stuck must not get all of it at once later.
+    pub fn drop_input(&self) { self.0.jobs.lock().unwrap().0.retain(|j| j.kind == Kind::Command); }
 }
 
 impl Drop for Queue {

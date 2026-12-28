@@ -1,0 +1,225 @@
+//! `Live` against a fake instance on a real socket that can hang, stop in the middle of a line, hang up, or
+//! want a token.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::mock::Mock;
+
+pub(crate) const FINE: u8 = 0;
+/// Answers nothing until it is fine again, then everything it was asked, as an app whose main thread was stuck.
+pub(crate) const HANG: u8 = 1;
+/// Half an answer, and then nothing.
+pub(crate) const HALF: u8 = 2;
+/// Half an answer, and then it hangs up.
+pub(crate) const CUT: u8 = 3;
+/// Hangs up on every question.
+pub(crate) const CLOSE: u8 = 4;
+/// Reads and never answers, not even later.
+pub(crate) const LOSE: u8 = 5;
+
+/// A fake instance with its folder in `state`. It answers as the mock does and has no frame stream.
+pub(crate) struct Fake { pub port: u16, pub mode: AtomicU8, pub connections: AtomicUsize, pub heard: Mutex<Vec<String>>, token: Option<&'static str>, mock: Mock }
+
+impl Fake {
+    pub fn start(state: &Path, pid: u32, token: Option<&'static str>) -> Arc<Fake> {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let fake = Arc::new(Fake { port, mode: FINE.into(), connections: 0.into(), heard: Mutex::default(), token, mock: Mock::new() });
+        fake.list(state, pid);
+        let f = fake.clone();
+        std::thread::spawn(move || for conn in server.incoming() {
+            let (f, conn) = (f.clone(), conn.unwrap());
+            f.connections.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || f.serve(conn));
+        });
+        fake
+    }
+
+    pub fn list(&self, state: &Path, pid: u32) {
+        let dir = state.join("tmp").join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("control.port"), self.port.to_string()).unwrap();
+        std::fs::write(dir.join("launch.info"), format!("apk=/x/fake-{}.apk\ndevice=phone\nowner=\n", self.port)).unwrap();
+    }
+
+    pub fn is(&self, mode: u8) { self.mode.store(mode, Ordering::SeqCst); }
+
+    fn serve(&self, mut s: TcpStream) -> Option<()> {
+        let mut first = true;
+        for line in BufReader::new(s.try_clone().ok()?).lines() {
+            let line = line.ok()?;
+            if std::mem::take(&mut first) {
+                if let Some(t) = self.token {
+                    if line != format!("auth {t}") { writeln!(s, "error: this control channel wants `auth TOKEN` first (--control-token-file)").ok(); return None; }
+                    writeln!(s, "ok").ok()?;
+                    continue;
+                }
+            }
+            self.heard.lock().unwrap().push(line.clone());
+            while self.mode.load(Ordering::SeqCst) == HANG { std::thread::sleep(Duration::from_millis(5)); }
+            let answer = match line.strip_prefix("shot ") {
+                Some(file) => {
+                    let p = self.mock.screenshot(&Instance { pid: 0, port: 7400, apk: String::new(), device: String::new(), owner: String::new(), dir: PathBuf::new() }).unwrap();
+                    let mut enc = png::Encoder::new(std::fs::File::create(file).unwrap(), p.w, p.h);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.write_header().unwrap().write_image_data(&p.rgba).unwrap();
+                    "ok".into()
+                }
+                None => self.mock.command(7400, &line).unwrap_or_else(|e| format!("error: {e}")),
+            };
+            match self.mode.load(Ordering::SeqCst) {
+                CLOSE => return None,
+                LOSE => {}
+                HALF | CUT => {
+                    s.write_all(&answer.as_bytes()[..answer.len() / 2 + 1]).ok()?;
+                    if self.mode.load(Ordering::SeqCst) == CUT { return None; }
+                }
+                _ => writeln!(s, "{answer}").ok()?,
+            }
+        }
+        None
+    }
+}
+
+fn one(name: &str, token: Option<&'static str>) -> (Live, Arc<Fake>) {
+    let state = crate::tests::scratch(name);
+    let fake = Fake::start(&state, std::process::id(), token);
+    (Live::at(state), fake)
+}
+
+#[test]
+fn a_hung_instance_fails_a_read_in_seconds_and_is_fine_again_when_it_answers() {
+    // Each waits out the limit: side by side.
+    let all = [HANG, HALF, LOSE].map(|mode| std::thread::spawn(move || {
+        let (live, fake) = one(&format!("hang{mode}"), None);
+        assert!(live.ask(fake.port, &["info", "network"]).iter().all(Result::is_ok));
+        assert_eq!(live.trouble(fake.port), None);
+        fake.is(mode);
+        let from = Instant::now();
+        assert_eq!(live.ask(fake.port, &["info", "network"]), vec![Err("the simulator did not answer".to_owned()); 2]);
+        assert!(from.elapsed() < READ_LIMIT + Duration::from_secs(1), "{mode}: {:?}", from.elapsed());
+        assert_eq!(live.trouble(fake.port), Some(Trouble::Silent));
+        fake.is(FINE);
+        assert!(live.command(fake.port, "info").unwrap().starts_with("width="), "its late answer is not taken for this one's");
+        assert_eq!(live.trouble(fake.port), None);
+    }));
+    for t in all { t.join().unwrap(); }
+}
+
+#[test]
+fn half_an_answer_is_none_and_a_command_that_was_begun_is_not_sent_again() {
+    let (live, fake) = one("cut", None);
+    live.command(fake.port, "info").unwrap(); // leaves a connection to reuse
+    fake.is(CUT);
+    fake.heard.lock().unwrap().clear();
+    assert_eq!(live.command(fake.port, "process-death"), Err("the simulator closed the connection before it answered".into()));
+    assert_eq!(*fake.heard.lock().unwrap(), ["process-death"]);
+    assert_eq!(live.trouble(fake.port), Some(Trouble::Gone));
+    fake.is(CLOSE);
+    assert!(live.command(fake.port, "info").is_err());
+    fake.is(FINE);
+    assert!(live.command(fake.port, "info").is_ok());
+    assert_eq!(live.trouble(fake.port), None);
+}
+
+#[test]
+fn one_slow_command_is_no_trouble_while_others_are_answered() {
+    let (live, fake) = one("slow", None);
+    let live = Arc::new(live);
+    fake.is(HANG);
+    let (l, port) = (live.clone(), fake.port);
+    let slow = std::thread::spawn(move || l.ask(port, &["ui tree"]));
+    std::thread::sleep(READ_LIMIT - Duration::from_millis(300));
+    fake.is(FINE);
+    live.command(port, "info").unwrap();
+    slow.join().unwrap();
+    assert_eq!(live.trouble(port), None);
+}
+
+/// A process with these arguments, to stand for an instance or its launcher.
+struct Process(std::process::Child);
+impl Process {
+    fn with(args: &[&str]) -> Process { Process(Command::new("/bin/sh").args(["-c", "sleep 60; :", "sh"]).args(args).spawn().unwrap()) }
+}
+impl Drop for Process { fn drop(&mut self) { self.0.kill().ok(); self.0.wait().ok(); } }
+
+const SECRET: &str = "correct-horse-battery-staple";
+
+#[test]
+fn a_token_is_found_from_the_instances_own_arguments_and_given_on_every_connection() {
+    let state = crate::tests::scratch("token here"); // with a space, as apksim's own folder has
+    let file = state.join("control token");
+    std::fs::write(&file, format!("{SECRET}\n")).unwrap();
+    let p = Process::with(&[&format!("-Dapksim.controlTokenFile={}", file.display()), "-Dapksim.device=phone"]);
+    let fake = Fake::start(&state, p.0.id(), Some(SECRET));
+    let live = Live::at(state);
+    assert_eq!(live.instances().len(), 1);
+    assert!(live.ask(fake.port, &["info", "network", "permission"]).iter().all(Result::is_ok));
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 3, "asked, proved the token, and then a new one: that was learned once");
+    live.command(fake.port, "info").unwrap();
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 3);
+    // A stream of one's own has given it too, and nothing is left over to be read.
+    let mut s = live.open(fake.port).unwrap();
+    s.write_all(b"timezone\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert_eq!(line, "UTC\n");
+}
+
+#[test]
+fn an_instance_whose_token_is_not_known_says_so_and_is_left_alone_for_a_while() {
+    let (live, fake) = one("locked", Some(SECRET));
+    live.instances();
+    let e = live.command(fake.port, "info").unwrap_err();
+    assert!(e.contains(token::VAR), "{e}");
+    assert_eq!(live.trouble(fake.port), Some(Trouble::Locked(e.clone())));
+    let n = fake.connections.load(Ordering::SeqCst);
+    for _ in 0..5 { assert_eq!(live.command(fake.port, "info"), Err(e.clone())); }
+    assert!(live.open(fake.port).is_err());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), n);
+    assert!(fake.heard.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_wrong_token_is_named_by_its_file_and_never_shown() {
+    let state = crate::tests::scratch("wrong");
+    let file = state.join("t");
+    std::fs::write(&file, "not-the-right-one-at-all").unwrap();
+    let p = Process::with(&[&format!("-Dapksim.controlTokenFile={}", file.display())]);
+    let fake = Fake::start(&state, p.0.id(), Some(SECRET));
+    let live = Live::at(state);
+    live.instances();
+    let e = live.command(fake.port, "info").unwrap_err();
+    assert!(e.contains(&*file.to_string_lossy()) && !e.contains("right-one"), "{e}");
+    std::fs::write(&file, "short").unwrap();
+    assert_eq!(Token::read(&file).err().as_deref(), Some("not a token: one word of 16 to 500 characters"));
+}
+
+#[test]
+fn the_program_is_found_with_the_bare_path_an_app_from_finder_gets() {
+    let home = crate::tests::scratch("bin");
+    let put = |dir: &Path, mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("apksim"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(dir.join("apksim"), std::fs::Permissions::from_mode(mode)).unwrap();
+        dir.join("apksim")
+    };
+    let find = |path: &str, over: Option<&Path>| {
+        let (path, over, home) = (path.to_owned(), over.map(PathBuf::from), home.clone());
+        find_program(move |k| match k { "PATH" => Some(path.clone().into()), "HOME" => Some(home.clone().into()), "APKSIM_BIN_PATH" => over.clone().map(Into::into), _ => None })
+    };
+    let on_path = put(&home.join("a"), 0o755);
+    let plain = put(&home.join("b"), 0o644);
+    let dirs = format!("{}:{}:relative", home.join("b").display(), home.join("a").display());
+    assert_eq!(find(&dirs, None), Some(on_path.clone()), "one that cannot be run is passed over");
+    assert_eq!(find("", Some(&on_path)), Some(on_path));
+    assert_eq!(find("/usr/bin:/bin", Some(&plain)), None, "a wrong override is not worked around");
+    let local = put(&home.join(".local/bin"), 0o755);
+    let homebrew = ["/opt/homebrew/bin/apksim", "/usr/local/bin/apksim"].map(PathBuf::from).into_iter().find(|p| p.exists());
+    assert_eq!(find("/usr/bin:/bin:/usr/sbin:/sbin", None), homebrew.or(Some(local)));
+}

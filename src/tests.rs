@@ -396,6 +396,23 @@ use crate::model::{FOLLOW_SECS, key_commands};
 /// Where the on-screen device is, as `[x, y, w, h]` in window points.
 pub(crate) fn screen(rt: &Runtime<State>) -> [f32; 4] { rt.presented("screen").expect("the screen is shown").0 }
 
+#[test]
+fn in_the_smallest_window_the_screen_and_its_buttons_are_all_in_sight() {
+    for size in [(960.0, 660.0), (1160.0, 720.0), (2000.0, 1200.0)] {
+        let mut s = State { backend: Arc::new(Mock::new()), sync: true, auto: false, ..State::default() };
+        s.refresh_instances();
+        let mut rt = Runtime::new(s, view, size, Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let [sx, sy, sw, sh] = rt.presented("stage").unwrap().0;
+        for key in ["screen", "nav-back", "nav-pick", "hint"] {
+            let [x, y, w, h] = rt.presented(key).unwrap().0;
+            assert!(x >= sx && y >= sy && x + w <= sx + sw && y + h <= sy + sh, "{key} at {size:?}: {:?} in {:?}", [x, y, w, h], [sx, sy, sw, sh]);
+        }
+        if size.0 > 960.0 { assert_eq!(rt.presented("screen").unwrap().0[3], 560.0); }
+    }
+}
+
 /// The window point over device pixel `(px, py)` of the 540×1170 mock screen.
 pub(crate) fn over(rt: &Runtime<State>, px: f32, py: f32) -> (f32, f32) {
     let [x, y, w, h] = screen(rt);

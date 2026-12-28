@@ -5,14 +5,27 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::feed::Feed;
 use crate::model::{Instance, Shot};
 use crate::skin::SkinInfo;
+use crate::token::{self, Token};
+
+/// Why an instance that should be there cannot be talked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// It takes the connection and says nothing: the app's main thread is stuck, or the process is stopped.
+    Silent,
+    /// The connection is refused or breaks off.
+    Gone,
+    /// It wants a control token, and why it did not get the right one.
+    Locked(String),
+}
 
 /// What the UI needs from apksim. `Live` is the real thing; `crate::mock::Mock` stands in for
 /// headless checks on a machine with no simulator.
@@ -20,18 +33,50 @@ pub trait Backend: Send + Sync {
     fn instances(&self) -> Vec<Instance>;
     /// One control command, answered with the reply line (without its newline).
     fn command(&self, port: u16, cmd: &str) -> Result<String, String>;
-    /// Several questions at once, for the price of little more than one. Only for reads: if the
-    /// connection breaks they are all asked again.
+    /// Several questions at once, for the price of little more than one. Only for reads that are answered at
+    /// once: if the connection breaks they are all asked again, and they are given up on after `READ_LIMIT`.
     fn ask(&self, port: u16, cmds: &[&str]) -> Vec<Result<String, String>> { cmds.iter().map(|c| self.command(port, c)).collect() }
     fn screenshot(&self, inst: &Instance) -> Result<Shot, String>;
     fn launch(&self, apk: &str) -> Result<String, String>;
     /// Shows the instance's frames as it draws them, until the feed is stopped (`Ok`) or fails. Blocks:
     /// runs on a thread of its own. While it works, `screenshot` is not used.
     fn watch(&self, _: &Instance, _: &Feed) -> Result<(), String> { Err("no frame stream".into()) }
+    /// A connection of one's own to an instance's control port, ready for a command, for those that turn it
+    /// into a stream. A token, if the instance wants one, has been given.
+    fn open(&self, _port: u16) -> Result<TcpStream, String> { Err("no live connection".into()) }
+    /// Runs the `apksim` program with these arguments and gives what it printed.
+    fn apksim(&self, _args: &[&str]) -> Result<String, String> { Err("no apksim program".into()) }
+    /// apksim's state folder.
+    fn state(&self) -> Option<PathBuf> { None }
     /// The skins apksim has.
     fn skins(&self) -> Result<Vec<SkinInfo>, String> { Ok(vec![]) }
     /// A skin's picture, full size and upright.
     fn skin_picture(&self, _: &SkinInfo) -> Result<Shot, String> { Err("no skins".into()) }
+    /// What was wrong the last time the instance on this port was asked something. `None`: it answered.
+    fn trouble(&self, _port: u16) -> Option<Trouble> { None }
+    /// The `apksim` program, or why there is none. Quick: a few looks at the disk, until it is found.
+    fn program(&self) -> Result<PathBuf, String> { Ok("apksim".into()) }
+    /// Whether the instance's process still runs.
+    fn running(&self, _: &Instance) -> bool { true }
+}
+
+pub const INSTALL: &str = "brew install aglose/apksim/apksim";
+
+/// Where the `apksim` program is: `$APKSIM_BIN_PATH`, else on `PATH`, else where Homebrew and apksim's own
+/// installer put it. An app opened from Finder has a `PATH` with none of those folders.
+pub fn find_program(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    // Set, it is meant: a wrong one is an error to see, not to work around.
+    if let Some(p) = var("APKSIM_BIN_PATH").filter(|p| !p.is_empty()) { return Some(p.into()).filter(|p: &PathBuf| runnable(p)); }
+    let path = var("PATH").unwrap_or_default();
+    let local = var("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
+    std::env::split_paths(&path).filter(|d| d.is_absolute())
+        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]).chain(local)
+        .map(|d| d.join("apksim")).find(|p| runnable(p))
+}
+
+fn runnable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Some refusals come without the `error:` prefix.
@@ -40,61 +85,226 @@ fn verdict(reply: String) -> Result<String, String> {
     match reply.strip_prefix("error:") { Some(e) => Err(e.trim().to_owned()), None => Ok(reply) }
 }
 
-/// Connections kept open per port, for the next command: apksim answers any number on one, and each
-/// new one costs it a thread.
-type Kept = Mutex<HashMap<u16, Vec<BufReader<TcpStream>>>>;
+/// How an instance answers a first line that is not `auth TOKEN` when it was given `--control-token-file`.
+fn wants_token(reply: &str) -> bool { reply.contains("this control channel wants `auth TOKEN` first") }
+
+type Conn = BufReader<TcpStream>;
+
+/// What is known of the instance on a port.
+#[derive(Default)]
+struct Line {
+    pid: u32,
+    apk: String,
+    /// Connections kept open for the next command: apksim answers any number on one, and each new one costs
+    /// it a thread.
+    kept: Vec<Conn>,
+    token: Option<Token>,
+    trouble: Option<Trouble>,
+    answered: Option<Instant>,
+    /// When it last turned out that there is no token for it.
+    locked: Option<Instant>,
+}
+
 /// The input worker and a tree read may be talking at once; more than that is not worth keeping.
 const KEEP: usize = 2;
+/// A command may take a while: a restart, another device.
+const COMMAND_LIMIT: Duration = Duration::from_secs(20);
+/// Settings are answered in under a millisecond, so this long without one means a stuck instance.
+pub const READ_LIMIT: Duration = Duration::from_secs(4);
+/// How soon to look for a token again: finding one means listing processes.
+const TOKEN_RETRY: Duration = Duration::from_secs(10);
+/// The most one answer may hold. The biggest real ones, UI trees, are well under a megabyte.
+const MAX_REPLY: usize = 64 << 20;
 
-pub struct Live { state: PathBuf, kept: Kept }
+/// How a conversation failed.
+enum Fail {
+    TimedOut,
+    /// The other end closed the connection; `true` when part of an answer had come.
+    Closed(bool),
+    Refused(String),
+    Locked(String),
+}
+
+impl Fail {
+    fn trouble(&self) -> Trouble {
+        match self {
+            Fail::TimedOut => Trouble::Silent,
+            Fail::Closed(_) | Fail::Refused(_) => Trouble::Gone,
+            Fail::Locked(why) => Trouble::Locked(why.clone()),
+        }
+    }
+    fn say(self, port: u16) -> String {
+        match self {
+            Fail::TimedOut => "the simulator did not answer".into(),
+            Fail::Closed(_) => "the simulator closed the connection before it answered".into(),
+            Fail::Refused(e) => format!("port {port}: {e}"),
+            Fail::Locked(why) => why,
+        }
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Fail {
+        match e.kind() {
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => Fail::Closed(false),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut => Fail::TimedOut,
+            _ => Fail::Refused(e.to_string()),
+        }
+    }
+}
+
+pub struct Live {
+    state: PathBuf,
+    lines: Mutex<HashMap<u16, Line>>,
+    /// Held while looking for a token, so that several reads at once do it once.
+    learning: Mutex<()>,
+    program: Mutex<Option<PathBuf>>,
+}
 
 impl Live {
     pub fn new() -> Self { Self::at(state_dir()) }
-    pub fn at(state: PathBuf) -> Self { Live { state, kept: Kept::default() } }
+    pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
 
-    fn connect(port: u16) -> Result<BufReader<TcpStream>, String> {
+    fn line<T>(&self, port: u16, f: impl FnOnce(&mut Line) -> T) -> T { f(self.lines.lock().unwrap().entry(port).or_default()) }
+
+    fn dial(port: u16) -> Result<Conn, Fail> {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("port {port}: {e}"))?;
-        s.set_read_timeout(Some(Duration::from_secs(20))).ok();
+        let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        s.set_write_timeout(Some(READ_LIMIT)).ok();
         s.set_nodelay(true).ok();
         Ok(BufReader::new(s))
     }
 
-    /// Sends the lines together and reads one back for each. `Ok(None)`: the other end had closed the connection.
-    fn exchange(s: &mut BufReader<TcpStream>, cmds: &[&str]) -> Result<Option<Vec<String>>, String> {
-        let closed = |e: &std::io::Error| matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted);
-        let failed = |e: std::io::Error| if closed(&e) { Ok(None) } else { Err(e.to_string()) };
+    /// A new connection that has given its token, if one is known.
+    fn connect(&self, port: u16) -> Result<Conn, Fail> {
+        let mut s = Self::dial(port)?;
+        let Some(token) = self.line(port, |l| l.token.clone()) else { return Ok(s) };
+        token.present(s.get_mut())?;
+        if read_reply(&mut s, Instant::now() + READ_LIMIT)?.starts_with("ok") { return Ok(s); }
+        self.line(port, |l| l.token = None);
+        Err(Fail::Closed(false))
+    }
+
+    /// Finds the token of an instance that asked for one, and proves it. Never says what it is.
+    fn learn(&self, port: u16) -> Result<(), Fail> {
+        let _one = self.learning.lock().unwrap_or_else(|e| e.into_inner());
+        let (pid, apk, known, told) = self.line(port, |l| (l.pid, l.apk.clone(), l.token.is_some(), l.locked));
+        if known { return Ok(()); }
+        if let (Some(at), Some(Trouble::Locked(why))) = (told, self.trouble(port)) {
+            if at.elapsed() < TOKEN_RETRY { return Err(Fail::Locked(why)); }
+        }
+        // Only one instance may claim an APK for its launcher's token to be taken as its own (see `token`).
+        let alone = !apk.is_empty() && self.lines.lock().unwrap().values().filter(|l| l.apk == apk).count() == 1;
+        let mut why = format!("It wants a control token. Start this app with {} set to its token file.", token::VAR);
+        for file in token::files(pid, alone.then_some(apk.as_str())) {
+            let token = match Token::read(&file) {
+                Ok(t) => t,
+                Err(e) => { why = format!("It wants a control token, and {} cannot be used: {e}", file.display()); continue; }
+            };
+            let mut s = Self::dial(port)?;
+            token.present(s.get_mut())?;
+            if read_reply(&mut s, Instant::now() + READ_LIMIT)?.starts_with("ok") {
+                self.line(port, |l| { l.token = Some(token); l.locked = None; if l.kept.len() < KEEP { l.kept.push(s); } });
+                return Ok(());
+            }
+            why = format!("It refused the control token in {}", file.display());
+        }
+        self.line(port, |l| { l.locked = Some(Instant::now()); l.trouble = Some(Trouble::Locked(why.clone())); });
+        Err(Fail::Locked(why))
+    }
+
+    /// Sends the lines together and reads one back for each.
+    fn exchange(s: &mut Conn, cmds: &[&str], limit: Duration) -> Result<Vec<String>, Fail> {
+        let end = Instant::now() + limit;
         let lines: String = cmds.iter().flat_map(|c| [c, "\n"]).collect();
-        if let Err(e) = s.get_mut().write_all(lines.as_bytes()) { return failed(e); }
+        s.get_mut().write_all(lines.as_bytes())?;
         let mut replies = Vec::with_capacity(cmds.len());
         for _ in cmds {
-            let mut reply = String::new();
-            match s.read_line(&mut reply) {
-                Ok(0) => return Ok(None),
-                Ok(_) => replies.push(reply.trim_end().to_owned()),
-                Err(e) => return failed(e),
-            }
+            let r = read_reply(s, end)?;
+            // It has hung up after this line.
+            if wants_token(&r) { return Err(Fail::Locked(r)); }
+            replies.push(r);
         }
-        Ok(Some(replies))
+        Ok(replies)
     }
 
     /// The same over a kept connection, or a new one when none is kept or it had been closed since.
-    fn talk(&self, port: u16, cmds: &[&str]) -> Result<Vec<String>, String> {
-        let kept = self.kept.lock().unwrap().get_mut(&port).and_then(Vec::pop);
-        let mut answered = None;
-        if let Some(mut s) = kept { answered = Self::exchange(&mut s, cmds)?.map(|r| (s, r)); }
-        let (s, replies) = match answered {
-            Some(a) => a,
-            None => {
-                let mut s = Self::connect(port)?;
-                let r = Self::exchange(&mut s, cmds)?.ok_or("control connection closed")?;
-                (s, r)
+    fn converse(&self, port: u16, cmds: &[&str], limit: Duration) -> Result<Vec<String>, Fail> {
+        if let Some(why) = self.still_locked(port) { return Err(Fail::Locked(why)); }
+        let kept = self.line(port, |l| l.kept.pop());
+        if let Some(mut s) = kept {
+            match Self::exchange(&mut s, cmds, limit) {
+                Ok(r) => { self.keep(port, s); return Ok(r); }
+                // Closed while it was idle: on to a new one. (Or it died of this command, and there is none to be had.)
+                Err(Fail::Closed(false) | Fail::Locked(_)) => {}
+                Err(e) => return Err(e),
             }
+        }
+        let mut s = self.connect(port)?;
+        let r = match Self::exchange(&mut s, cmds, limit) {
+            Err(Fail::Locked(_)) => {
+                self.learn(port)?;
+                s = self.connect(port)?;
+                Self::exchange(&mut s, cmds, limit)?
+            }
+            r => r?,
         };
-        let mut kept = self.kept.lock().unwrap();
-        let mine = kept.entry(port).or_default();
-        if mine.len() < KEEP { mine.push(s); }
-        Ok(replies)
+        self.keep(port, s);
+        Ok(r)
+    }
+
+    fn keep(&self, port: u16, s: Conn) { self.line(port, |l| if l.kept.len() < KEEP { l.kept.push(s) }) }
+
+    fn still_locked(&self, port: u16) -> Option<String> {
+        self.line(port, |l| match (&l.trouble, l.locked) {
+            (Some(Trouble::Locked(why)), Some(at)) if at.elapsed() < TOKEN_RETRY => Some(why.clone()),
+            _ => None,
+        })
+    }
+
+    fn talk(&self, port: u16, cmds: &[&str], limit: Duration) -> Result<Vec<String>, String> {
+        let asked = Instant::now();
+        self.settle(port, asked, self.converse(port, cmds, limit))
+    }
+
+    /// Notes how a conversation begun at `asked` went.
+    fn settle(&self, port: u16, asked: Instant, r: Result<Vec<String>, Fail>) -> Result<Vec<String>, String> {
+        self.line(port, |l| match &r {
+            Ok(_) => (l.answered, l.trouble) = (Some(Instant::now()), None),
+            // It may have answered someone else since: one slow command is no trouble then.
+            Err(e) if l.answered.is_none_or(|at| at < asked) => {
+                l.trouble = Some(e.trouble());
+                l.kept.clear();
+            }
+            Err(_) => {}
+        });
+        r.map_err(|e| e.say(port))
+    }
+}
+
+/// One line, by `end`: however slowly it trickles in, it takes no longer than that.
+fn read_reply(s: &mut Conn, end: Instant) -> Result<String, Fail> {
+    let mut line: Vec<u8> = vec![];
+    loop {
+        if s.buffer().is_empty() {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(Fail::TimedOut); }
+            s.get_ref().set_read_timeout(Some(left)).ok();
+        }
+        let buf = match s.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(if line.is_empty() { e.into() } else { match Fail::from(e) { Fail::Closed(_) => Fail::Closed(true), f => f } }),
+        };
+        if buf.is_empty() { return Err(Fail::Closed(!line.is_empty())); }
+        let (n, whole) = match buf.iter().position(|b| *b == b'\n') { Some(i) => (i + 1, true), None => (buf.len(), false) };
+        line.extend_from_slice(&buf[..n]);
+        s.consume(n);
+        if whole {
+            line.truncate(line.trim_ascii_end().len());
+            return Ok(String::from_utf8(line).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+        }
+        if line.len() > MAX_REPLY { return Err(Fail::Refused("the answer is too long".into())); }
     }
 }
 
@@ -120,22 +330,34 @@ impl Backend for Live {
             if !crate::ffi::alive(pid) { return None; }
             let info = std::fs::read_to_string(e.path().join("launch.info")).unwrap_or_default();
             let get = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_owned();
-            let apk = get("apk");
-            let apk = apk.rsplit('/').next().filter(|a| !a.is_empty()).unwrap_or("?").to_owned();
+            let path = get("apk");
+            let apk = path.rsplit('/').next().filter(|a| !a.is_empty()).unwrap_or("?").to_owned();
             let device = Some(get("device")).filter(|d| !d.is_empty()).unwrap_or_else(|| "phone".into());
+            let mut lines = self.lines.lock().unwrap();
+            let line = lines.entry(port).or_default();
+            // Another instance on the same port: nothing known of the last one holds.
+            if line.pid != pid { *line = Line { pid, ..Line::default() }; }
+            line.apk = path;
+            drop(lines);
             Some(Instance { pid, port, apk, device, owner: get("owner"), dir: e.path() })
         }).collect();
         found.sort_by_key(|i| i.pid);
-        self.kept.lock().unwrap().retain(|port, _| found.iter().any(|i| i.port == *port));
+        self.lines.lock().unwrap().retain(|port, _| found.iter().any(|i| i.port == *port));
         found
     }
 
     fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
-        verdict(self.talk(port, &[cmd])?.pop().unwrap_or_default())
+        verdict(self.talk(port, &[cmd], COMMAND_LIMIT)?.pop().unwrap_or_default())
     }
 
     fn ask(&self, port: u16, cmds: &[&str]) -> Vec<Result<String, String>> {
-        match self.talk(port, cmds) {
+        let asked = Instant::now();
+        let mut r = self.converse(port, cmds, READ_LIMIT);
+        // Broken off among several: one at a time, until one of them breaks off by itself.
+        if matches!(r, Err(Fail::Closed(_))) && cmds.len() > 1 {
+            r = cmds.iter().map(|c| self.converse(port, &[c], READ_LIMIT.saturating_sub(asked.elapsed()))).try_fold(vec![], |mut all, one| { all.extend(one?); Ok(all) });
+        }
+        match self.settle(port, asked, r) {
             Ok(replies) => replies.into_iter().map(verdict).collect(),
             Err(e) => vec![Err(e); cmds.len()],
         }
@@ -144,26 +366,60 @@ impl Backend for Live {
     fn screenshot(&self, inst: &Instance) -> Result<Shot, String> {
         // `shot FILE` takes one whitespace-free token, and apksim's state folder on macOS is
         // `~/Library/Application Support/...`, so the temp folder is used instead (apksim writes anywhere).
-        let path = std::env::temp_dir().join(format!("apksim-ui-{}.png", inst.port));
+        // Its own name each time: a picture being saved must not be the next poll's half-written file.
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!("apksim-ui-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         if path.to_string_lossy().contains(char::is_whitespace) { return Err(format!("temp folder has a space: {}", path.display())); }
-        self.command(inst.port, &format!("shot {}", path.display()))?;
-        let png = std::fs::read(&path).map_err(|e| e.to_string())?;
-        decode_png(&png)
+        let png = self.command(inst.port, &format!("shot {}", path.display())).and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()));
+        std::fs::remove_file(&path).ok();
+        decode_png(&png?)
     }
 
-    fn watch(&self, inst: &Instance, feed: &Feed) -> Result<(), String> { crate::ffi::watch(inst.port, feed) }
-
-    fn skins(&self) -> Result<Vec<SkinInfo>, String> {
-        crate::skin::parse_list(&String::from_utf8_lossy(&output("apksim", &["skin", "list", "--json"])?))
+    fn watch(&self, inst: &Instance, feed: &Feed) -> Result<(), String> {
+        let attach = || {
+            let token = self.line(inst.port, |l| l.token.clone());
+            crate::ffi::watch(inst.port, token.as_ref().and_then(Token::to_c).as_deref(), feed)
+        };
+        match attach() {
+            Err(e) if wants_token(&e) => { self.learn(inst.port).map_err(|e| e.say(inst.port))?; attach() }
+            r => r,
+        }
     }
+
+    fn open(&self, port: u16) -> Result<TcpStream, String> {
+        // One that wants a token says so to the first line, which must not be the caller's: ask something first.
+        if self.line(port, |l| l.answered.is_none() && l.token.is_none()) { self.talk(port, &["info"], READ_LIMIT)?; }
+        let s = self.connect(port).map_err(|e| e.say(port))?.into_inner();
+        s.set_read_timeout(Some(COMMAND_LIMIT)).ok();
+        Ok(s)
+    }
+
+    fn apksim(&self, args: &[&str]) -> Result<String, String> { Ok(String::from_utf8_lossy(&output(&self.program()?, args)?).into_owned()) }
+
+    fn trouble(&self, port: u16) -> Option<Trouble> { self.lines.lock().unwrap().get(&port)?.trouble.clone() }
+
+    fn program(&self) -> Result<PathBuf, String> {
+        let mut known = self.program.lock().unwrap();
+        if known.is_none() { *known = find_program(|k| std::env::var_os(k)); }
+        known.clone().ok_or_else(|| match std::env::var_os("APKSIM_BIN_PATH") {
+            Some(p) if !p.is_empty() => format!("APKSIM_BIN_PATH is not a program: {}", p.to_string_lossy()),
+            _ => format!("apksim is not installed. Install it with: {INSTALL}"),
+        })
+    }
+
+    fn running(&self, inst: &Instance) -> bool { crate::ffi::alive(inst.pid) }
+
+    fn state(&self) -> Option<PathBuf> { Some(self.state.clone()) }
+
+    fn skins(&self) -> Result<Vec<SkinInfo>, String> { crate::skin::parse_list(&self.apksim(&["skin", "list", "--json"])?) }
 
     /// The built-in skins are inside apksim's own archive, so the way to a picture is `skin export`.
     fn skin_picture(&self, skin: &SkinInfo) -> Result<Shot, String> {
         if !skin.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err(format!("odd skin name: {}", skin.name)); }
         let zip = std::env::temp_dir().join(format!("apksim-ui-{}-{}.zip", std::process::id(), skin.name));
         let path = zip.to_string_lossy();
-        let png = output("apksim", &["skin", "export", &skin.name, "--out", &path])
-            .and_then(|_| output("/usr/bin/unzip", &["-p", &path, &format!("*{}", skin.file)]));
+        let png = output(&self.program()?, &["skin", "export", &skin.name, "--out", &path])
+            .and_then(|_| output(Path::new("/usr/bin/unzip"), &["-p", &path, &format!("*{}", skin.file)]));
         std::fs::remove_file(&zip).ok();
         decode_png(&png?)
     }
@@ -171,18 +427,24 @@ impl Backend for Live {
     fn launch(&self, apk: &str) -> Result<String, String> {
         if !std::path::Path::new(apk).is_file() { return Err(format!("no such file: {apk}")); }
         // Flags go before the APK: `apksim APK --control auto` starts the app with no control port.
-        Command::new("apksim").args(["--control", "auto"]).arg(apk)
+        let program = self.program()?;
+        let child = Command::new(&program).args(["--control", "auto"]).arg(apk)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().map_err(|e| format!("could not run `apksim`: {e}"))?;
+            .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
+        reap(child);
         Ok(format!("launching {apk}"))
     }
 }
 
+/// Waits for a child to end. Until someone does it stays a zombie, which looks like a running instance.
+fn reap(mut child: Child) { std::thread::Builder::new().name("reap".into()).stack_size(64 << 10).spawn(move || child.wait()).ok(); }
+
 /// What a program printed, or why it failed.
-fn output(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("could not run `{program}`: {e}"))?;
+fn output(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new(program).args(args).stdin(Stdio::null()).output().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     if out.status.success() { return Ok(out.stdout); }
-    Err(format!("{program} {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    Err(format!("{name} {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Shot, String> {
@@ -201,3 +463,6 @@ pub fn decode_png(bytes: &[u8]) -> Result<Shot, String> {
     };
     Ok(Shot::new(info.width, info.height, rgba))
 }
+
+#[cfg(test)]
+pub(crate) mod tests;
