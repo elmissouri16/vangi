@@ -4,7 +4,7 @@
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, Drag, El, KeyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text, text_input};
 
-use crate::model::{NO_RADIO, Node, Picture, State, Tab};
+use crate::model::{NO_RADIO, Picture, State, Tab};
 
 const SIDEBAR: f32 = 272.0;
 const PANEL: f32 = 380.0;
@@ -12,7 +12,6 @@ const PANEL: f32 = 380.0;
 const FIT: (f32, f32) = (420.0, 560.0);
 /// What a skin, or without one the plain border, may add to that.
 const BORDER: f32 = 8.0;
-const MAX_ROWS: usize = 400;
 /// The permissions with a chip: its key, its label, and what it grants, in apksim's short names.
 const PERMISSIONS: &[(&str, &str, &[&str])] = &[
     ("camera", "Camera", &["CAMERA"]),
@@ -35,11 +34,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(panel(s, t, dark))
 }
 
-fn heading(t: Theme, label: &str) -> El {
+pub(crate) fn heading(t: Theme, label: &str) -> El {
     text(label.to_uppercase()).font(type_::SECTION).color(t.text_secondary)
 }
 
-fn chip(t: Theme, dark: bool, key: String, label: &str, on: bool, press: impl Fn(&mut State) + 'static) -> El {
+pub(crate) fn chip(t: Theme, dark: bool, key: String, label: &str, on: bool, press: impl Fn(&mut State) + 'static) -> El {
     let accent = tok::accent(0, dark);
     el().key(key).role("button").label(label).checked(on).focusable(true).h(28.0).px(12.0).center().radius(radius::SM)
         .fill(if on { accent.alpha(0.22) } else { t.control_off })
@@ -66,13 +65,13 @@ fn device_label(s: &State, name: &str) -> String {
 }
 
 /// `RECORD_AUDIO` or `com.example.permission.READ_THINGS` in words.
-fn plain(permission: &str) -> String {
+pub(crate) fn plain(permission: &str) -> String {
     let words = permission.rsplit('.').next().unwrap_or(permission).to_lowercase().replace('_', " ");
     let mut c = words.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-fn group(t: Theme, label: &str, body: El) -> El {
+pub(crate) fn group(t: Theme, label: &str, body: El) -> El {
     col().w_full().gap(8.0).child(heading(t, label)).child(body)
 }
 
@@ -245,24 +244,26 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
             .fill(if on { t.card } else { Color::TRANSPARENT })
             .hover(t.hover)
             .child(text(label).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-            .on_press(move |s: &mut State| s.tab = which)
+            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); })
     };
     let tabs = row().w_full().padding(3.0).gap(2.0).radius(radius::MD).fill(t.control_track)
         .child(tab("tab-device", "Device", Tab::Device))
         .child(tab("tab-inspect", "Inspector", Tab::Inspect))
         .child(tab("tab-log", "Log", Tab::Log));
+    let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs);
     let body = if s.current().is_none() {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
             Tab::Device => ("pane-device", device(s, t, dark)),
-            Tab::Inspect => ("pane-inspect", inspector(s, t, dark)),
+            Tab::Inspect => ("pane-inspect", crate::inspect::view(s, t, dark)),
             Tab::Log => ("pane-log", log(s, t)),
         };
+        // This one may be long, so it shows only the rows in sight and scrolls itself.
+        if s.tab == Tab::Inspect { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
         col().key(key).w_full().child(pane)
     };
-    col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg)
-        .child(tabs)
+    frame
         .child(col().key("panel-body").w_full().grow(1.0).shrink().min_h(0.0).gap(18.0)
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
@@ -395,56 +396,6 @@ fn device(s: &State, t: Theme, dark: bool) -> El {
         .child(group(t, "Permissions", permissions))
         .child(group(t, "Memory pressure", memory))
         .child(group(t, "Saved state", process))
-}
-
-fn inspector(s: &State, t: Theme, dark: bool) -> El {
-    let Some(_) = &s.tree else { return text("Reading the UI tree…").font(type_::BODY).color(t.text_secondary) };
-    let nodes = s.visible();
-    let accent = tok::accent(0, dark);
-    let total = nodes.len();
-    let mut list = col().key("tree").w_full().gap(1.0);
-    for n in nodes.iter().take(MAX_ROWS) {
-        list = list.child(node_row(n, s, t, accent));
-    }
-    if total > MAX_ROWS {
-        list = list.child(text(format!("… {} more", total - MAX_ROWS)).font(type_::LABEL).color(t.text_secondary).px(8.0));
-    }
-    let mut c = col().w_full().gap(14.0)
-        .child(group(t, &format!("UI tree · {total} shown"), list));
-    if let Some(n) = s.picked_node() {
-        let mut card = col().key("detail").w_full().padding(12.0).gap(6.0).radius(radius::MD).fill(t.card)
-            .child(text(n.title.clone()).font(type_::TITLE).color(t.text))
-            .child(kv(t, "bounds", &format!("{}, {} – {}, {}  ({}×{})", n.bounds[0], n.bounds[1], n.bounds[2], n.bounds[3],
-                n.bounds[2] - n.bounds[0], n.bounds[3] - n.bounds[1])));
-        for (k, v) in &n.fields { card = card.child(kv(t, k, v)); }
-        c = c.child(card);
-    }
-    c
-}
-
-fn node_row(n: &Node, s: &State, t: Theme, accent: Color) -> El {
-    let on = s.picked.as_deref() == Some(n.id.as_str());
-    let collapsed = s.collapsed.contains(&n.id);
-    let (id, id2) = (n.id.clone(), n.id.clone());
-    let chevron = if n.has_kids {
-        text(if collapsed { "▸" } else { "▾" }).key(format!("fold-{}", n.id)).font(type_::LABEL).color(t.text_secondary).w(12.0)
-            .on_press(move |s: &mut State| { if !s.collapsed.remove(&id2) { s.collapsed.insert(id2.clone()); } })
-    } else { el().w(12.0) };
-    let mut r = row().key(format!("node-{}", n.id)).role("button").label(n.title.clone()).checked(on).focusable(true)
-        .w_full().h(24.0).pl(6.0 + n.depth as f32 * 12.0).pr(6.0).gap(6.0).center_y().radius(radius::SM)
-        .fill(if on { accent.alpha(0.2) } else { Color::TRANSPARENT }).hover(t.hover)
-        .child(chevron)
-        .child(text(n.title.clone()).font(type_::LABEL).color(t.text));
-    if !n.detail.is_empty() {
-        r = r.child(text(n.detail.clone()).font(type_::LABEL).color(t.text_secondary).shrink().truncate());
-    }
-    r.on_press(move |s: &mut State| s.picked = Some(id.clone()))
-}
-
-fn kv(t: Theme, k: &str, v: &str) -> El {
-    row().w_full().gap(10.0)
-        .child(text(k.to_owned()).font(type_::LABEL).color(t.text_secondary).w(64.0))
-        .child(text(v.to_owned()).font(type_::BODY.mono()).color(t.text).shrink().grow(1.0).wrap())
 }
 
 fn log(s: &State, t: Theme) -> El {

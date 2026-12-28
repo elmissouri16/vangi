@@ -53,11 +53,19 @@ pub struct Node {
 }
 
 #[derive(Default)]
-pub struct Tree { pub nodes: Vec<Node>, pub display: (u32, u32), pub activity: String, pub rev: u64 }
+pub struct Tree { pub nodes: Vec<Node>, pub display: (u32, u32), pub activity: String, pub rev: u64, pub extra: crate::inspect::Extra }
 
-/// The answer to `ui tree since=REV`: `None` when nothing has changed since then.
-pub fn parse_tree(raw: &str) -> Result<Option<Tree>, String> {
-    let v: Value = serde_json::from_str(raw).map_err(|e| format!("ui tree: {e}"))?;
+/// The answer to `ui tree`.
+#[cfg(test)]
+pub fn parse_tree(raw: &str) -> Result<Option<Tree>, String> { parse_tree_since(raw, None) }
+
+/// The answer to `ui tree since=REV`: `None` when nothing has changed since then. `kept` are the calls
+/// that came with the trees before, or `None` when this one was asked for whole.
+pub fn parse_tree_since(raw: &str, kept: Option<&crate::inspect::Calls>) -> Result<Option<Tree>, String> {
+    // Two levels of JSON a node: a deep Compose screen goes past the parser's usual limit of 128.
+    let mut de = serde_json::Deserializer::from_str(raw);
+    de.disable_recursion_limit();
+    let v = de.into_iter::<Value>().next().ok_or("ui tree: no answer")?.map_err(|e| format!("ui tree: {e}"))?;
     if v["unchanged"] == true { return Ok(None); }
     let num = |p: &str| v["display"][p].as_u64().unwrap_or(0) as u32;
     let mut tree = Tree {
@@ -65,6 +73,7 @@ pub fn parse_tree(raw: &str) -> Result<Option<Tree>, String> {
         activity: v["activity"].as_str().unwrap_or("").to_owned(),
         nodes: vec![],
         rev: v["rev"].as_u64().unwrap_or(0),
+        extra: crate::inspect::extra(&v, kept),
     };
     for w in v["windows"].as_array().into_iter().flatten() { walk(w, 0, &mut tree.nodes); }
     Ok(Some(tree))
@@ -95,9 +104,9 @@ fn walk(v: &Value, depth: usize, out: &mut Vec<Node>) {
         [s("activity").or(s("title")).map(|a| a.rsplit('/').next().unwrap_or(a).trim_start_matches('.').to_owned()), s("state").map(str::to_owned)]
             .into_iter().flatten().collect::<Vec<_>>().join("  ")
     } else {
-        [s("resId").or(s("testTag")).map(|r| format!("#{}", r.rsplit('/').next().unwrap_or(r))),
+        [s("resId").or(s("testTag")).or(sem_s("testTag")).map(|r| format!("#{}", r.rsplit('/').next().unwrap_or(r))),
             s("text").or(sem_s("text")).map(quote),
-            sem_s("contentDescription").map(quote),
+            s("desc").or(sem_s("desc")).map(quote),
             sem_s("toggle").map(|t| t.to_lowercase()),
             (sem["selected"] == true).then(|| "selected".to_owned())]
             .into_iter().flatten().collect::<Vec<_>>().join("  ")
@@ -265,6 +274,8 @@ pub enum Msg {
     Launched(Result<String, String>),
     /// The devices an instance can be, by name.
     Presets(u16, Result<String, String>),
+    /// What `background` was asked to do with its answer. True when the view has something new to show.
+    Then(Box<dyn FnOnce(&mut State) -> bool + Send>),
     /// The skins apksim has.
     Skins(Result<Vec<SkinInfo>, String>),
     /// A skin's picture, turned this far.
@@ -342,6 +353,7 @@ pub struct State {
     /// The custom size being typed, and what is wrong with it.
     pub size: TextEdit,
     pub size_error: Option<String>,
+    pub inspect: crate::inspect::Inspect,
     pub skins: Vec<SkinInfo>,
     /// The `Dev::stored` for which `skins` was read (or is being).
     pub(crate) skins_for: String,
@@ -360,6 +372,7 @@ impl Default for State {
             stash: HashMap::new(), log: vec![], pick_mode: false, queue: None, now: 0.0, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
+            inspect: Default::default(),
             presets: HashMap::new(), size: TextEdit::default(), size_error: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
@@ -449,6 +462,12 @@ impl State {
             inbox.lock().unwrap().push(msg);
             if let Some(w) = waker { w() }
         });
+    }
+
+    /// Runs `work` off the UI thread and then `done` on it: how the inspector
+    /// asks for things. By then another simulator may be selected: `done` has to check.
+    pub(crate) fn background<T: Send + 'static>(&mut self, work: impl FnOnce(&dyn Backend) -> T + Send + 'static, done: impl FnOnce(&mut State, T) -> bool + Send + 'static) {
+        self.post(move |b| { let v = work(b); Msg::Then(Box::new(move |s| done(s, v))) });
     }
 
     /// Queues one control command behind the ones before it.
@@ -587,9 +606,12 @@ impl State {
         let (port, streamed) = (inst.port, self.stream.is_some());
         self.inflight = if streamed { 1 } else { 2 };
         if !streamed { self.post(move |b| Msg::Shot(port, b.screenshot(&inst))); }
-        let ask = match &self.tree { Some(t) => format!("ui tree since={}", t.rev), None => "ui tree".into() };
+        // Revision 0 is no tree's: this one lacks something, and is asked for whole.
+        let since = self.tree.as_ref().filter(|t| t.rev > 0);
+        let ask = match since { Some(t) => format!("ui tree since={}", t.rev), None => "ui tree".into() };
+        let kept = since.map(|t| t.extra.calls.clone());
         self.post(move |b| {
-            let tree = b.command(port, &ask).and_then(|r| parse_tree(&r));
+            let tree = b.command(port, &ask).and_then(|r| parse_tree_since(&r, kept.as_deref()));
             Msg::Tree(port, tree, read_info(b, port))
         });
     }
@@ -614,6 +636,7 @@ impl State {
         self.load_skins();
         self.start_stream();
         self.refresh_view();
+        crate::inspect::switched(self);
     }
 
     /// Sends one control command and shows it in the log, then refreshes the screen.
@@ -739,6 +762,7 @@ impl State {
                         self.stash.retain(|p, _| live.contains(p));
                         self.stream_told.retain(|p| live.contains(p));
                         self.presets.retain(|p, _| live.contains(p));
+                        crate::inspect::switched(self);
                     }
                     _ => {}
                 }
@@ -769,7 +793,7 @@ impl State {
                     if let Some(dev) = dev { changed |= self.set_dev(dev); }
                     match res {
                         Ok(None) => {}
-                        Ok(t) => self.tree = t,
+                        Ok(t) => { self.tree = t; crate::inspect::tree_changed(self); }
                         Err(e) => self.log.push(LogLine { cmd: "ui tree".into(), reply: Err(e) }),
                     }
                 }
@@ -811,6 +835,7 @@ impl State {
                     self.tab = Tab::Inspect;
                     // The node may be newer than the tree on hand.
                     if self.picked_node().is_none() { self.refresh_view(); }
+                    crate::inspect::sync(self);
                 }
                 Err(e) => self.log.push(LogLine { cmd: "ui at".into(), reply: Err(e) }),
             } true }
@@ -822,6 +847,7 @@ impl State {
                 }
                 true
             }
+            Msg::Then(done) => done(self),
             Msg::Skins(res) => {
                 match res {
                     Ok(list) => self.skins = list,
@@ -884,6 +910,7 @@ impl State {
             // A covered app stays as it is: one picture will do.
             if self.dev.behind.is_none() || self.shot.is_none() { self.refresh_view(); }
         }
+        crate::inspect::tick(self);
         true
     }
 
@@ -910,16 +937,10 @@ impl State {
     }
 
     /// The nodes the outline shows: everything below a collapsed node is skipped.
+    #[cfg(test)]
     pub fn visible(&self) -> Vec<&Node> {
         let Some(t) = &self.tree else { return vec![] };
-        let mut out = vec![];
-        let mut skip: Option<usize> = None;
-        for n in &t.nodes {
-            if let Some(d) = skip { if n.depth > d { continue; } skip = None; }
-            if self.collapsed.contains(&n.id) { skip = Some(n.depth); }
-            out.push(n);
-        }
-        out
+        crate::inspect::rows(t, &self.collapsed).into_iter().map(|i| &t.nodes[i as usize]).collect()
     }
 
     pub fn picked_node(&self) -> Option<&Node> {

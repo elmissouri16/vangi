@@ -16,7 +16,7 @@ use crate::model::{Dev, State, Tab, custom_size, parse_info, parse_presets, pars
 use crate::skin;
 use crate::view::view;
 
-fn app() -> (Runtime<State>, Arc<Mock>) {
+pub(crate) fn app() -> (Runtime<State>, Arc<Mock>) {
     let mock = Arc::new(Mock::new());
     let mut s = State { backend: mock.clone(), sync: true, auto: false, ..State::default() };
     s.refresh_instances();
@@ -25,7 +25,7 @@ fn app() -> (Runtime<State>, Arc<Mock>) {
     (rt, mock)
 }
 
-fn tap(rt: &mut Runtime<State>, key: &str) {
+pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("nothing keyed {key:?} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -222,7 +222,7 @@ fn png_screenshots_decode_to_rgba() {
     assert_eq!(shot.rgba, [255, 0, 0, 255, 0, 0, 255, 255]);
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("apksim-ui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -394,10 +394,10 @@ use rune::{GesturePhase, Key, KeyEvent, Mods, WheelEvent};
 use crate::model::{FOLLOW_SECS, key_commands};
 
 /// Where the on-screen device is, as `[x, y, w, h]` in window points.
-fn screen(rt: &Runtime<State>) -> [f32; 4] { rt.presented("screen").expect("the screen is shown").0 }
+pub(crate) fn screen(rt: &Runtime<State>) -> [f32; 4] { rt.presented("screen").expect("the screen is shown").0 }
 
 /// The window point over device pixel `(px, py)` of the 540×1170 mock screen.
-fn over(rt: &Runtime<State>, px: f32, py: f32) -> (f32, f32) {
+pub(crate) fn over(rt: &Runtime<State>, px: f32, py: f32) -> (f32, f32) {
     let [x, y, w, h] = screen(rt);
     (x + px / 540.0 * w, y + py / 1170.0 * h)
 }
@@ -429,7 +429,7 @@ fn a_click_on_the_screen_is_a_finger_down_and_up_where_it_landed() {
     assert!(rt.state.log.is_empty(), "touches are not log noise");
 }
 
-fn touches(mock: &Mock) -> Vec<(String, i32, i32)> {
+pub(crate) fn touches(mock: &Mock) -> Vec<(String, i32, i32)> {
     mock.sent().iter().filter_map(|c| {
         let w: Vec<&str> = c.strip_prefix("touch ")?.split(' ').collect();
         Some((w[0].to_owned(), w[1].parse().unwrap(), w[2].parse().unwrap()))
@@ -836,7 +836,7 @@ fn network_and_permissions_are_read_as_apksim_sends_them() {
 }
 
 /// Scrolls the panel to `key` if need be, and taps it.
-fn tap_low(rt: &mut Runtime<State>, key: &str) {
+pub(crate) fn tap_low(rt: &mut Runtime<State>, key: &str) {
     let (x, _) = rt.find("tab-log").unwrap();
     rt.wheel(x, 400.0, -2000.0);
     for _ in 0..30 { rt.frame(1.0 / 60.0); }
@@ -1433,7 +1433,7 @@ impl Backend for Streams {
 }
 
 /// Drains until `done`, failing after five seconds.
-fn until(s: &mut State, what: &str, done: impl Fn(&State) -> bool) {
+pub(crate) fn until(s: &mut State, what: &str, done: impl Fn(&State) -> bool) {
     let end = Instant::now() + Duration::from_secs(5);
     while !done(s) {
         assert!(Instant::now() < end, "never happened: {what}");
@@ -1652,3 +1652,35 @@ fn real_apksim_streams_frames() {
     live.command(port, "quit").ok();
     if let Err(e) = result { std::panic::resume_unwind(e); }
 }
+
+/// A real instance of the APK in `APKSIM_UI_REAL_APK`, for the ignored tests; it quits when dropped. Runs
+/// at the same time are told apart by their APK's file name, so give each its own copy.
+pub(crate) struct Real { pub live: Arc<Live>, pub inst: Instance }
+
+impl Real {
+    pub fn launch() -> Real {
+        let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+        let live = Arc::new(Live::new());
+        let before: Vec<u32> = live.instances().iter().map(|i| i.pid).collect();
+        live.launch(&apk).expect("apksim starts");
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(inst) = live.instances().into_iter().find(|i| !before.contains(&i.pid) && i.apk == apk.rsplit('/').next().unwrap()) {
+                live.command(inst.port, "settle 8000").ok();
+                return Real { live, inst };
+            }
+            assert!(Instant::now() < end, "the launched instance never appeared");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// A window's state with only this instance in it, answered off the thread as in the app.
+    pub fn state(&self) -> State {
+        let mut s = State { backend: self.live.clone(), auto: false, ..State::default() };
+        s.instances = vec![self.inst.clone()];
+        s.select(self.inst.port);
+        s
+    }
+}
+
+impl Drop for Real { fn drop(&mut self) { self.live.command(self.inst.port, "quit").ok(); } }

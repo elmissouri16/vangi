@@ -16,7 +16,7 @@ const H: u32 = 1170;
 
 #[derive(Clone)]
 struct Dev { dark: bool, device: String, font: String, locale: String, behind: &'static str, scroll: i32, finger: Option<i32>,
-    net: String, wifi: bool, cell: bool, granted: Vec<String>, waiting: Vec<String>, zone: String, skin: Option<String> }
+    net: String, wifi: bool, cell: bool, granted: Vec<String>, waiting: Vec<String>, zone: String, skin: Option<String>, ui: crate::inspect::Mocked }
 
 const SKINS: [(&str, &str, &str); 3] = [("galaxy-a56", "Galaxy A56", "phone"), ("galaxy-s25", "Galaxy S25", "phone"), ("galaxy-z-flip7", "Galaxy Z Flip7", "foldable")];
 /// The mock skins' bezel, and the radius of their screen's corners.
@@ -49,7 +49,8 @@ impl Dev {
     fn of(port: u16) -> Dev {
         let device = if port == 7402 { "tablet" } else { "phone" };
         Dev { dark: false, device: device.into(), font: "1.0".into(), locale: "en-US".into(), behind: "none", scroll: 0, finger: None,
-            net: "off (no --network option)".into(), wifi: true, cell: false, granted: vec![], waiting: vec![], zone: "UTC".into(), skin: None }
+            net: "off (no --network option)".into(), wifi: true, cell: false, granted: vec![], waiting: vec![], zone: "UTC".into(), skin: None,
+            ui: crate::inspect::Mocked::of(port) }
     }
 }
 
@@ -121,7 +122,7 @@ impl Backend for Mock {
             ("lock" | "home", _) => d.behind = if verb == "lock" { "lock" } else { "home" },
             ("unlock" | "resume", _) => d.behind = "none",
             ("locale", a) if !a.is_empty() => d.locale = a.to_owned(),
-            ("ui", "tree") => return Ok(tree_json(d.scroll)),
+            ("ui", "tree") => return Ok(crate::inspect::mock_tree(&d.ui, &tree_json(d.scroll))),
             ("ui", "at") => {
                 let n: Vec<i64> = cmd.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
                 let [x, y] = n[..] else { return Err("usage: ui at X Y".into()) };
@@ -151,7 +152,7 @@ impl Backend for Mock {
             ("device", a) if !a.is_empty() => { d.device = a.to_owned(); d.skin = None; }
             ("fontscale", a) if !a.is_empty() => d.font = a.to_owned(),
             ("animscale" | "back" | "restart" | "tap" | "type" | "key", _) => {}
-            _ => return Err(format!("unknown command: {cmd}")),
+            _ => return crate::inspect::mock(&mut d.ui, cmd).unwrap_or_else(|| Err(format!("unknown command: {cmd}"))),
         }
         Ok("ok".into())
     }
@@ -251,7 +252,7 @@ pub fn tree_json(scroll: i32) -> String {
 
 /// The deepest node containing `(x, y)` and its ancestors, outermost first: what `ui at X Y` answers.
 fn hit(scroll: i32, x: i64, y: i64) -> Option<(String, Vec<String>)> {
-    let tree = crate::model::parse_tree(&tree_json(scroll)).ok()??;
+    let tree = crate::model::parse_tree_since(&tree_json(scroll), None).ok()??;
     let mut stack: Vec<&crate::model::Node> = vec![];
     let mut best = None;
     for n in &tree.nodes {

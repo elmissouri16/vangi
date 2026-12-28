@@ -9,6 +9,7 @@
 mod ctl;
 mod feed;
 mod ffi;
+mod inspect;
 mod mock;
 mod model;
 mod queue;
@@ -81,7 +82,32 @@ fn main() {
                 mocked(s);
                 s.tab = Tab::Inspect;
                 s.collapsed.insert("c14".into());
-                s.picked = Some("c13".into());
+                inspect::show(s, "c13", "");
+            }),
+            // Names and counts on, the list folded over its busy row, and a search.
+            ("inspector-counts", |s| {
+                mocked(s);
+                s.tab = Tab::Inspect;
+                for c in ["ui recompositions on", "recreate"] { s.send(c); }
+                s.collapsed.insert("c20".into());
+                inspect::show(s, "c21", "text");
+            }),
+            ("inspector-stale", |s| { mocked(s); s.tab = Tab::Inspect; s.send("ui names on"); }),
+            ("inspector-release", |s| { mocked(s); s.tab = Tab::Inspect; s.select(7401); inspect::show(s, "v5", ""); }),
+            // The first real simulator's, with its busiest composable picked if it is counting.
+            ("inspector-live", |s| {
+                streamed(s);
+                (s.sync, s.tab) = (true, Tab::Inspect);
+                s.inflight = 0;
+                s.refresh_view();
+                inspect::show_busiest(s);
+            }),
+            // Four thousand nodes, with the last one picked.
+            ("inspector-large", |s| {
+                mocked(s);
+                s.tab = Tab::Inspect;
+                s.send("open apksim://inspect?cells=1000");
+                inspect::show(s, "c4998", "cell 99");
             }),
             ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
         ],
