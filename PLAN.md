@@ -23,6 +23,7 @@ recorded under "Findings" below, not assumed.
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
 | Android versions and devices, folding sidebar | done |
+| Rooted emulators | planned for later, not started |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -305,6 +306,37 @@ Measured before planning:
 - The installed Android 14 (ATD) takes 8.1 GB, but 87 % of its `system.img` is zeros: about 1.1 GB is real. `tar -xS` leaves such holes out
   (tried with a made-up file: 3 MB instead of 477 MB), `ditto` does not. That the emulator starts from such an image: finding 69.
 - `sdkmanager` 19 runs with the Java inside apksim, but warns that it is too old for the present format.
+
+## Rooted emulators (planned for later)
+
+Asked for on 2026-12-28, to be built when the user says so. For Google's Android Emulator only; root in apksim's own simulators has not been
+looked at. Each step can be shipped alone.
+
+- [ ] A. **Root from the Mac.** No change to Android. The version list says "Root from the Mac" where it is possible. A running device gets a
+      **Root Shell** button that opens Terminal. The question goes to the device itself (`su 0 id`), not only to the version's type.
+- [ ] B. **System files can be changed**, a switch for each device. It starts with `-writable-system`, then needs `adb root` and `adb remount`, which
+      restarts the device once. To find out first: what it takes on the disk, whether quick start still works, and how to undo it. The shared
+      version must stay as it is.
+- [ ] C. **Trial of Magisk, by hand.** On a new throwaway device with a version downloaded for it, plain Android 14 first, then one with Google
+      Play, then Android 17. Patch a copy of `ramdisk.img` with Magisk's own current files, not rootAVD's, and start with `-ramdisk COPY`. It passes when an
+      app gets root after being allowed to, a refusal holds, root is still there after a cold and a quick start, and the version's folder is
+      unchanged. **If this fails, D is not built** and A and B are the whole of it.
+- [ ] D. **Rooted**, a switch when making or changing a device. The patched copy lies in the device's own folder, so other devices with the same
+      version are not touched, and off means starting with the original again. Magisk is downloaded from its GitHub releases only when the switch
+      is turned on, with a fixed version and SHA-256. An update of the Android version patches anew. Duplicate and Erase keep the switch.
+      The switch says that banking apps and some games refuse to run on a rooted device.
+
+Known (read from the user's Android 14 for tests, nothing changed):
+- It is a `userdebug` build with `ro.debuggable=1`. `/system/xbin/su` is `rwsr-x--- root shell`, so `adb shell su 0 id` is root and apps cannot run it.
+- SELinux is enforcing there, and that `su` runs as `u:r:su:s0`.
+- The emulator has `-ramdisk FILE`, `-writable-system` and `-selinux`. `ramdisk.img` is 1.8 MB, packed with LZ4.
+
+Not known yet:
+- That Google Play versions refuse root from the Mac and all others allow it is expected, but only the one above was looked at.
+- Magisk on these images. One write-up from 2026 says that rootAVD, with its old Magisk 26.4, failed on Android 17 without a workaround.
+- Which Magisk is current: its release page showed 30.7, two other sites speak of 31.0.
+
+Rules: tests use a scratch SDK and devices of their own. `pm_test` and the real versions are only read. Nothing is rooted unless its switch is on.
 
 ## Findings
 
