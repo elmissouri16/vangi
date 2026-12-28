@@ -136,7 +136,7 @@ fn walk(v: &Value, depth: usize, out: &mut Vec<Node>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Device, Inspect, Log }
+pub enum Tab { Device, App, Inspect, Log }
 
 /// The instance's settings, read from it with the questions in `READS` (`None`: not read
 /// yet). All but `anim`, `rebuilt` and `memory`, which apksim does not report: those are what this window did.
@@ -171,6 +171,8 @@ pub struct Dev {
     pub rebuilt: Option<Result<String, String>>,
     /// The memory warning last sent, or how that failed.
     pub memory: Option<Result<String, String>>,
+    /// Who may change anything (`claim status`): `free`, `owned` by this window, or `busy` with another program.
+    pub lease: Option<String>,
 }
 
 /// `network` with both radios off: `network online` does not undo that.
@@ -273,7 +275,6 @@ pub enum Msg {
     StreamEnd(Arc<Link>, String),
     /// What `ui at X Y` found: the node's id and its ancestors, outermost first.
     At(u16, Result<(String, Vec<String>), String>),
-    Launched(Result<String, String>),
     /// The devices an instance can be, by name.
     Presets(u16, Result<String, String>),
     /// What `background` was asked to do with its answer. True when the view has something new to show.
@@ -371,6 +372,7 @@ pub struct State {
     pub size: TextEdit,
     pub size_error: Option<String>,
     pub inspect: crate::inspect::Inspect,
+    pub manage: crate::manage::Manage,
     pub skins: Vec<SkinInfo>,
     /// The `Dev::stored` for which `skins` was read (or is being).
     pub(crate) skins_for: String,
@@ -390,7 +392,7 @@ impl Default for State {
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
-            inspect: Default::default(),
+            inspect: Default::default(), manage: Default::default(),
             presets: HashMap::new(), size: TextEdit::default(), size_error: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
@@ -437,11 +439,12 @@ pub fn key_commands(k: &KeyEvent) -> Vec<String> {
 
 /// The questions that read an instance's settings. None of them changes anything; that is not so of every
 /// command without its argument (`appearance` toggles, `memory` sends a warning).
-const READS: [&str; 5] = ["info", "network", "permission", "timezone", "skin"];
+const READS: [&str; 6] = ["info", "network", "permission", "timezone", "skin", "claim status"];
 
 fn read_info(b: &dyn Backend, port: u16) -> Option<Dev> {
-    let [info, network, permission, zone, skin] = <[_; 5]>::try_from(b.ask(port, &READS)).ok()?;
+    let [info, network, permission, zone, skin, lease] = <[_; 6]>::try_from(b.ask(port, &READS)).ok()?;
     let mut dev = parse_info(&info.ok()?)?;
+    dev.lease = lease.ok();
     if let Ok(r) = network { dev.read_network(&r); }
     if let Ok(r) = permission { dev.read_permissions(&r); }
     // `Asia/Tokyo (android.icu: UTC)` when the two libraries disagree: the first is what most code sees.
@@ -482,8 +485,8 @@ impl State {
         });
     }
 
-    /// Runs `work` off the UI thread and then `done` on it: how the inspector
-    /// asks for things. By then another simulator may be selected: `done` has to check.
+    /// Runs `work` off the UI thread and then `done` on it: how the inspector and the App tab
+    /// ask for things. By then another simulator may be selected: `done` has to check.
     pub(crate) fn background<T: Send + 'static>(&mut self, work: impl FnOnce(&dyn Backend) -> T + Send + 'static, done: impl FnOnce(&mut State, T) -> bool + Send + 'static) {
         self.post(move |b| { let v = work(b); Msg::Then(Box::new(move |s| done(s, v))) });
     }
@@ -582,7 +585,9 @@ impl State {
 
     /// Takes on settings read from the selected instance. True when they are news.
     fn set_dev(&mut self, dev: Dev) -> bool {
-        let dev = Dev { anim: self.dev.anim.clone(), rebuilt: self.dev.rebuilt.clone(), memory: self.dev.memory.clone(), ..dev };
+        let dev = Dev { anim: self.dev.anim.clone(), rebuilt: self.dev.rebuilt.clone(), memory: self.dev.memory.clone(),
+            // apksim counts the bare `timezone` as a write, and refuses it while another program is in control.
+            zone: dev.zone.or_else(|| self.dev.zone.clone().filter(|_| dev.lease.as_deref() == Some("busy"))), ..dev };
         if dev == self.dev { return false; }
         self.dev = dev;
         self.load_skins();
@@ -684,6 +689,7 @@ impl State {
 
     fn switched(&mut self) {
         crate::inspect::switched(self);
+        crate::manage::switched(self);
     }
 
     /// Sends one control command and shows it in the log, then refreshes the screen.
@@ -694,7 +700,8 @@ impl State {
 
     /// Input from the screen: like `send`, but only failures reach the log.
     fn input(&mut self, cmd: String) {
-        let Some(port) = self.selected else { return };
+        // It would only be refused, key by key; the panel says so.
+        let Some(port) = self.selected.filter(|_| !crate::manage::busy(self)) else { return };
         self.enqueue(port, cmd, Kind::Input);
     }
 
@@ -719,12 +726,7 @@ impl State {
         });
     }
 
-    pub fn launch(&mut self) {
-        let Some(apk) = &self.apk else { return };
-        let apk = apk.to_string_lossy().into_owned();
-        self.note = Some(Ok("Launching…".into()));
-        self.post(move |b| Msg::Launched(b.launch(&apk)));
-    }
+    pub fn launch(&mut self) { crate::manage::launch(self); }
 
     // ── the screen as an input surface ─────────────────────────────────────
 
@@ -740,7 +742,7 @@ impl State {
     /// its long press itself. Picking, nothing is sent.
     pub fn press(&mut self, at: (f32, f32), size: (f32, f32)) {
         self.cancel_touch();
-        let (Some(port), Some(p), false) = (self.selected, self.device_point(at, size), self.pick_mode) else { return };
+        let (Some(port), Some(p), false) = (self.selected, self.device_point(at, size), self.pick_mode || crate::manage::busy(self)) else { return };
         self.touch = Some((port, p));
         self.enqueue(port, format!("touch down {} {}", p.0, p.1), Kind::Down);
     }
@@ -803,6 +805,7 @@ impl State {
         let changed = match msg {
             Msg::Instances(list, info) => {
                 let mut changed = list != self.instances;
+                let others = changed;
                 // Another instance on a port that was in use: nothing known of the last one holds.
                 let reused: Vec<u16> = self.instances.iter().filter(|o| list.iter().any(|n| n.port == o.port && n.pid != o.pid)).map(|o| o.port).collect();
                 let again = self.selected.filter(|p| reused.contains(p));
@@ -829,6 +832,7 @@ impl State {
                 if self.selected.is_none() {
                     if let Some(first) = self.instances.first().map(|i| i.port) { self.select(first); }
                 }
+                if others { crate::manage::listed(self); }
                 changed
             }
             Msg::Looked(port, dev, list) => {
@@ -842,8 +846,10 @@ impl State {
             }
             Msg::Done { port, cmd, res, quiet } => {
                 if res.is_ok() && self.selected == Some(port) { self.remember(&cmd); }
+                let refused = res.as_ref().is_err_and(|e| crate::manage::refused(e));
+                if refused && self.selected == Some(port) { self.dev.lease = Some("busy".into()); }
                 // Input lost to a simulator in trouble is not worth a line each: the cover over its screen says it.
-                let told = !quiet || res.is_err() && self.backend.trouble(port).is_none();
+                let told = !quiet || res.is_err() && !refused && self.backend.trouble(port).is_none();
                 if cmd == "process-death" && self.selected == Some(port) { self.dev.rebuilt = Some(res.clone()); }
                 if let (Some(level), true) = (cmd.strip_prefix("memory "), self.selected == Some(port)) {
                     self.dev.memory = Some(res.clone().map(|_| level.to_owned()));
@@ -855,7 +861,7 @@ impl State {
                     self.next_follow = self.now;
                     self.refresh_view();
                 }
-                told
+                told || refused
             }
             Msg::Tree(port, res, dev) => {
                 let mut changed = self.selected == Some(port) && !matches!(res, Ok(None));
@@ -935,11 +941,6 @@ impl State {
                 }
                 true
             }
-            Msg::Launched(res) => {
-                self.note = Some(res);
-                self.refresh_instances();
-                true
-            }
         };
         let changed = self.check_trouble() | changed;
         let extra = self.log.len().saturating_sub(200);
@@ -979,13 +980,14 @@ impl State {
         self.next_poll = now + 1.0;
         self.refresh_instances();
         // Nothing else is asked of a simulator that does not answer.
-        if self.trouble.is_some() { return true; }
+        if self.trouble.is_some() { crate::manage::tick(self); return true; }
         if self.stream.is_none() {
             self.start_stream();
             // A covered app stays as it is: one picture will do.
             if self.dev.behind.is_none() || self.shot.is_none() { self.refresh_view(); }
         }
         crate::inspect::tick(self);
+        crate::manage::tick(self);
         true
     }
 

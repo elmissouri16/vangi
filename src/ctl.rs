@@ -58,6 +58,11 @@ pub trait Backend: Send + Sync {
     fn program(&self) -> Result<PathBuf, String> { Ok("apksim".into()) }
     /// Whether the instance's process still runs.
     fn running(&self, _: &Instance) -> bool { true }
+    /// Starts `apksim` with these arguments, the APK last. `failed` hears apksim's own message if it ends in
+    /// failure, then or later.
+    fn start(&self, args: &[String], _failed: Box<dyn FnOnce(String) + Send>) -> Result<String, String> { self.launch(args.last().map_or("", String::as_str)) }
+    /// The write lease that connections to this port are to use, or none.
+    fn hold(&self, _port: u16, _lease: Option<String>) {}
 }
 
 pub const INSTALL: &str = "brew install aglose/apksim/apksim";
@@ -98,6 +103,10 @@ struct Line {
     /// Connections kept open for the next command: apksim answers any number on one, and each new one costs
     /// it a thread.
     kept: Vec<Conn>,
+    /// The write lease this app holds there. It is a connection's own, so each new one has to name it.
+    lease: Option<String>,
+    /// How often the lease has changed: a connection made before then is not kept.
+    leases: u32,
     token: Option<Token>,
     trouble: Option<Trouble>,
     answered: Option<Instant>,
@@ -178,11 +187,20 @@ impl Live {
     /// A new connection that has given its token, if one is known.
     fn connect(&self, port: u16) -> Result<Conn, Fail> {
         let mut s = Self::dial(port)?;
-        let Some(token) = self.line(port, |l| l.token.clone()) else { return Ok(s) };
+        let Some(token) = self.line(port, |l| l.token.clone()) else { return self.lend(port, s) };
         token.present(s.get_mut())?;
-        if read_reply(&mut s, Instant::now() + READ_LIMIT)?.starts_with("ok") { return Ok(s); }
+        if read_reply(&mut s, Instant::now() + READ_LIMIT)?.starts_with("ok") { return self.lend(port, s); }
         self.line(port, |l| l.token = None);
         Err(Fail::Closed(false))
+    }
+
+    /// Puts a new connection under the write lease, if this app holds one. One that has run out is forgotten.
+    fn lend(&self, port: u16, mut s: Conn) -> Result<Conn, Fail> {
+        let Some(lease) = self.line(port, |l| l.lease.clone()) else { return Ok(s) };
+        if Self::exchange(&mut s, &[&format!("claim use {lease}")], READ_LIMIT)?[0] != "ok" {
+            self.line(port, |l| if l.lease.as_ref() == Some(&lease) { l.lease = None; });
+        }
+        Ok(s)
     }
 
     /// Finds the token of an instance that asked for one, and proves it. Never says what it is.
@@ -231,10 +249,10 @@ impl Live {
     /// The same over a kept connection, or a new one when none is kept or it had been closed since.
     fn converse(&self, port: u16, cmds: &[&str], limit: Duration) -> Result<Vec<String>, Fail> {
         if let Some(why) = self.still_locked(port) { return Err(Fail::Locked(why)); }
-        let kept = self.line(port, |l| l.kept.pop());
+        let (kept, leases) = self.line(port, |l| (l.kept.pop(), l.leases));
         if let Some(mut s) = kept {
             match Self::exchange(&mut s, cmds, limit) {
-                Ok(r) => { self.keep(port, s); return Ok(r); }
+                Ok(r) => { self.keep(port, s, leases); return Ok(r); }
                 // Closed while it was idle: on to a new one. (Or it died of this command, and there is none to be had.)
                 Err(Fail::Closed(false) | Fail::Locked(_)) => {}
                 Err(e) => return Err(e),
@@ -249,11 +267,11 @@ impl Live {
             }
             r => r?,
         };
-        self.keep(port, s);
+        self.keep(port, s, leases);
         Ok(r)
     }
 
-    fn keep(&self, port: u16, s: Conn) { self.line(port, |l| if l.kept.len() < KEEP { l.kept.push(s) }) }
+    fn keep(&self, port: u16, s: Conn, leases: u32) { self.line(port, |l| if l.kept.len() < KEEP && l.leases == leases { l.kept.push(s) }) }
 
     fn still_locked(&self, port: u16) -> Option<String> {
         self.line(port, |l| match (&l.trouble, l.locked) {
@@ -433,6 +451,17 @@ impl Backend for Live {
             .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
         reap(child);
         Ok(format!("launching {apk}"))
+    }
+
+    fn start(&self, args: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
+        let apk = args.last().map_or("", String::as_str);
+        if !Path::new(apk).is_file() { return Err(format!("no such file: {apk}")); }
+        crate::manage::launch::start(&self.program()?, args, failed)?;
+        Ok("Launching…".into())
+    }
+
+    fn hold(&self, port: u16, lease: Option<String>) {
+        self.line(port, |l| { l.kept.clear(); l.leases += 1; l.lease = lease; });
     }
 }
 

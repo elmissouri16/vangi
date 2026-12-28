@@ -97,29 +97,12 @@ fn sidebar(s: &State, t: Theme, dark: bool) -> El {
                 .child(col().grow(1.0).shrink().gap(2.0)
                     .child(text(i.apk.clone()).font(type_::TITLE).color(t.text).truncate())
                     .child(text(sub).font(type_::LABEL).color(t.text_secondary).truncate()))
+                .children(crate::manage::row_end(s, i, t, dark))
                 .on_press(move |s: &mut State| s.select(port)),
-        );
+        ).children(crate::manage::row_note(s, i, dark));
     }
     if s.instances.is_empty() {
         list = list.child(text("Nothing running").font(type_::BODY).color(t.text_secondary).px(10.0).py(6.0));
-    }
-
-    let chosen = s.apk.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-    let picker = row().key("apk").role("button").label(chosen.clone().unwrap_or_else(|| "Choose an APK".into())).focusable(true)
-        .w_full().h(34.0).px(10.0).gap(8.0).center_y().radius(radius::SM).fill(t.control_track).hover(t.hover).press(t.press)
-        .child(text(chosen.clone().unwrap_or_else(|| "Choose an APK…".into())).font(type_::BODY)
-            .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().truncate_middle())
-        .child(text("Browse").font(type_::LABEL).color(accent))
-        .on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(false, tx));
-    let go = el().key("launch").role("button").label("Launch").focusable(true).w_full().h(32.0).center().radius(radius::SM)
-        .fill(accent).press_scale(0.98)
-        .child(text("Launch").font(type_::TITLE).color(Color::WHITE))
-        // Nothing chosen yet: choose first, then launch it.
-        .on_press(|s: &mut State, tx: &mut Tx| if s.apk.is_some() { s.launch() } else { s.choose_apk(true, tx) });
-    let mut launch = col().w_full().gap(8.0).child(heading(t, "Launch an APK")).child(picker).child(go);
-    if let Some(note) = &s.note {
-        let (msg, color) = match note { Ok(m) => (m.as_str(), t.text_secondary), Err(e) => (e.as_str(), tok::accent(3, dark)) };
-        launch = launch.child(text(msg.to_owned()).key("note").font(type_::LABEL).color(color).wrap());
     }
 
     col().w(SIDEBAR).h_full().padding(16.0).gap(18.0).fill(t.card)
@@ -129,7 +112,7 @@ fn sidebar(s: &State, t: Theme, dark: bool) -> El {
         .child(col().w_full().gap(8.0).grow(1.0).shrink().min_h(0.0)
             .child(heading(t, &format!("Running · {}", s.instances.len())))
             .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0)))
-        .child(launch)
+        .child(crate::manage::launcher(s, t, dark))
 }
 
 // ── the screen ─────────────────────────────────────────────────────────────
@@ -298,18 +281,20 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
             .fill(if on { t.card } else { Color::TRANSPARENT })
             .hover(t.hover)
             .child(text(label).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); })
+            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); crate::manage::shown(s); })
     };
     let tabs = row().w_full().padding(3.0).gap(2.0).radius(radius::MD).fill(t.control_track)
         .child(tab("tab-device", "Device", Tab::Device))
+        .child(tab("tab-manage", "App", Tab::App))
         .child(tab("tab-inspect", "Inspector", Tab::Inspect))
         .child(tab("tab-log", "Log", Tab::Log));
-    let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs);
+    let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs).children(crate::manage::banner(s, t, dark));
     let body = if s.current().is_none() {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
             Tab::Device => ("pane-device", device(s, t, dark)),
+            Tab::App => ("pane-manage", crate::manage::view(s, t, dark)),
             Tab::Inspect => ("pane-inspect", crate::inspect::view(s, t, dark)),
             Tab::Log => ("pane-log", log(s, t)),
         };
@@ -450,6 +435,12 @@ fn device(s: &State, t: Theme, dark: bool) -> El {
         .child(group(t, "Permissions", permissions))
         .child(group(t, "Memory pressure", memory))
         .child(group(t, "Saved state", process))
+}
+
+pub(crate) fn kv(t: Theme, k: &str, v: &str) -> El {
+    row().w_full().gap(10.0)
+        .child(text(k.to_owned()).font(type_::LABEL).color(t.text_secondary).w(64.0))
+        .child(text(v.to_owned()).font(type_::BODY.mono()).color(t.text).shrink().grow(1.0).wrap())
 }
 
 fn log(s: &State, t: Theme) -> El {

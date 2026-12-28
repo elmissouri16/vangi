@@ -1,0 +1,115 @@
+//! Starting a simulator: its options as `apksim` takes them, and what apksim says when it fails.
+
+use std::process::{Command, Stdio};
+
+use rune::TextEdit;
+
+use crate::model::custom_size;
+
+/// What the next launch is given. `None` or empty: apksim's own default.
+#[derive(Default)]
+pub struct Options {
+    pub device: Option<&'static str>,
+    /// Another device or a size, typed.
+    pub other: TextEdit,
+    pub dark: Option<bool>,
+    pub locale: TextEdit,
+    /// `grant` or `deny`; the default is to ask.
+    pub permissions: Option<&'static str>,
+    /// Erase what the app stored before starting it. For one launch only.
+    pub fresh: bool,
+}
+
+/// `fr-FR` from `fr_fr`. apksim takes anything and quietly starts in en-US when it makes no sense of it.
+pub fn locale(typed: &str) -> Result<String, String> {
+    const HOW: &str = "Type a locale like fr-FR";
+    let parts: Vec<&str> = typed.trim().split(['-', '_']).collect();
+    let letters = |s: &str, n: std::ops::RangeInclusive<usize>| n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    let (language, rest) = parts.split_first().filter(|(l, _)| letters(l, 2..=3)).ok_or(HOW)?;
+    let mut out = language.to_lowercase();
+    let (script, region) = match rest {
+        [] => (None, None),
+        [s] if letters(s, 4..=4) => (Some(s), None),
+        [r] => (None, Some(r)),
+        [s, r] if letters(s, 4..=4) => (Some(s), Some(r)),
+        _ => return Err(HOW.into()),
+    };
+    if let Some(s) = script { out += &format!("-{}{}", s[..1].to_uppercase(), s[1..].to_lowercase()); }
+    if let Some(r) = region {
+        if !letters(r, 2..=2) && !(r.len() == 3 && r.bytes().all(|b| b.is_ascii_digit())) { return Err(HOW.into()); }
+        out += &format!("-{}", r.to_uppercase());
+    }
+    Ok(out)
+}
+
+impl Options {
+    /// The flags, or what is wrong with what was typed.
+    pub fn flags(&self) -> Result<Vec<String>, String> {
+        let mut out = vec![];
+        let mut add = |flag: &str, value: String| out.extend([flag.to_owned(), value]);
+        let other = self.other.text.trim();
+        if other.starts_with(|c: char| c.is_ascii_digit()) { add("--device", custom_size(other)?); }
+        else if !other.is_empty() {
+            if !other.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || other.starts_with('-') { return Err(format!("Not a device: {other}")); }
+            add("--device", other.to_lowercase());
+        }
+        else if let Some(d) = self.device { add("--device", d.into()); }
+        if let Some(dark) = self.dark { add("--appearance", if dark { "dark" } else { "light" }.into()); }
+        if !self.locale.text.trim().is_empty() { add("--locale", locale(&self.locale.text)?); }
+        if let Some(p) = self.permissions { add("--permissions", p.into()); }
+        if self.fresh { out.push("--fresh".into()); }
+        Ok(out)
+    }
+
+    /// What is set, for when the options are folded away.
+    pub fn summary(&self) -> String {
+        let mut set: Vec<String> = vec![];
+        let other = self.other.text.trim();
+        if !other.is_empty() { set.push(other.into()); } else if let Some(d) = self.device { set.push(d.into()); }
+        if let Some(dark) = self.dark { set.push(if dark { "dark" } else { "light" }.into()); }
+        if !self.locale.text.trim().is_empty() { set.push(self.locale.text.trim().into()); }
+        if let Some(p) = self.permissions { set.push(format!("{p} permissions")); }
+        if self.fresh { set.push("fresh data".into()); }
+        set.join(", ")
+    }
+}
+
+/// Runs `apksim ARGS` and calls `failed` with apksim's own words if it ends in failure, whenever that is: apksim lives
+/// as long as the simulator does.
+///
+/// It prints a line for every command it gets, so its output goes through `tail`, which keeps the last lines and hands
+/// them over at the end. A pipe straight to this process would break when the window closes, with the simulator still
+/// running; a file would grow without limit.
+pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+    let child = Command::new("/bin/sh").args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 60"#, "sh"]).arg(program).args(args)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
+    std::thread::spawn(move || {
+        let Ok(out) = child.wait_with_output() else { return };
+        if let Some(why) = why(&String::from_utf8_lossy(&out.stdout)) { failed(why); }
+    });
+    Ok(())
+}
+
+/// Why apksim ended, from the last lines it printed and its `status N`. `None`: it did not fail.
+pub fn why(output: &str) -> Option<String> {
+    let (said, status) = output.trim_end().rsplit_once("status ").map(|(a, b)| (a, b.trim()))?;
+    // 143: someone ended it with a plain `kill`.
+    if matches!(status, "0" | "143") { return None; }
+    if status == "127" { return Some("apksim was not found. Is it installed?".into()); }
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    let own = |l: &&str| l.strip_prefix("[apksim] ").map(str::to_owned);
+    // `[apksim] exit 1: the launch failed: REASON` is the last word when there is one.
+    let ended = lines.iter().rev().find_map(|l| Some(l.strip_prefix("[apksim] exit ")?.split_once(": ")?.1.to_owned()));
+    let thrown = || lines.iter().rev().find_map(|l| Some(l.strip_prefix("Exception in thread ")?.split_once("\" ")?.1.to_owned()));
+    let noise = |l: &str| l.is_empty() || l.starts_with([' ', '\t']) || l.ends_with(" ms") || l.starts_with("WARNING: ")
+        || ["[apksim] control ", "[apksim] known gaps", "[apksim] saved "].iter().any(|p| l.starts_with(p));
+    let last = || lines.iter().rev().find(|l| !noise(l)).map(|l| own(l).unwrap_or_else(|| (*l).to_owned()));
+    let mut why = ended.or_else(thrown).or_else(last).unwrap_or_else(|| format!("apksim ended with status {status}"));
+    // `java.io.FileNotFoundException: /a.apk (No such file or directory)`: the class says nothing to most people.
+    for p in ["the launch failed: ", "java.io.IOException: ", "java.io.FileNotFoundException: ", "java.lang.IllegalStateException: ", "[apksim] "] {
+        if let Some(rest) = why.strip_prefix(p) { why = rest.to_owned(); }
+    }
+    if why.chars().count() > 400 { why = why.chars().take(400).chain(['…']).collect(); }
+    Some(why)
+}

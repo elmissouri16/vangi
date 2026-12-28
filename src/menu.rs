@@ -17,6 +17,7 @@ fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut 
 fn show(s: &mut State, tab: Tab) {
     s.tab = tab;
     crate::inspect::sync(s);
+    crate::manage::shown(s);
 }
 
 fn items() -> Vec<MenuItem<State>> {
@@ -32,8 +33,9 @@ fn items() -> Vec<MenuItem<State>> {
         item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
         item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
         item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
-        item("Inspector", "View", "tab-2", "mod+2", |s, _| show(s, Tab::Inspect)),
-        item("Log", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Log)),
+        item("App", "View", "tab-2", "mod+2", |s, _| show(s, Tab::App)),
+        item("Inspector", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Inspect)),
+        item("Log", "View", "tab-4", "mod+4", |s, _| show(s, Tab::Log)),
     ]
 }
 

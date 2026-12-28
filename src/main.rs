@@ -10,6 +10,7 @@ mod ctl;
 mod feed;
 mod ffi;
 mod inspect;
+mod manage;
 mod menu;
 mod mock;
 mod model;
@@ -113,6 +114,26 @@ fn main() {
                 s.send("open apksim://inspect?cells=1000");
                 inspect::show(s, "c4998", "cell 99");
             }),
+            // Managing simulators: rows on their way out, a launch that failed, the App tab, and someone else in control.
+            ("manage-quit", |s| { mocked(s); manage::scene(s, "quit"); }),
+            ("manage-launch", |s| { mocked(s); manage::scene(s, "launch"); }),
+            ("manage-app", |s| { mocked(s); manage::scene(s, "app"); }),
+            ("manage-erase", |s| { mocked(s); manage::scene(s, "erase"); }),
+            ("manage-busy", |s| {
+                let mock = Arc::new(mock::Mock::new());
+                mocked(s);
+                mock.others(7400, true);
+                s.backend = mock;
+                s.refresh_view();
+            }),
+            ("manage-takeover", |s| {
+                let mock = Arc::new(mock::Mock::new());
+                mocked(s);
+                mock.others(7400, true);
+                s.backend = mock;
+                s.refresh_view();
+                manage::scene(s, "takeover");
+            }),
             ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
             // A simulator that hangs, one that wants a token, no apksim program, two fingers, a file over the window.
             ("trouble", |s| { mocked(s); s.trouble = Some(ctl::Trouble::Silent); }),
@@ -132,11 +153,13 @@ fn main() {
             let mut s = State::default();
             if std::env::var_os("APKSIM_UI_MOCK").is_some() {
                 s.backend = Arc::new(mock::Mock::new());
+            } else {
+                s.manage.folder = manage::recent::folder(); // read with the first tick, so never for a scene
             }
             s
         }, view::view)
     };
-    menu::install(rune::App::new(spec)).run();
+    menu::install(rune::App::new(spec)).on_close(|s, _| manage::closing(s)).on_quit(|s, _| manage::closing(s)).run();
 }
 
 #[cfg(test)]

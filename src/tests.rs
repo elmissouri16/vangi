@@ -48,7 +48,7 @@ fn a_chip_sends_its_command_and_reads_as_selected() {
     assert_eq!(rt.state.dev.dark, Some(false), "as the instance reports");
     tap(&mut rt, "app-dark");
     let sent = mock.sent();
-    assert_eq!(sent[sent.len() - 6..], ["ui tree since=13", "info", "network", "permission", "timezone", "skin"], "the screen is re-read after a command");
+    assert_eq!(sent[sent.len() - 7..], ["ui tree since=13", "info", "network", "permission", "timezone", "skin", "claim status"],"the screen is re-read after a command");
     assert!(mock.sent().contains(&"appearance dark".to_owned()));
     assert_eq!(rt.state.dev.dark, Some(true));
     assert_eq!(rt.state.log.last().map(|l| (l.cmd.as_str(), l.reply.is_ok())), Some(("appearance dark", true)));
@@ -794,7 +794,7 @@ fn the_controls_show_what_the_instance_is_set_to_from_the_start_and_after_a_chan
     rt.state.refresh_view();
     for _ in 0..3 { rt.frame(1.0 / 60.0); }
     let want = Dev { dark: Some(true), device: Some("400x800".into()), font: Some("1.15".into()), locale: Some("ja-JP".into()), behind: Some("lock".into()), net: Some("online".into()), wifi: Some(true), cell: Some(false),
-        size: Some((270, 585)), zone: Some("UTC".into()), stored: rt.state.dev.stored.clone(), ..Dev::default() };
+        size: Some((270, 585)), zone: Some("UTC".into()), stored: rt.state.dev.stored.clone(), lease: Some("free".into()), ..Dev::default() };
     assert_eq!(rt.state.dev, want);
     tap(&mut rt, "tab-device"); // the state was changed from outside the runtime: any event rebuilds the view
     assert!(rt.find("dev-other").is_some() && rt.find("font-other").is_some(), "values without a chip are named");
@@ -1679,7 +1679,8 @@ impl Real {
         let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
         let live = Arc::new(Live::new());
         let before: Vec<u32> = live.instances().iter().map(|i| i.pid).collect();
-        live.launch(&apk).expect("apksim starts");
+        let args = ["--control", "auto", &apk].map(str::to_owned);
+        live.start(&args, Box::new(|why| eprintln!("apksim: {why}"))).expect("apksim starts");
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(inst) = live.instances().into_iter().find(|i| !before.contains(&i.pid) && i.apk == apk.rsplit('/').next().unwrap()) {

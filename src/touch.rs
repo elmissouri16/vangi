@@ -56,9 +56,9 @@ impl State {
         Some((w as i32 - 1 - p.0, h as i32 - 1 - p.1))
     }
 
-    /// Both fingers go down, unless the screen is being picked from.
+    /// Both fingers go down, unless the screen is being picked from or another program is in control.
     fn two_down(&mut self, a: Point, b: Point) {
-        let Some(port) = self.selected.filter(|_| !self.pick_mode) else { return };
+        let Some(port) = self.selected.filter(|_| !self.pick_mode && !crate::manage::busy(self)) else { return };
         self.cancel_touch();
         (self.touch, self.second) = (Some((port, a)), Some(b));
         self.enqueue(port, format!("touch down {} {}", a.0, a.1), Kind::Down);

@@ -9,6 +9,33 @@ unsafe extern "C" { safe fn kill(pid: i32, sig: i32) -> i32; }
 /// Whether `pid` is a running process of this user. Signal 0 checks and sends nothing.
 pub fn alive(pid: u32) -> bool { i32::try_from(pid).is_ok_and(|p| p > 0 && kill(p, 0) == 0) }
 
+/// `struct flock`, whose fields stand in another order on Linux.
+#[repr(C)]
+#[cfg(target_os = "macos")]
+struct Flock { start: i64, len: i64, pid: i32, kind: i16, whence: i16 }
+#[repr(C)]
+#[cfg(not(target_os = "macos"))]
+struct Flock { kind: i16, whence: i16, start: i64, len: i64, pid: i32 }
+
+unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
+
+/// `fcntl` with a write lock on the whole file, the kind Java takes. `None` when it fails.
+fn write_lock(f: &std::fs::File, cmd: i32) -> Option<Flock> {
+    use std::os::fd::AsRawFd;
+    let mut l = Flock { start: 0, len: 0, pid: 0, kind: if cfg!(target_os = "macos") { 3 } else { 1 }, whence: 0 };
+    // SAFETY: the descriptor is open while `f` is borrowed; both commands used here take a `struct flock *`, valid for the call.
+    (unsafe { fcntl(f.as_raw_fd(), cmd, &raw mut l) } == 0).then_some(l)
+}
+
+/// The process that has this file locked. Asks only: takes no lock itself.
+pub fn lock_holder(f: &std::fs::File) -> Option<u32> {
+    let l = write_lock(f, if cfg!(target_os = "macos") { 7 } else { 5 })?; // F_GETLK
+    u32::try_from(l.pid).ok().filter(|p| *p > 0 && l.kind != 2) // F_UNLCK: nobody
+}
+
+/// Locks a file open for writing, until any handle this process has on it is closed. False: someone else has it.
+pub fn lock(f: &std::fs::File) -> bool { write_lock(f, if cfg!(target_os = "macos") { 8 } else { 6 }).is_some() } // F_SETLK
+
 #[cfg(target_os = "macos")]
 pub use mac::watch;
 

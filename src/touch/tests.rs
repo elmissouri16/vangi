@@ -42,6 +42,18 @@ fn pinching_together_starts_wide_and_a_cancelled_one_is_cancelled() {
 }
 
 #[test]
+fn with_another_program_in_control_no_fingers_go_down() {
+    let (mut rt, mock) = app();
+    mock.others(7400, true);
+    rt.state.refresh_view();
+    assert!(crate::manage::busy(&rt.state));
+    let at = over(&rt, 270.0, 585.0);
+    pinch(&mut rt, at, &[0.1, 0.1], false);
+    rt.state.press_two((100.0, 200.0), (270.0, 585.0));
+    assert!(touches(&mock).is_empty() && rt.state.touch.is_none() && rt.state.second.is_none(), "{:?}", touches(&mock));
+}
+
+#[test]
 fn ctrl_and_the_wheel_is_no_pinch_since_nothing_says_when_it_ends() {
     let (mut rt, mock) = app();
     let at = over(&rt, 270.0, 585.0);
