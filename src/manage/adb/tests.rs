@@ -281,3 +281,72 @@ fn real_manage_adb_relaunch() {
     wait(&mut s, "its address and look", &|s| s.manage.adb.look.as_ref().is_some_and(|l| l.serial.is_some()) && s.dev.dark == Some(true));
     assert_eq!(new.device, "tablet");
 }
+
+/// `flutter run` on a simulator that this app shows and has connected: installed, tapped, hot reloaded, restarted and
+/// quit. `APKSIM_UI_REAL_FLUTTER` is a project fresh from `flutter create`, `APKSIM_UI_REAL_APK` a debug build of it.
+#[test]
+#[ignore = "needs apksim and Flutter installed, a project in APKSIM_UI_REAL_FLUTTER and its debug build in APKSIM_UI_REAL_APK"]
+fn real_flutter_run() {
+    let Some(project) = std::env::var_os("APKSIM_UI_REAL_FLUTTER").map(PathBuf::from) else { return println!("skipped: no project given") };
+    let real = Real::launch_with(&["--adb", "auto"]);
+    let mut s = real.state();
+    s.tab = Tab::App;
+    s.auto = true;
+    let (t0, port, apk) = (Instant::now(), real.inst.port, real.inst.apk.clone());
+    let mut last = String::new();
+    let mut wait = |s: &mut State, what: &str, limit: u64, done: &mut dyn FnMut(&State) -> bool| {
+        let from = Instant::now();
+        while !done(s) {
+            assert!(from.elapsed() < Duration::from_secs(limit), "never happened: {what}: {last}");
+            // The window's own timer: it finds the new process and opens the stream again.
+            s.tick(t0.elapsed().as_secs_f64());
+            std::thread::sleep(Duration::from_millis(20));
+            s.drain();
+            assert!(s.selected == Some(port) && s.name(port) == apk, "it left its place while: {what}");
+            let now = format!("live={} shot={:?} dev={:?}/{:?} trouble={:?} note={:?} closed={} adb={:?} err={:?}", s.stream.as_ref().is_some_and(|x| x.live), s.shot.as_ref().map(|x| (x.1, x.2)), s.dev.device, s.dev.behind,
+                s.trouble.as_ref().map(|t| t.title()), s.note, s.dev.closed, s.manage.adb.look.as_ref().map(|l| &l.listed), s.manage.adb.error);
+            if now != last { println!("[{:5.1}] {now}", t0.elapsed().as_secs_f32()); last = now; }
+        }
+        println!("[{:5.1}] {what}", t0.elapsed().as_secs_f32());
+    };
+    wait(&mut s, "an address", 15, &mut |s| s.manage.adb.look.as_ref().is_some_and(|x| x.serial.is_some()));
+    set(&mut s, true);
+    wait(&mut s, "connected and drawn", 15, &mut |s| s.manage.adb.look.as_ref().is_some_and(|x| x.listed == Listed::As("device".into())) && s.shot.is_some());
+    let name = s.manage.adb.look.as_ref().unwrap().serial.clone().unwrap();
+    let dir = crate::tests::scratch("flutter");
+    let (pid, log) = (dir.join("pid"), dir.join("log"));
+    let out = std::fs::File::create(&log).unwrap();
+    let mut flutter = Command::new("flutter").args(["--suppress-analytics", "run", "--no-pub", "-d", &name, "--pid-file"]).arg(&pid).current_dir(&project)
+        .stdin(Stdio::null()).stdout(out.try_clone().unwrap()).stderr(out).spawn().unwrap();
+    let said = || std::fs::read_to_string(&log).unwrap_or_default();
+    let (live, main) = (real.live.clone(), project.join("lib/main.dart"));
+    let source = std::fs::read_to_string(&main).unwrap();
+    let count = || live.command(port, "nodes").ok().and_then(|n| n.split("desc=\"").filter_map(|w| w.split('"').next()?.parse::<u32>().ok()).next());
+    let signal = |sig: &str| assert!(Command::new("kill").args([sig, std::fs::read_to_string(&pid).unwrap().trim()]).status().unwrap().success());
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait(&mut s, "flutter is attached", 100, &mut |_| { let l = said(); assert!(!l.contains("rror:"), "{l}"); l.contains("Dart VM Service on") });
+        wait(&mut s, "the new build is drawn", 10, &mut |_| count() == Some(0));
+        for n in 1..=3 { s.input("touch down 734 1646".into()); s.input("touch up 734 1646".into()); wait(&mut s, "a tap", 5, &mut |_| count() == Some(n)); }
+        std::fs::write(&main, source.replace("You have pushed", "RELOADED")).unwrap();
+        signal("-USR1");
+        wait(&mut s, "reloaded", 15, &mut |_| live.command(port, "nodes").is_ok_and(|n| n.contains("RELOADED")));
+        assert_eq!(count(), Some(3), "a reload keeps the state");
+        signal("-USR2");
+        wait(&mut s, "restarted", 15, &mut |_| count() == Some(0));
+        signal("-TERM");
+        wait(&mut s, "flutter has gone", 15, &mut |_| flutter.try_wait().unwrap().is_some());
+        // As `q` does it.
+        let from = Instant::now();
+        assert!(Command::new("adb").args(["-s", &name, "shell", "am force-stop dev.probe.demo"]).status().unwrap().success());
+        println!("force-stop took {:?}", from.elapsed());
+        wait(&mut s, "closed", 10, &mut |s| s.dev.closed);
+        s.send("restart");
+        wait(&mut s, "open again", 10, &mut |s| s.dev.empty.is_none() && count() == Some(0) && s.stream.as_ref().is_some_and(|x| x.live));
+    }));
+    std::fs::write(&main, &source).unwrap();
+    flutter.kill().ok();
+    flutter.wait().ok();
+    disconnect(s.manage.adb.server, &name).unwrap();
+    println!("{}", said());
+    if let Err(e) = res { std::panic::resume_unwind(e); }
+}

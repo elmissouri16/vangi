@@ -178,6 +178,8 @@ fn main() {
             ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
             // A simulator that hangs, one that wants a token, no apksim program, two fingers, a file over the window.
             ("trouble", |s| { mocked(s); s.trouble = Some(ctl::Trouble::Silent); }),
+            // `flutter run` has quit, and the app with it.
+            ("closed", |s| { mocked(s); s.dev.closed = true; }),
             ("locked", |s| {
                 mocked(s);
                 s.trouble = Some(ctl::Trouble::Locked(format!("It wants a control token. Start this app with {} set to its token file.", token::VAR)));

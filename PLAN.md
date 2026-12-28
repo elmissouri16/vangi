@@ -19,7 +19,7 @@ recorded under "Findings" below, not assumed.
 | 4. Managing instances | done |
 | 5. Testing and debugging | done |
 | 6. Shipping | done except signing for other Macs |
-| adb | done; not tried with Android Studio or Flutter |
+| adb | done; works with `flutter run`; not tried with Android Studio |
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
 
@@ -141,7 +141,7 @@ Findings from this phase:
 
 - [x] Search with match stepping, composable names, recomposition counts, details of the picked element, and only the rows in
       sight are built (tried with 4000 nodes).
-- [ ] Not tried on a real release build, an app without Compose, or Flutter.
+- [ ] Not tried on a real release build or an app without Compose. A Flutter app shows its semantics only, not its widgets.
 
 28. `testTag` and `desc` are inside `semantics`. Trees deeper than about 60 levels go past serde_json's usual limit.
 29. `calls` comes only when it changed. Bare `ui` is a safe read. Without Compose, `ui names` first says off, then unavailable.
@@ -225,6 +225,11 @@ here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the firs
 59. apksim opens `.apks`, `.xapk` and `.apkm` itself, but not a game's `.obb`, and `apksim compat` refuses them. The emulator gets the parts
     chosen here (`src/emulator/parts.rs`), in one `cmd package` session. The choice agrees with bundletool's own on 17 devices.
 60. A session that fails stays on the device until `install-abandon`.
+61. `adb install`, `flutter run` and `am force-stop` end the app's process and start another on the same ports 0.04 to 0.8 s later. Until
+    then its folder and `control.port` stay, as after a crash; one that quits removes them itself. So a dead one is listed for up to 4 s.
+62. Quitting `flutter run` leaves the simulator running with `activity=none` and a black screen, which `restart` opens again. A starting app
+    says `none` too, so it counts as closed only after 3 s.
+63. Flutter's screen is one `FlutterView` with `virtual` nodes from its accessibility labels.
 
 ## Findings
 

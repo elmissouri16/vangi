@@ -181,11 +181,20 @@ impl From<std::io::Error> for Fail {
     }
 }
 
+/// An instance while it may only be between two processes, and the first one it had, which gives its place in the list.
+struct Seen { inst: Instance, first: u32, gone: Option<Instant> }
+
+/// `adb install`, `flutter run` and `am force-stop` end the app's process, and another goes on with its port. Until
+/// then its folder stays, as it does after a crash; one that quits takes it away. It was up to 0.8 s, on a busy Mac.
+const RETURNS: Duration = Duration::from_secs(4);
+
 pub struct Live {
     state: PathBuf,
     lines: Mutex<HashMap<u16, Line>>,
     /// The APK's name last seen on each port: see `named`.
     names: Mutex<HashMap<u16, String>>,
+    /// The instances of the last look, by port.
+    seen: Mutex<HashMap<u16, Seen>>,
     /// Held while looking for a token, so that several reads at once do it once.
     learning: Mutex<()>,
     program: Mutex<Option<PathBuf>>,
@@ -193,12 +202,14 @@ pub struct Live {
 
 impl Live {
     pub fn new() -> Self { Self::at(state_dir()) }
-    pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), names: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
+    pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), names: Mutex::default(), seen: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
 
     /// What to call the APK at `path`. After `adb install` the instance runs a copy of the new build,
     /// `cache/updates/<id>/base.apk`, on the port it had: it keeps the name it had too.
     fn named(&self, port: u16, path: &str) -> String {
         let mut names = self.names.lock().unwrap();
+        // The port may be there before the rest.
+        if path.is_empty() { return names.get(&port).cloned().unwrap_or_else(|| "?".into()); }
         if path.contains("/cache/updates/") { return names.get(&port).cloned().unwrap_or_else(|| "installed over adb".into()); }
         let name = path.rsplit('/').next().filter(|a| !a.is_empty()).unwrap_or("?").to_owned();
         names.insert(port, name.clone());
@@ -390,7 +401,19 @@ impl Backend for Live {
             drop(lines);
             Some(Instance { pid, port, apk, device, owner: get("owner"), dir: e.path(), emulated: false })
         }).collect();
-        found.sort_by_key(|i| i.pid);
+        let mut seen = self.seen.lock().unwrap();
+        for i in &found {
+            let s = seen.entry(i.port).or_insert_with(|| Seen { inst: i.clone(), first: i.pid, gone: None });
+            (s.inst, s.gone) = (i.clone(), None);
+        }
+        seen.retain(|port, s| found.iter().any(|i| i.port == *port) || {
+            let left = std::fs::read_to_string(s.inst.dir.join("control.port")).is_ok_and(|p| p.trim() == port.to_string());
+            let returns = left && !crate::ffi::alive(s.inst.pid) && s.gone.get_or_insert_with(Instant::now).elapsed() < RETURNS;
+            if returns { found.push(s.inst.clone()); }
+            returns
+        });
+        found.sort_by_key(|i| seen[&i.port].first);
+        drop(seen);
         self.lines.lock().unwrap().retain(|port, _| found.iter().any(|i| i.port == *port));
         found
     }
@@ -451,7 +474,11 @@ impl Backend for Live {
             .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))
     }
 
-    fn trouble(&self, port: u16) -> Option<Trouble> { self.lines.lock().unwrap().get(&port)?.trouble.clone() }
+    fn trouble(&self, port: u16) -> Option<Trouble> {
+        let lines = self.lines.lock().unwrap();
+        // Without its process it is on its way out, or between two of them (`RETURNS`).
+        lines.get(&port).filter(|l| l.pid == 0 || crate::ffi::alive(l.pid))?.trouble.clone()
+    }
 
     fn program(&self) -> Result<PathBuf, String> {
         let mut known = self.program.lock().unwrap();

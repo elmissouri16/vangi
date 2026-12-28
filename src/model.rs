@@ -158,6 +158,10 @@ pub struct Dev {
     pub locale: Option<String>,
     /// What is in front of the app: `lock` or `home`.
     pub behind: Option<String>,
+    /// Since when nothing of the app is open. While it starts, that is so too.
+    pub empty: Option<Instant>,
+    /// It has been so for longer than a start takes: someone has closed the app.
+    pub closed: bool,
     pub anim: Option<String>,
     /// The network conditions: `online`, `offline`, `3g`, `latency 500`, ...
     pub net: Option<String>,
@@ -187,6 +191,9 @@ pub struct Dev {
     pub lease: Option<String>,
 }
 
+/// An app with nothing open for this long is not starting any more.
+const CLOSED: Duration = Duration::from_secs(3);
+
 /// `network` with both radios off: `network online` does not undo that.
 pub const NO_RADIO: &str = "Wi-Fi and mobile data are off";
 
@@ -195,8 +202,12 @@ impl Dev {
     pub(crate) fn over(self, old: &Dev) -> Dev {
         // apksim counts the bare `timezone` as a write, and refuses it while another program is in control.
         let zone = self.zone.or_else(|| old.zone.clone().filter(|_| self.lease.as_deref() == Some("busy")));
-        Dev { anim: old.anim.clone(), rebuilt: old.rebuilt.clone(), memory: old.memory.clone(), zone, ..self }
+        let empty = self.empty.map(|now| old.empty.unwrap_or(now));
+        Dev { anim: old.anim.clone(), rebuilt: old.rebuilt.clone(), memory: old.memory.clone(), zone, empty, closed: empty.is_some_and(|t| t.elapsed() >= CLOSED), ..self }
     }
+
+    /// Whether the app draws nothing now, not even for a new watcher.
+    pub(crate) fn still(&self) -> bool { self.behind.is_some() || self.closed }
 
     /// `network` answers `network: live, 3g (rtt 300 ms, ...); ...; wifi on, ...; mobile data off`, or
     /// `network: off (no --network option); ...` until conditions are first set.
@@ -236,6 +247,7 @@ pub fn parse_info(raw: &str) -> Option<Dev> {
         // An app can be given several, best first.
         locale: get("locales").and_then(|l| l.split(',').next().map(str::to_owned)),
         behind: get("behind").filter(|b| b != "none"),
+        empty: (get("activity").as_deref() == Some("none")).then(Instant::now),
         ..Dev::default()
     })
 }
@@ -569,8 +581,7 @@ impl State {
 
     /// Opens the selected instance's frame stream, unless it is open or answers must come inline.
     fn start_stream(&mut self) {
-        // Behind the lock or home screen an instance draws nothing, not even for a new watcher.
-        if self.sync || !self.watched || self.stream.is_some() || self.dev.behind.is_some() || self.trouble.is_some() || self.now < self.stream_retry { return; }
+        if self.sync || !self.watched || self.stream.is_some() || self.dev.still() || self.trouble.is_some() || self.now < self.stream_retry { return; }
         let Some(inst) = self.current().cloned() else { return };
         self.stream = Some(self.open_stream(&inst));
     }
@@ -900,10 +911,17 @@ impl State {
             Msg::Instances(list, info) => {
                 let mut changed = list != self.instances;
                 let others = changed;
-                // Another instance on a port that was in use: nothing known of the last one holds.
+                // Another instance on a port that was in use: nothing known of the last one holds. If it is the same app,
+                // in a new process, its picture stays up until there is a new one.
+                let same = |p: u16, old: &[Instance]| old.iter().any(|o| o.port == p && list.iter().any(|n| n.port == p && n.apk == o.apk));
                 let reused: Vec<u16> = self.instances.iter().filter(|o| list.iter().any(|n| n.port == o.port && n.pid != o.pid)).map(|o| o.port).collect();
                 let again = self.selected.filter(|p| reused.contains(p));
-                for p in reused { self.stash.remove(&p); self.presets.remove(&p); self.stream_told.remove(&p); self.queues.remove(&p); }
+                let shot = again.filter(|p| same(*p, &self.instances)).and_then(|_| self.shot.take());
+                for p in reused {
+                    let shot = self.stash.remove(&p).filter(|_| same(p, &self.instances)).and_then(|k| k.shot);
+                    if shot.is_some() { self.stash.insert(p, Kept { shot, ..Kept::default() }); }
+                    self.presets.remove(&p); self.stream_told.remove(&p); self.queues.remove(&p);
+                }
                 if changed {
                     self.instances = list;
                     let live: HashSet<u16> = self.instances.iter().map(|i| i.port).collect();
@@ -915,7 +933,7 @@ impl State {
                     self.detached.retain(&live);
                     self.number();
                 }
-                if let Some(p) = again { self.drop_selected(); self.switched(); self.select(p); }
+                if let Some(p) = again { self.drop_selected(); self.switched(); self.select(p); if self.shot.is_none() { self.shot = shot; } }
                 if self.instances.is_empty() {
                     let why = self.backend.program().err();
                     changed |= why != self.no_program;
@@ -1006,17 +1024,17 @@ impl State {
                     let retry = self.now + STREAM_RETRY_SECS;
                     let Some((port, k)) = self.kept_of(&link) else { return false };
                     k.stream = None;
-                    if !why.is_empty() { k.retry = if k.dev.behind.is_some() { 0.0 } else { retry }; }
-                    let locked = k.dev.behind.is_some();
+                    let quiet = k.dev.still() || k.dev.empty.is_some();
+                    if !why.is_empty() { k.retry = if quiet { 0.0 } else { retry }; }
                     if why.is_empty() { self.refresh_instances(); return false; }
-                    return !locked && self.stream_failed(port, why);
+                    return !quiet && self.stream_failed(port, why);
                 }
                 self.stream = None;
                 // It has quit: the list says so.
                 if why.is_empty() { self.refresh_instances(); return false; }
                 self.stream_retry = self.now + STREAM_RETRY_SECS;
-                // Locked before the first frame came: no failure. It is opened again when the app is back.
-                if self.dev.behind.is_some() { self.stream_retry = 0.0; self.refresh_view(); return false; }
+                // Locked or closed before the first frame came: no failure. It is opened again when the app is back.
+                if self.dev.still() || self.dev.empty.is_some() { self.stream_retry = 0.0; self.refresh_view(); return false; }
                 let told = self.selected.is_some_and(|p| self.stream_failed(p, why));
                 self.refresh_view();
                 told
@@ -1112,7 +1130,7 @@ impl State {
             self.start_stream();
             // A covered app stays as it is: one picture will do.
             let shown = self.watched || self.on_show(Tab::Inspect);
-            if shown && (self.dev.behind.is_none() || self.shot.is_none()) { self.refresh_view(); }
+            if shown && (!self.dev.still() || self.shot.is_none()) { self.refresh_view(); }
         }
         crate::inspect::tick(self);
         crate::manage::tick(self);

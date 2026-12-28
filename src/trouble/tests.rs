@@ -125,6 +125,31 @@ fn another_instance_on_the_same_port_starts_from_nothing() {
     second.wait().ok();
 }
 
+/// As `adb install` and `flutter run` do it.
+#[test]
+fn one_between_two_processes_is_no_trouble_and_leaves_nothing_in_the_log() {
+    let state = scratch("between");
+    let (mut first, mut second) = (sleeper(), sleeper());
+    let fake = Fake::start(&state, first.id(), None);
+    let mut s = window(&state);
+    run(&mut s, "a first picture", ready);
+    // The fake one has no frames to stream, which is said once for each process.
+    let faults = |s: &State| s.log.iter().filter(|l| l.reply.is_err() && l.cmd != "frames").map(|l| l.cmd.clone()).collect::<Vec<_>>();
+    first.kill().ok();
+    first.wait().ok();
+    fake.is(CLOSE);
+    let until = Instant::now() + Duration::from_millis(2500);
+    run(&mut s, "looks meanwhile", |s| { assert!(s.trouble.is_none() && s.shot.is_some() && s.selected == Some(fake.port)); Instant::now() > until });
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    fake.is(FINE);
+    let pid = second.id();
+    std::fs::rename(state.join("tmp").join(first.id().to_string()), state.join("tmp").join(pid.to_string())).unwrap();
+    run(&mut s, "the new one is shown", |s| { assert!(s.shot.is_some()); s.instances.first().is_some_and(|i| i.pid == pid) && ready(s) });
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    second.kill().ok();
+    second.wait().ok();
+}
+
 /// A real instance, stopped and let go on, then killed: its cover, its recovery and its end.
 #[test]
 #[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]

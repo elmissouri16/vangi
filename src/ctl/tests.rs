@@ -239,3 +239,41 @@ fn an_app_installed_over_adb_keeps_its_name() {
     assert_eq!(name(&live), "shop.apk");
     assert_eq!(name(&Live::at(state)), "installed over adb", "seen only after the install");
 }
+
+/// `adb install` and `flutter run` end the app's process and start another on the same port.
+#[test]
+fn one_between_two_processes_keeps_its_place() {
+    let state = crate::tests::scratch("returns");
+    let mut runs: Vec<_> = (0..4).map(|_| Command::new("sleep").arg("60").spawn().unwrap()).collect();
+    runs.sort_by_key(|c| c.id());
+    let dir = |pid: u32| state.join("tmp").join(pid.to_string());
+    let put = |pid: u32, port: u16, apk: &str| {
+        std::fs::create_dir_all(dir(pid)).unwrap();
+        std::fs::write(dir(pid).join("launch.info"), format!("apk={apk}\ndevice=phone\n")).unwrap();
+        std::fs::write(dir(pid).join("control.port"), port.to_string()).unwrap();
+    };
+    let live = Live::at(state.clone());
+    let list = || live.instances().iter().map(|i| (i.pid, i.port, i.apk.clone())).collect::<Vec<_>>();
+    let pids: Vec<u32> = runs.iter().map(|c| c.id()).collect();
+    let end = |n: usize, runs: &mut Vec<std::process::Child>| { runs[n].kill().unwrap(); runs[n].wait().unwrap(); };
+    put(pids[0], 7500, "/x/a.apk");
+    put(pids[1], 7501, "/x/b.apk");
+    let both = [(pids[0], 7500, "a.apk".to_owned()), (pids[1], 7501, "b.apk".to_owned())];
+    assert_eq!(list(), both);
+    end(0, &mut runs);
+    assert_eq!(list(), both, "its folder is still there");
+    assert!(live.trouble(7500).is_none());
+    // The next one, first without its name.
+    put(pids[2], 7500, "");
+    assert_eq!(list()[0], (pids[2], 7500, "a.apk".to_owned()), "in the same place, not after the others");
+    put(pids[2], 7500, "/s/cache/updates/1a/base.apk");
+    assert_eq!(list().iter().map(|x| x.2.as_str()).collect::<Vec<_>>(), ["a.apk", "b.apk"]);
+    // One that quits takes its folder away, and one that does not come back is dropped after a while.
+    std::fs::remove_dir_all(dir(pids[1])).unwrap();
+    assert_eq!(list().len(), 1);
+    end(2, &mut runs);
+    assert_eq!(list().len(), 1);
+    live.seen.lock().unwrap().get_mut(&7500).unwrap().gone = Instant::now().checked_sub(RETURNS);
+    assert!(list().is_empty());
+    for c in &mut runs { c.kill().ok(); c.wait().ok(); }
+}

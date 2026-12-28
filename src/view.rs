@@ -334,6 +334,14 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
             .child(text(if locked { "Click to unlock" } else { "Click to return to the app" }).font(type_::LABEL).color(Color::WHITE.alpha(0.7)))
             .on_press(move |s: &mut State| { s.select(port); s.send(if locked { "unlock" } else { "resume" }); }));
     }
+    // What `flutter run` leaves when it quits, and `am force-stop`: a black screen.
+    else if dev.closed {
+        screen = screen.child(col().key("closed").role("button").label("The app is closed").focusable(true).absolute(0.0, 0.0).size(fw, fh)
+            .center().gap(6.0).fill(Color::BLACK.alpha(0.82))
+            .child(text("The app is closed").font(type_::TITLE.lh(20.0)).color(Color::WHITE))
+            .child(text("Click to open it").font(type_::LABEL).color(Color::WHITE.alpha(0.7)))
+            .on_press(move |s: &mut State| { s.select(port); s.send("restart"); }));
+    }
     // A headless apksim shows nothing of a permission request: the app just waits.
     else if !dev.waiting.is_empty() {
         let answer = |key: &'static str, label: &'static str, cmd: &'static str, fill: Color, ink: Color| el().key(key).role("button").label(label)

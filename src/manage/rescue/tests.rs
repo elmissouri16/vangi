@@ -240,8 +240,14 @@ fn real_rescue_starts_apps_that_fail_the_first_time() {
             } else { assert!(s.manage.trials.is_empty(), "the kept fix worked at once"); }
             let i = s.instances.iter().find(|i| i.pid == pid).unwrap().clone();
             adb::end(&*s.backend.clone(), &i).unwrap();
-            s.refresh_instances();
-            until(&mut s, "it is gone", |s| s.instances.is_empty());
+            // Its folder goes a moment after its process, so one look may be too early: the window looks every second.
+            let end = Instant::now() + Duration::from_secs(5);
+            while !s.instances.is_empty() {
+                assert!(Instant::now() < end, "it is still listed");
+                s.refresh_instances();
+                std::thread::sleep(Duration::from_millis(50));
+                s.drain();
+            }
         }
         // The one that crashed had let go of its data: the second did not open another slot.
         let slots: Vec<_> = fs::read_dir(home.join(format!("cache/data/t.fix.{}", file.trim_end_matches(".apk")))).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with("instance")).collect();

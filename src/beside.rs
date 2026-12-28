@@ -107,7 +107,7 @@ impl State {
         for p in others {
             let now = self.now;
             let k = self.stash.entry(p).or_default();
-            if self.sync || !seen.contains(&p) || k.stream.is_some() || k.dev.behind.is_some() || k.trouble.is_some() || now < k.retry { continue; }
+            if self.sync || !seen.contains(&p) || k.stream.is_some() || k.dev.still() || k.trouble.is_some() || now < k.retry { continue; }
             let Some(i) = self.instances.iter().find(|i| i.port == p).cloned() else { continue };
             let stream = self.open_stream(&i);
             if let Some(k) = self.stash.get_mut(&p) { k.stream = Some(stream); }
@@ -122,7 +122,7 @@ impl State {
             let k = self.stash.entry(i.port).or_default();
             if std::mem::replace(&mut k.looking, true) { continue; }
             let stuck = k.trouble.is_some();
-            let shoot = k.stream.is_none() && !stuck && (k.dev.behind.is_none() || k.shot.is_none());
+            let shoot = k.stream.is_none() && !stuck && (!k.dev.still() || k.shot.is_none());
             self.post(move |b| {
                 let dev = if stuck && b.command(i.port, "info").is_err() { None } else { read_info(b, i.port) };
                 Msg::Beside(i.port, dev, shoot.then(|| b.screenshot(&i)))

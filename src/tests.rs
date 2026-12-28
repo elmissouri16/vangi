@@ -853,6 +853,40 @@ fn a_locked_app_is_covered_and_a_click_unlocks_it_without_touching_the_app() {
     assert!(mock.sent().contains(&"resume".to_owned()));
 }
 
+#[test]
+fn a_closed_app_is_covered_and_a_click_opens_it() {
+    let info = "width=822 height=1782 density=2.0 rotation=0 round=false night=false fontScale=1.0 locales=en-US api=37 package=dev.probe.demo activity=none behind=none kind=phone name=phone";
+    let first = parse_info(info).unwrap().over(&Dev::default());
+    assert!(first.empty.is_some() && !first.closed && !first.still(), "it may only be starting");
+    let long = Dev { empty: Instant::now().checked_sub(Duration::from_secs(4)), ..first.clone() };
+    let closed = parse_info(info).unwrap().over(&long);
+    assert!(closed.closed && closed.still() && closed.empty == long.empty);
+    let open = parse_info(&info.replace("activity=none", "activity=dev.probe.demo.MainActivity")).unwrap().over(&closed);
+    assert!(open.empty.is_none() && !open.closed);
+
+    let (mut rt, mock) = app();
+    assert!(rt.find("closed").is_none());
+    rt.update(|s, _| (s.dev.empty, s.dev.closed) = (long.empty, true));
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "closed");
+    assert!(mock.sent().contains(&"restart".to_owned()) && touches(&mock).is_empty(), "{:?}", mock.sent());
+}
+
+#[test]
+fn the_picture_stays_while_the_same_app_starts_in_a_new_process() {
+    let (mut rt, _) = app();
+    let port = rt.state.selected.unwrap();
+    rt.state.sync = false; // nothing answers from here on
+    let next = |s: &State, apk: Option<&str>| s.instances.iter().cloned().map(|mut i| { if i.port == port { i.pid += 1000; if let Some(a) = apk { i.apk = a.into(); } } i }).collect::<Vec<_>>();
+    assert!(rt.state.shot.is_some());
+    let list = next(&rt.state, None);
+    rt.state.apply(crate::model::Msg::Instances(list, None));
+    assert!(rt.state.shot.is_some() && rt.state.selected == Some(port) && rt.state.dev == Dev::default());
+    let list = next(&rt.state, Some("other.apk"));
+    rt.state.apply(crate::model::Msg::Instances(list, None));
+    assert!(rt.state.shot.is_none() && rt.state.selected == Some(port), "another app has another screen");
+}
+
 // ── network, permissions, process death ────────────────────────────────────
 
 #[test]

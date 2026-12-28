@@ -137,7 +137,12 @@ Accented letters are typed as keys. Other scripts and emoji go through the phone
 
 Simulators launched here can be reached with adb. **Connect** in the App tab adds one to `adb devices` as `localhost:PORT`;
 launched **As emulator**, it lists itself. One started without adb has to be relaunched with it, which the App tab does.
-Android Studio and Flutter have not been tried, and debuggers cannot attach.
+
+**Flutter:** once connected, `flutter run -d localhost:PORT` installs the app and starts it, and hot reload and hot restart work.
+The phone keeps its place and its last picture while the new build starts. Quitting `flutter run` closes the app; click the phone to open it
+again. Tried with a fresh project's debug build on Flutter 3.50 and apksim 0.109.0, without breakpoints or profile and release builds.
+
+Android Studio has not been tried, and Java debuggers cannot attach.
 
 ## Control tokens
 
@@ -158,6 +163,9 @@ The emulator checks install and erase apps, so they take only the running device
 `real_emulator_turns_copies_and_is_set` is run by itself, with an app in front that has a plain Android text field (`EditText`): the
 sample app's own search field loses letters typed right after a paste. `real_emulator_opens_apps_in_parts` and
 `real_manage_opens_apps_in_parts` need `APKSIM_UI_REAL_PARTS`, a folder with the files that the first of them lists.
+
+`real_flutter_run` needs `APKSIM_UI_REAL_FLUTTER`, a project fresh from `flutter create`, here with `dev.probe.demo` as its application id,
+and its debug build as `APKSIM_UI_REAL_APK`. It runs by itself.
 
 The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

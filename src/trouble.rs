@@ -50,6 +50,8 @@ impl State {
     /// Logs a failure nobody asked for by name, unless the cover over the screen says it already or the log does.
     pub(crate) fn fault(&mut self, port: Option<u16>, cmd: &str, why: String) -> bool {
         if port.is_some_and(|p| self.backend.trouble(p).is_some()) { return false; }
+        // Without its process it has quit, or `adb install` is starting it anew.
+        if self.instances.iter().any(|i| Some(i.port) == port && !self.backend.running(i)) { return false; }
         let reply = Err(why);
         if self.log.iter().rev().find(|l| l.cmd == cmd).is_some_and(|l| l.reply == reply) { return false; }
         self.log.push(LogLine { cmd: cmd.to_owned(), reply });
