@@ -83,8 +83,8 @@ Findings from this phase:
     `src/ffi.rs`.
 11. **What runs when nothing changes:** nothing but a look for instances once a second. The UI tree is read only after a
     frame came (`since=REV`, at most 4 times a second in the inspector, else once). A covered or hidden window closes the
-    stream and stops the timers. With the screen in its own window (`src/detach.rs`) the stream follows that window: Rune's app
-    waker wakes only the console, so each frame also bumps a `LiveRev` that redraws that window without building its view.
+    stream and stops the timers. A simulator in its own window (`src/detach.rs`) is streamed while that window can be seen: Rune's app
+    waker wakes only the console, so each frame also bumps its simulator's `LiveRev`, which redraws that window without building its view.
     Measured in a real window with the console covered: 60 drawn a second while scrolling, no frames asked for while it is covered.
     With several simulators on the stage (`src/beside.rs`) each has a stream of its own, which ends when it is taken off the
     stage or the console is hidden; of those not selected only `info` is read, once a second. Measured with two scrolling at once: 84 frames a second each.

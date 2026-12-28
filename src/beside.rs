@@ -39,17 +39,36 @@ impl State {
         self.stash.get(&port).map(|k| Phone { port, on: false, shot: k.shot.as_ref(), dev: &k.dev, trouble: k.trouble.as_ref() })
     }
 
-    /// Those on the stage beside the selected one.
-    fn others(&self) -> Vec<Instance> {
-        self.stage.iter().filter(|p| self.selected != Some(**p)).filter_map(|p| self.instances.iter().find(|i| i.port == *p).cloned()).collect()
+    /// What to call the simulator on this port: its app, with a number while there are several of the same.
+    pub fn name(&self, port: u16) -> String { self.instances.iter().find(|i| i.port == port).map_or_else(|| "apksim".into(), |i| self.name_of(i)) }
+
+    pub fn name_of(&self, i: &Instance) -> String {
+        match self.numbers.get(&i.pid) {
+            Some(n) if *n > 1 || self.instances.iter().any(|o| o.pid != i.pid && o.apk == i.apk) => format!("{} ({n})", i.apk),
+            _ => i.apk.clone(),
+        }
     }
 
-    /// Whether anyone can see them. The selected one may have a window of its own; these are always in the console.
-    fn others_seen(&self) -> bool { self.visible && self.detached.console() }
+    /// Numbers those that are new among others of the same app. One keeps its number for as long as it runs.
+    pub(crate) fn number(&mut self) {
+        let State { instances, numbers, .. } = self;
+        numbers.retain(|pid, _| instances.iter().any(|i| i.pid == *pid));
+        for i in &*instances {
+            if numbers.contains_key(&i.pid) { continue; }
+            let taken: Vec<usize> = instances.iter().filter(|o| o.apk == i.apk).filter_map(|o| numbers.get(&o.pid).copied()).collect();
+            numbers.insert(i.pid, (1..).find(|n| !taken.contains(n)).unwrap_or(1));
+        }
+    }
+
+    /// Whether anyone can see this one's screen, on the stage or in its own window.
+    pub fn in_sight(&self, port: u16) -> bool { self.detached.shows(port) || self.detached.console() && self.stage.contains(&port) }
+
+    /// Those with a place on the stage or their own window, but for the selected one.
+    fn others(&self) -> Vec<u16> { self.stage.iter().copied().chain(self.detached.ports()).filter(|p| self.selected != Some(*p)).collect() }
 
     /// Puts a simulator on the stage beside what is there, without selecting it.
     pub fn show_beside(&mut self, port: u16) {
-        if self.stage.contains(&port) || !self.instances.iter().any(|i| i.port == port) { return; }
+        if self.stage.contains(&port) || self.detached.has(port) || !self.instances.iter().any(|i| i.port == port) { return; }
         self.stage.push(port);
         self.sync_stage();
         self.look_beside();
@@ -66,7 +85,9 @@ impl State {
     pub fn show_all(&mut self) { for p in self.instances.iter().map(|i| i.port).collect::<Vec<_>>() { self.show_beside(p); } }
 
     pub fn show_one(&mut self) {
-        self.stage.retain(|p| self.selected == Some(*p));
+        // The selected one may have its own window.
+        let one = self.selected.filter(|p| self.stage.contains(p)).or(self.stage.first().copied());
+        self.stage.retain(|p| one == Some(*p));
         self.sync_stage();
     }
 
@@ -76,24 +97,26 @@ impl State {
         self.select(port);
     }
 
-    /// Opens the streams the stage needs and closes the rest.
+    /// Opens the streams that what can be seen needs, and closes the rest. The selected one's is `State`'s own.
     pub(crate) fn sync_stage(&mut self) {
-        let (seen, others) = (self.others_seen(), self.others());
-        for (p, k) in &mut self.stash { if !seen || !others.iter().any(|i| i.port == *p) { k.stream = None; } }
-        for i in others {
+        let others = self.others();
+        let seen: Vec<u16> = others.iter().copied().filter(|p| self.in_sight(*p)).collect();
+        for (p, k) in &mut self.stash { if !seen.contains(p) { k.stream = None; } }
+        for p in others {
             let now = self.now;
-            let k = self.stash.entry(i.port).or_default();
-            if !seen || self.sync || k.stream.is_some() || k.dev.behind.is_some() || k.trouble.is_some() || now < k.retry { continue; }
+            let k = self.stash.entry(p).or_default();
+            if self.sync || !seen.contains(&p) || k.stream.is_some() || k.dev.behind.is_some() || k.trouble.is_some() || now < k.retry { continue; }
+            let Some(i) = self.instances.iter().find(|i| i.port == p).cloned() else { continue };
             let stream = self.open_stream(&i);
-            if let Some(k) = self.stash.get_mut(&i.port) { k.stream = Some(stream); }
+            if let Some(k) = self.stash.get_mut(&p) { k.stream = Some(stream); }
         }
     }
 
     /// Reads the settings of those beside the selected one (a lock or a permission request draws no frame), and
     /// the screen of any without a stream.
     pub(crate) fn look_beside(&mut self) {
-        if !self.others_seen() { return; }
-        for i in self.others() {
+        for p in self.others() {
+            let Some(i) = self.instances.iter().find(|i| i.port == p && self.in_sight(p)).cloned() else { continue };
             let k = self.stash.entry(i.port).or_default();
             if std::mem::replace(&mut k.looking, true) { continue; }
             let stuck = k.trouble.is_some();
@@ -124,11 +147,11 @@ impl State {
 
     /// Notes how each of them answered last. True when that changed.
     pub(crate) fn check_beside(&mut self) -> bool {
-        if self.stage.len() < 2 { return false; }
+        if self.stage.len() + self.detached.len() < 2 { return false; }
         let mut changed = false;
-        for p in &self.stage {
-            let Some(k) = self.stash.get_mut(p).filter(|_| self.selected != Some(*p)) else { continue };
-            let now = self.backend.trouble(*p);
+        for p in self.others() {
+            let Some(k) = self.stash.get_mut(&p) else { continue };
+            let now = self.backend.trouble(p);
             if now == k.trouble { continue; }
             if now.is_none() { k.retry = 0.0; }
             (k.trouble, changed) = (now, true);
@@ -147,4 +170,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

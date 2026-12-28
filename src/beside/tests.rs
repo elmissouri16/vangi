@@ -39,7 +39,7 @@ pub(crate) fn settle(rt: &mut Runtime<State>) { for _ in 0..60 { rt.frame(1.0 / 
 /// The middle of a simulator's screen on the stage.
 fn middle(rt: &Runtime<State>, port: u16) -> (f32, f32) { rt.find(&format!("phone-{port}")).unwrap_or_else(|| panic!("{port} is not on the stage")) }
 
-fn live(s: &State, port: u16) -> bool {
+pub(crate) fn live(s: &State, port: u16) -> bool {
     if s.selected == Some(port) { s.stream.as_ref().is_some_and(|x| x.live) } else { s.stash.get(&port).and_then(|k| k.stream.as_ref()).is_some_and(|x| x.live) }
 }
 
@@ -80,10 +80,10 @@ fn a_stream_ends_with_its_place_on_the_stage() {
 #[test]
 fn nothing_streams_to_a_console_that_nobody_sees() {
     let (mut s, b) = all_three();
-    crate::detach::seen(&mut s, false, false);
+    crate::detach::seen(&mut s, None, false);
     until(&mut s, "all are closed", |_| b.closed.load(SeqCst) == 3);
     assert!(s.phone(7401).unwrap().shot.is_some(), "the pictures stay");
-    crate::detach::seen(&mut s, false, true);
+    crate::detach::seen(&mut s, None, true);
     until(&mut s, "all are back", |s| [7400, 7401, 7402].iter().all(|p| live(s, *p)));
     assert_eq!(b.opened.load(SeqCst), 6);
 }
@@ -252,19 +252,29 @@ fn real_beside_two_at_once() {
     let surface = |s: &State, p| match s.phone(p).and_then(|x| x.shot) { Some((Picture::Live(x), w, h)) => (x.clone(), *w, *h), _ => panic!("{p} is not streamed") };
     let (sa, w, h) = surface(&s, a);
     let (sb, ..) = surface(&s, b);
-    let (mut ra, mut rb, mut fa, mut fb, t) = (sa.revision(), sb.revision(), 0, 0, Instant::now());
-    for i in 0..20 {
-        for p in [a, b] { s.wheel_over(p, (100.0, 200.0), if i % 2 == 0 { -64.0 } else { 64.0 }, (w as f32 / 2.0, h as f32 / 2.0)); }
-        let next = Instant::now() + Duration::from_millis(100);
-        while Instant::now() < next {
-            if sa.revision() != ra { ra = sa.revision(); fa += 1; }
-            if sb.revision() != rb { rb = sb.revision(); fb += 1; }
-            std::thread::sleep(Duration::from_micros(500));
+    let scroll = |s: &mut State, wher: &str| {
+        let (mut ra, mut rb, mut fa, mut fb, t) = (sa.revision(), sb.revision(), 0, 0, Instant::now());
+        for i in 0..20 {
+            for p in [a, b] { s.wheel_over(p, (100.0, 200.0), if i % 2 == 0 { -64.0 } else { 64.0 }, (w as f32 / 2.0, h as f32 / 2.0)); }
+            let next = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < next {
+                if sa.revision() != ra { ra = sa.revision(); fa += 1; }
+                if sb.revision() != rb { rb = sb.revision(); fb += 1; }
+                std::thread::sleep(Duration::from_micros(500));
+            }
         }
-    }
-    let secs = t.elapsed().as_secs_f64();
-    println!("{:.0} and {:.0} frames a second at {w}x{h}", f64::from(fa) / secs, f64::from(fb) / secs);
-    assert!(f64::from(fa) / secs > 30.0 && f64::from(fb) / secs > 30.0);
+        let secs = t.elapsed().as_secs_f64();
+        println!("{wher}: {:.0} and {:.0} frames a second at {w}x{h}", f64::from(fa) / secs, f64::from(fb) / secs);
+        assert!(f64::from(fa) / secs > 30.0 && f64::from(fb) / secs > 30.0);
+    };
+    scroll(&mut s, "on the stage");
+
+    // Each in its own window, with the console covered: the same streams go on.
+    for p in [a, b] { crate::detach::leave(&mut s, p, None); }
+    crate::detach::seen(&mut s, None, false);
+    scroll(&mut s, "in their own windows");
+    crate::detach::seen(&mut s, None, true);
+    for p in [a, b] { crate::detach::attach(&mut s, p); }
 
     s.select(b);
     assert!(live(&s, a) && live(&s, b), "both go on");

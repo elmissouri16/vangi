@@ -188,8 +188,8 @@ pub fn row_end(s: &State, i: &Instance, ui: Ui) -> El {
     let (pid, port) = (i.pid, i.port);
     match s.manage.leaving.get(&pid) {
         Some(Leaving::Going(_)) => text("Quitting…").key(format!("quitting-{port}")).font(NOTE).color(ui.t.text_secondary).pr(4.0),
-        Some(Leaving::Asked(_)) => ui.go(format!("quit-{port}"), "Quit?", move |s| press_quit(s, pid, port)).px(8.0).label(format!("Confirm quitting {}", i.apk)),
-        _ => ui.glyph(format!("quit-{port}"), &POWER, &format!("Quit {}", i.apk), ui.t.text_secondary, move |s| press_quit(s, pid, port)),
+        Some(Leaving::Asked(_)) => ui.go(format!("quit-{port}"), "Quit?", move |s| press_quit(s, pid, port)).px(8.0).label(format!("Confirm quitting {}", s.name_of(i))),
+        _ => ui.glyph(format!("quit-{port}"), &POWER, &format!("Quit {}", s.name_of(i)), ui.t.text_secondary, move |s| press_quit(s, pid, port)),
     }
 }
 

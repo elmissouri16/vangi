@@ -41,19 +41,25 @@ fn mocked(s: &mut State) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    // Either window may be the only one in sight, so each keeps the time.
-    let own = tx.window_key() == Some(detach::KEY);
+    // Any window may be the only one in sight, so each keeps the time.
+    let own = detach::port(tx.window_key());
     let ahead = detach::ahead(s, now, own);
     let now = now + ahead;
     detach::seen(s, own, tx.window_visible());
     s.tick(now); // sets the clock, and on the slow timer looks for instances
     let changed = s.drain();
-    if own { detach::name(s, tx); }
+    if let Some(port) = own { detach::name(s, port, tx); }
     if tx.window_visible() {
         if let Some(at) = s.follow(now) { tx.wake_at(at - ahead); }
         if s.auto { tx.wake_at(s.next_poll - ahead); }
     }
     changed
+}
+
+/// Moves a simulator into its own window, as a scene has to open one.
+fn own_window(s: &mut State, port: u16) {
+    rune::scene_window(detach::window(s, port));
+    detach::leave(s, port, None);
 }
 
 /// The real backend with its frame stream, waited for until the first frame, so a snapshot shows it.
@@ -164,9 +170,18 @@ fn main() {
             }),
             ("no-program", |s| { s.auto = false; s.no_program = Some(format!("apksim is not installed. Install it with: {}", ctl::INSTALL)); }),
             ("fingers", |s| { mocked(s); s.press_two((100.0, 200.0), (270.0, 585.0)); }),
-            // The screen in its own window: the console, and with `--window screen` that window.
-            ("detached", |s| { mocked(s); s.detached.open = true; rune::scene_window(detach::window(s)); }),
-            ("detached-skin", |s| { mocked(s); s.send("skin galaxy-s25"); s.detached.open = true; rune::scene_window(detach::window(s)); }),
+            // Simulators in their own windows: the console, and with `--window screen-7400` such a window. The only one
+            // on the stage; the same with a skin; two of three; and one beside its identical copy.
+            ("detached", |s| { mocked(s); own_window(s, 7400); }),
+            ("detached-skin", |s| { mocked(s); s.send("skin galaxy-s25"); own_window(s, 7400); }),
+            ("detached-two", |s| { mocked(s); s.show_all(); own_window(s, 7400); own_window(s, 7402); }),
+            ("copies", |s| {
+                let mock = Arc::new(mock::Mock::new());
+                mock.copy(7401);
+                (s.backend, s.sync, s.auto) = (mock, true, false);
+                s.refresh_instances();
+                s.show_all();
+            }),
             // Several at once, the last of them locked; the same with both sides closed; two, with the launch options open.
             ("several", |s| { mocked(s); s.show_all(); let _ = s.backend.command(7402, "lock"); s.look_beside(); }),
             ("several-wide", |s| { mocked(s); s.show_all(); s.select(7401); (s.sidebar, s.panel) = (false, false); }),

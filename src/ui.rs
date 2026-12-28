@@ -33,6 +33,8 @@ pub static BACK: Icon = Icon { name: "back", view: 16.0, body: r#"<path d="M13 8
 pub static HOME: Icon = Icon { name: "home", view: 16.0, body: r#"<path d="M2.75 7.5 8 3l5.25 4.5M4.25 6.5V13h7.5V6.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.3"/>"# };
 /// A window behind another.
 pub static CONSOLE: Icon = Icon { name: "console", view: 16.0, body: r#"<g stroke-linejoin="round" stroke="currentColor" stroke-width="1.2"><rect x="1.75" y="6" width="9" height="7.25" rx="1.6"/><path d="M5 6V4.35c0-.9.7-1.6 1.6-1.6h6.05c.9 0 1.6.7 1.6 1.6v4.3c0 .9-.7 1.6-1.6 1.6h-1.9"/></g>"# };
+/// Out of the frame it was in.
+pub static DETACH: Icon = Icon { name: "detach", view: 16.0, body: r#"<path d="M9.75 2.75h3.5v3.5M13 3 8 8M6.75 3.75H4.6c-1 0-1.85.85-1.85 1.85v5.8c0 1 .85 1.85 1.85 1.85h5.8c1 0 1.85-.85 1.85-1.85V9.25" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor" stroke-width="1.3"/>"# };
 static SEARCH: Icon = Icon { name: "search", view: 16.0, body: r#"<g stroke-linecap="round" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="3.75"/><path d="m10 10 3 3"/></g>"# };
 /// What stands under a name.
 pub const NOTE: TextStyle = TextStyle::new(12.0, 400.0);

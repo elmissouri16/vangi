@@ -24,7 +24,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>> }
 
 impl Mock {
     pub fn new() -> Self {
@@ -32,12 +32,16 @@ impl Mock {
             dev: Mutex::default(),
             sent: Mutex::new(vec![]),
             gone: Mutex::default(),
+            copies: Mutex::default(),
             leases: Mutex::default(),
         }
     }
 
     /// Another program takes control of a simulator, or gives it up.
     pub fn others(&self, port: u16, control: bool) { self.leases.lock().unwrap().insert(port, control.then_some(false)); }
+
+    /// This simulator runs the same app as the first one.
+    pub fn copy(&self, port: u16) { self.copies.lock().unwrap().push(port); }
 
     /// The app asks for these permissions, one request each, as after a tap on its button.
     pub fn ask(&self, port: u16, names: &[&str]) {
@@ -71,7 +75,8 @@ impl Backend for Mock {
             inst(48211, 7400, "ComposeApp-debug.apk", "phone", "checkout tests"),
             inst(48377, 7401, "rn-demo-release.apk", "phone", ""),
             inst(48590, 7402, "flutter-gallery.apk", "tablet", "claude · session 3f9a"),
-        ].into_iter().filter(|i| !self.gone.lock().unwrap().contains(&i.port)).collect()
+        ].into_iter().filter(|i| !self.gone.lock().unwrap().contains(&i.port))
+            .map(|i| if self.copies.lock().unwrap().contains(&i.port) { Instance { apk: "ComposeApp-debug.apk".into(), ..i } } else { i }).collect()
     }
 
     fn command(&self, port: u16, cmd: &str) -> Result<String, String> {

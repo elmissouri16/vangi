@@ -49,8 +49,11 @@ A simulator launched here joins the others while there are fewer than four.
 
 Both sides close, with the buttons at the top, and the screens take their room.
 
-**Detach** moves the screen into a window of its own, to keep beside an editor while the console is covered or minimised.
-**Bring It Back**, or closing that window, returns it. Closing the console closes both; the simulators go on.
+**Detach**, or with several the arrow beside the ×, moves a simulator into a window of its own, to keep beside an editor while the
+console is covered or minimised. Each can have one, and a window stays on its simulator. Click one and the console's controls and the
+menus are for it. Closing the window, or the blue arrow on its row, brings it back. Closing the console closes them all; the simulators go on.
+
+Two of the same app are numbered, `app.apk (1)` and `(2)`.
 
 Pinch on the trackpad for two fingers, or drag with Option held: the second finger mirrors the first through the middle of the screen.
 
@@ -62,7 +65,7 @@ Pinch on the trackpad for two fingers, or drag with Option held: the second fing
 | Cmd+Shift+U | Return to the app |
 | Cmd+R | Restart the app |
 | Cmd+Shift+] and [ | Next, previous simulator |
-| Cmd+Shift+D | Screen in its own window, and back |
+| Cmd+Shift+D | The selected simulator in its own window, and back |
 | Cmd+Shift+A | All simulators at once |
 | Cmd+Option+S, Cmd+Option+I | Sidebar, controls |
 | Cmd+1 to 5 | Tabs |

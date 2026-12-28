@@ -5,8 +5,8 @@ use rune::tok::{self, Theme, radius, space, type_};
 use rune::{ChromeInsets, Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text};
 
 use crate::beside::Phone;
-use crate::model::{Instance, LogLine, Picture, State, Tab};
-use crate::ui::{BESIDE, CLOSE, LEFT_SIDE, NOTE, RIGHT_SIDE, Ui};
+use crate::model::{Instance, LogLine, Picture, State, Tab, key_commands};
+use crate::ui::{BESIDE, CLOSE, DETACH, LEFT_SIDE, NOTE, RIGHT_SIDE, Ui};
 
 const SIDEBAR: f32 = 272.0;
 const PANEL: f32 = 380.0;
@@ -71,7 +71,8 @@ pub(crate) fn part(ui: Ui, title: &str, side: Option<El>) -> El {
 }
 
 fn sidebar(s: &State, ui: Ui) -> El {
-    let several = s.instances.len() > 1;
+    // Those in their own windows are not the stage's.
+    let several = s.instances.len() > s.detached.len() + 1;
     let all = s.stage.len() > 1;
     let side = several.then(|| ui.button("stage-all", if all { "Show One" } else { "Show All" }, move |s| if all { s.show_one() } else { s.show_all() }));
     let mut list = col().w_full().gap(2.0);
@@ -88,21 +89,24 @@ fn sidebar(s: &State, ui: Ui) -> El {
 fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
     let t = ui.t;
     let port = i.port;
-    let (on, staged) = (s.selected == Some(port), s.stage.contains(&port));
+    let (on, staged, out) = (s.selected == Some(port), s.stage.contains(&port), s.detached.has(port));
+    let name = s.name_of(i);
     let sub = if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
     let trouble = s.phone(port).is_some_and(|p| p.trouble.is_some());
     // The only one on the stage stays there, so it has no switch for that.
-    let beside = (several && (!staged || s.stage.len() > 1)).then(|| ui.glyph(format!("beside-{port}"), &BESIDE, if staged { "Take off the stage" } else { "Show beside the others" },
+    let beside = (!out && several && (!staged || s.stage.len() > 1)).then(|| ui.glyph(format!("beside-{port}"), &BESIDE, if staged { "Take off the stage" } else { "Show beside the others" },
         if staged { ui.accent() } else { t.text_secondary }, move |s| if s.stage.contains(&port) { s.take_away(port) } else { s.show_beside(port) }).checked(staged));
-    row().key(format!("inst-{port}")).role("button").label(i.apk.clone()).checked(on).focusable(true)
+    let back = out.then(|| ui.glyph(format!("back-{port}"), &DETACH, "In its own window. Bring it back", ui.accent(), move |s| crate::detach::attach(s, port)).checked(true));
+    row().key(format!("inst-{port}")).role("button").label(name.clone()).checked(on).focusable(true)
         .w_full().h(46.0).pl(10.0).pr(6.0).gap(10.0).center_y().radius(radius::MD)
         .fill(if on { ui.accent().alpha(0.2) } else { Color::TRANSPARENT }).hover(t.hover).press(t.press)
         .child(el().size(8.0, 8.0).radius(4.0).fill(if trouble { ui.warn() } else { tok::accent(4, ui.dark) }))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
-            .child(text(i.apk.clone()).font(type_::BODY).color(t.text).truncate_middle().help_when_truncated(i.apk.clone()))
+            .child(text(name.clone()).font(type_::BODY).color(t.text).truncate_middle().help_when_truncated(name))
             .child(text(sub).font(NOTE).color(t.text_secondary).truncate()))
-        .child(row().gap(0.0).center_y().children(beside).child(crate::manage::row_end(s, i, ui)))
-        .on_press(move |s: &mut State| s.select(port))
+        .child(row().gap(0.0).center_y().children(beside).children(back).child(crate::manage::row_end(s, i, ui)))
+        // A second press on one with its own window brings that forward.
+        .on_press(move |s: &mut State, tx: &mut Tx| if s.selected == Some(port) && s.detached.has(port) { tx.focus_window(crate::detach::key(port)) } else { s.select(port) })
 }
 
 // ── the screens ────────────────────────────────────────────────────────────
@@ -118,7 +122,7 @@ fn columns(sizes: &[(f32, f32)], room: (f32, f32)) -> usize {
 
 /// What one of `n` in `cols` columns may take, without its caption.
 fn cell(n: usize, cols: usize, room: (f32, f32)) -> (f32, f32) {
-    let rows = n.div_ceil(cols);
+    let rows = n.max(1).div_ceil(cols);
     ((room.0 - GAP * (cols - 1) as f32) / cols as f32, (room.1 - GAP * (rows - 1) as f32) / rows as f32 - CAPTION - 8.0)
 }
 
@@ -140,9 +144,10 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
         text(says.clone()).key("note").font(NOTE).color(ink).max_w((room_w - 32.0).min(560.0)).truncate().help_when_truncated(says.clone())
     });
     let phones: Vec<Phone> = s.stage.iter().filter_map(|p| s.phone(*p)).collect();
-    let out = s.detached.open;
-    if phones.is_empty() || phones.len() == 1 && s.shot.is_none() {
-        return stage.gap(16.0).children(banner).child(if out && s.current().is_some() { away(t, dark) } else { waiting(s, t, room_w - 32.0) }).children(note);
+    // The selected one, if it has its own window.
+    let out = s.selected.filter(|p| s.detached.has(*p));
+    if phones.is_empty() && out.is_none() || matches!(phones[..], [Phone { on: true, shot: None, .. }]) {
+        return stage.gap(16.0).children(banner).child(waiting(s, t, room_w - 32.0)).children(note);
     }
     // Narrow, the buttons under the screens take two rows. They, the line under them and the gaps are what the screens leave free.
     let under = if room_w < NAV_W + 16.0 { 118.0 } else { 84.0 } + if banner.is_some() { 132.0 } else { 0.0 };
@@ -161,24 +166,28 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
     let h = (drawn.1 + 2.0 * BORDER).ceil();
     let w = if several { w.min(drawn.0.max(140.0) + 2.0 * BORDER + 16.0) } else { w };
     // One element for each, wherever it stands, so that a press which selects one goes on as a touch.
-    let grid = row().key("phones").w((w * cols as f32 + GAP * (cols - 1) as f32).ceil() + 1.0).flex_wrap().justify_center().gap(GAP)
+    let grid = if let (true, Some(port)) = (phones.is_empty(), out) { away(s, ui, port, room_w - 32.0) } else { row().key("phones").w((w * cols as f32 + GAP * (cols - 1) as f32).ceil() + 1.0).flex_wrap().justify_center().gap(GAP)
         .children(phones.iter().map(|p| {
-            let body = if out && p.on { away(t, dark) } else { device(s, ui, *p, fit).unwrap_or_else(|| blank(p, ui, fit)) };
+            let body = device(s, ui, *p, fit).unwrap_or_else(|| blank(p, ui, fit));
             col().key(format!("phone-{}", p.port)).w(w).items_center().gap(8.0).child(el().h(h).center().child(body)).child(caption(s, p, several, ui))
-        }));
+        })) };
     let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
         .child(chip(t, dark, "nav-back".into(), "Back", false, |s| s.send("back")))
         .child(chip(t, dark, "nav-home".into(), "Home", s.dev.behind.as_deref() == Some("home"), |s| s.send("home")))
         .child(chip(t, dark, "nav-resume".into(), "Resume", false, |s| s.send("resume")))
         .child(chip(t, dark, "nav-restart".into(), "Restart", false, |s| s.send("restart")))
         .child(chip(t, dark, "nav-pick".into(), "Pick", s.pick_mode, |s| s.pick_mode = !s.pick_mode))
-        .children((!out).then(|| chip(t, dark, "nav-detach".into(), "Detach", false, |_| {}).on_press(crate::detach::toggle)));
-    let hint = if s.pick_mode { "Click an element to inspect it" } else if several { "The controls are for" } else { "Click, hold, drag, scroll or pinch · click, then type" };
-    let hint = if several && !s.pick_mode { format!("{hint} {}", s.current().map_or("the marked one", |i| i.apk.as_str())) } else { hint.to_owned() };
+        // Under each screen when it is not clear which one this would be.
+        .children((!several && out.is_none()).then(|| chip(t, dark, "nav-detach".into(), "Detach", false, |_| {}).on_press(crate::detach::toggle)));
+    let whose = || s.selected.map_or_else(|| "the marked one".into(), |p| s.name(p));
+    let hint = if s.pick_mode { "Click an element to inspect it".into() }
+        else if out.is_some() { format!("The controls are for {}, in its own window", whose()) }
+        else if several { format!("The controls are for {}", whose()) }
+        else { "Click, hold, drag, scroll or pinch · click, then type".into() };
     stage.gap(12.0).children(banner).child(grid).child(nav)
         .child(match &s.saved {
             None if note.is_some() => el().children(note),
-            None if out && !s.pick_mode && !several => el(),
+            None if phones.is_empty() && !s.pick_mode => el(),
             None => text(hint).key("hint").font(NOTE).color(t.text_secondary).max_w(room_w - 16.0).truncate(),
             Some(Ok(path)) => {
                 let (name, path) = (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path.clone());
@@ -191,22 +200,26 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
         })
 }
 
-/// The line under a screen: whose it is. With several, the selected one's is lit, and each can be put away.
+/// The line under a screen: whose it is. With several, the selected one's is lit, and each can be put away or have
+/// its own window.
 fn caption(s: &State, p: &Phone, several: bool, ui: Ui) -> El {
-    let name = s.instances.iter().find(|i| i.port == p.port).map_or("", |i| &i.apk);
     let port = p.port;
-    let size = p.shot.filter(|_| !several).map(|(_, w, h)| format!(" · {w}×{h} px")).unwrap_or_default();
-    let activity = s.tree.as_ref().filter(|t| p.on && !several && !t.activity.is_empty()).map(|t| format!(" · {}", t.activity.rsplit('.').next().unwrap_or(""))).unwrap_or_default();
+    let name = s.name(port);
+    let alone = !several && p.on;
+    let size = p.shot.filter(|_| alone).map(|(_, w, h)| format!(" · {w}×{h} px")).unwrap_or_default();
+    let activity = s.tree.as_ref().filter(|t| alone && !t.activity.is_empty()).map(|t| format!(" · {}", t.activity.rsplit('.').next().unwrap_or(""))).unwrap_or_default();
     let lit = several && p.on;
-    row().key(format!("caption-{port}")).h(CAPTION).max_w_full().pl(10.0).pr(if several { 0.0 } else { 10.0 }).gap(2.0).center_y().radius(CAPTION / 2.0)
+    row().key(format!("caption-{port}")).h(CAPTION).max_w_full().pl(10.0).pr(if alone { 10.0 } else { 0.0 }).gap(2.0).center_y().radius(CAPTION / 2.0)
         .fill(if lit { ui.accent().alpha(0.2) } else { Color::TRANSPARENT })
         .child(text(format!("{name}{size}{activity}")).font(NOTE).color(if lit { ui.t.text } else { ui.t.text_secondary }).shrink().min_w(0.0).truncate_middle())
+        .children((!alone).then(|| ui.glyph(format!("detach-{port}"), &DETACH, "Move to its own window", ui.t.text_secondary, |_| {})
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::detach::detach(s, port, tx)).size(CAPTION, CAPTION).radius(CAPTION / 2.0)))
         .children(several.then(|| ui.glyph(format!("away-{port}"), &CLOSE, "Take off the stage", ui.t.text_secondary, move |s| s.take_away(port)).size(CAPTION, CAPTION).radius(CAPTION / 2.0)))
         .on_press(move |s: &mut State| s.select(port))
 }
 
 /// Stands where a screen will be.
-fn blank(p: &Phone, ui: Ui, fit: (f32, f32)) -> El {
+pub(crate) fn blank(p: &Phone, ui: Ui, fit: (f32, f32)) -> El {
     let port = p.port;
     let (title, more) = p.trouble.map_or(("Waiting for the first frame…", ""), |w| (w.title(), w.detail()));
     col().key("screen").size((fit.1 * 0.46).min(fit.0) + 2.0 * BORDER, fit.1 + 2.0 * BORDER).padding(16.0).gap(6.0).center().radius(30.0).fill(ui.t.card)
@@ -215,13 +228,14 @@ fn blank(p: &Phone, ui: Ui, fit: (f32, f32)) -> El {
         .on_press(move |s: &mut State| s.select(port))
 }
 
-/// Stands where the screen was while that has its own window.
-fn away(t: Theme, dark: bool) -> El {
+/// Stands on an empty stage while the selected one has its own window.
+fn away(s: &State, ui: Ui, port: u16, w: f32) -> El {
+    let Ui { t, dark } = ui;
     col().key("away").items_center().gap(12.0).py(48.0)
-        .child(text("The screen is in its own window").font(type_::TITLE.lh(20.0)).color(t.text))
+        .child(text(format!("{} is in its own window", s.name(port))).max_w(w).wrap().align(rune::Align::Center).font(type_::TITLE.lh(20.0)).color(t.text))
         .child(row().gap(8.0)
-            .child(chip(t, dark, "away-show".into(), "Show It", false, |_| {}).on_press(|_: &mut State, tx: &mut Tx| tx.focus_window(crate::detach::KEY)))
-            .child(chip(t, dark, "away-back".into(), "Bring It Back", false, crate::detach::attach)))
+            .child(chip(t, dark, "away-show".into(), "Show It", false, |_| {}).on_press(move |_: &mut State, tx: &mut Tx| tx.focus_window(crate::detach::key(port))))
+            .child(chip(t, dark, "away-back".into(), "Bring It Back", false, move |s| crate::detach::attach(s, port))))
 }
 
 /// What there is to say when there is no picture, in lines of `w` at most.
@@ -277,7 +291,8 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
         })
         .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel_over(port, (e.x, e.y), e.dy, size); true })
         .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| { s.select(port); s.magnify(&e, size) })
-        .on_key(|s: &mut State, k: &KeyEvent, _: &mut Tx| s.key(k));
+        // In its own window what is typed is for it, whichever has been selected since.
+        .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| { if s.detached.has(port) && !key_commands(k).is_empty() { s.select(port); } s.key(k) });
     if let (true, Some((_, a)), Some(b)) = (p.on, s.touch, s.second) {
         for (key, p) in [("finger-1", a), ("finger-2", b)] {
             screen = screen.child(el().key(key).absolute(p.0 as f32 * k - 11.0, p.1 as f32 * k - 11.0).size(22.0, 22.0).radius(11.0)
@@ -326,7 +341,7 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
     Some(match skin {
         None => {
             let frame = el().padding(BORDER).radius(corner + BORDER).fill(t.card).child(screen);
-            if p.on && s.stage.len() > 1 && !s.detached.open { frame.border(2.0, ui.accent()) } else { frame }
+            if p.on && s.stage.len() > 1 && !s.detached.has(port) { frame.border(2.0, ui.accent()) } else { frame }
         }
         // The picture goes over the screen: it has the camera, and a hole for the rest.
         Some((skin, picture)) => {

@@ -342,7 +342,7 @@ pub struct State {
     pub shot_hash: u64,
     /// What is kept of each other instance.
     pub stash: HashMap<u16, Kept>,
-    /// The instances on the stage, from left to right. The selected one is always among them.
+    /// The instances on the stage, from left to right. The selected one is among them or has its own window.
     pub stage: Vec<u16>,
     /// Whether the simulators on the left and the controls on the right are open.
     pub sidebar: bool,
@@ -390,6 +390,8 @@ pub struct State {
     pub size_error: Option<String>,
     pub settings: crate::settings::Settings,
     pub detached: crate::detach::Detached,
+    /// Which each process is of those running the same app.
+    pub(crate) numbers: HashMap<u32, usize>,
     pub inspect: crate::inspect::Inspect,
     pub manage: crate::manage::Manage,
     pub debug: crate::debug::Debug,
@@ -415,7 +417,7 @@ impl Default for State {
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
             inspect: Default::default(), manage: Default::default(), debug: Default::default(),
-            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(),
+            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(), numbers: HashMap::new(),
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
     }
@@ -560,10 +562,10 @@ impl State {
         self.stream = Some(self.open_stream(&inst));
     }
 
-    pub(crate) fn open_stream(&self, inst: &Instance) -> Stream {
+    pub(crate) fn open_stream(&mut self, inst: &Instance) -> Stream {
         let inst = inst.clone();
         let link = Arc::new(Link::default());
-        let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone(), frames: self.detached.frames.clone() };
+        let feed = Feed { link: link.clone(), inbox: self.inbox.clone(), waker: self.waker.clone(), frames: self.detached.frames(inst.port) };
         let stream = Stream { link: link.clone(), live: false };
         let backend = self.backend.clone();
         std::thread::spawn(move || {
@@ -727,12 +729,14 @@ impl State {
         if self.inflight == 0 && std::mem::take(&mut self.refresh_again) { self.refresh_view(); }
     }
 
-    /// Makes this one the selected one. If it is not on the stage it takes the place there of the one that was.
+    /// Makes this one the selected one. If it is neither on the stage nor in its own window it takes the place on
+    /// the stage of the one that was, or of the last one there.
     pub fn select(&mut self, port: u16) {
         if self.selected == Some(port) { return; }
         self.cancel_touch();
-        if !self.stage.contains(&port) {
-            match self.stage.iter().position(|p| self.selected == Some(*p)) { Some(at) => self.stage[at] = port, None => self.stage.push(port) }
+        if !self.stage.contains(&port) && !self.detached.has(port) {
+            let last = self.stage.len().checked_sub(1).filter(|_| self.selected.is_some());
+            match self.stage.iter().position(|p| self.selected == Some(*p)).or(last) { Some(at) => self.stage[at] = port, None => self.stage.push(port) }
         }
         if let Some(old) = self.selected {
             // On the stage still, its frames go on.
@@ -740,6 +744,7 @@ impl State {
                 stream: self.stream.take(), retry: self.stream_retry, looking: false, trouble: self.trouble.take() });
         }
         self.selected = Some(port);
+        self.watched = self.in_sight(port);
         let k = self.stash.remove(&port).unwrap_or_default();
         (self.shot, self.shot_hash, self.tree, self.dev) = (k.shot, k.hash, k.tree, k.dev);
         (self.stream, self.stream_retry) = (k.stream.filter(|_| self.watched), 0.0);
@@ -889,6 +894,8 @@ impl State {
                     self.stage.retain(|p| live.contains(p));
                     self.stream_told.retain(|p| live.contains(p));
                     self.presets.retain(|p, _| live.contains(p));
+                    self.detached.retain(&live);
+                    self.number();
                 }
                 if let Some(p) = again { self.drop_selected(); self.switched(); self.select(p); }
                 if self.instances.is_empty() {
@@ -908,7 +915,7 @@ impl State {
                     // One that can be seen already, if there is one.
                     if let Some(next) = self.stage.first().copied().or(self.instances.first().map(|i| i.port)) { self.select(next); }
                 }
-                if others { self.sync_stage(); }
+                if others { crate::detach::look(self); }
                 if others { crate::manage::listed(self); }
                 changed
             }
