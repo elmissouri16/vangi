@@ -504,8 +504,8 @@ fn a_device_without_a_name_says_what_it_is() {
     let s = &mut rt.state;
     let i = s.instances.iter().find(|i| i.emulated).unwrap().clone();
     s.virtuals.list[0] = virt::Virtual { id: "pm_test".into(), name: "Android 16 Emulator".into(), named: false, ..s.virtuals.list[0].clone() };
-    assert_eq!((s.name_of(&i), view::under(s, &Instance { device: "Android 16".into(), ..i.clone() })), ("Android 16 Emulator".into(), "pm_test · emulator-5554".into()));
-    assert_eq!(view::under(s, &Instance { device: STARTING.into(), ..i }), "Starting… · emulator-5554");
+    assert_eq!((s.name_of(&i), view::under(s, &Instance { device: "Android 16".into(), ..i.clone() })), ("Android 16 Emulator".into(), "Running".into()));
+    assert_eq!(view::under(s, &Instance { device: STARTING.into(), ..i }), "Starting…");
     assert_eq!((view::label("Pixel 9"), view::label("Android 16 Emulator")), ("Pixel 9 (Emulator)".into(), "Android 16 Emulator".into()));
 }
 

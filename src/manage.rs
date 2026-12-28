@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use rune::tok::{radius, space, type_};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
+use crate::fold;
 use crate::model::{Instance, LogLine, Msg, State, Tab};
 use crate::ui::{CLOSE, NOTE, POWER, Ui, choices};
-use crate::view::part;
 
 pub mod adb;
 pub mod data;
@@ -209,7 +209,7 @@ pub fn row_note(s: &State, i: &Instance, ui: Ui) -> Option<El> {
 
 fn restore(s: &mut State) {
     let Some(folder) = s.manage.folder.clone() else { return };
-    s.background(move |_| recent::look(recent::read(&folder)), |s, list| { s.manage.recent = list; true });
+    s.background(move |_| (recent::look(recent::read(&folder)), fold::read(&folder)), |s, (list, folded)| { (s.manage.recent, s.folded) = (list, folded); true });
 }
 
 /// Looks whether the recent files are still there.
@@ -245,7 +245,7 @@ pub fn launch(s: &mut State) {
     s.manage.offer = None;
     let args = match s.manage.options.flags() {
         Ok(flags) => flags,
-        Err(e) => { s.manage.options_open = true; s.note = Some(Err(e)); return; }
+        Err(e) => { s.manage.options_open = true; fold::unfold(s, fold::LAUNCH); s.note = Some(Err(e)); return; }
     };
     // It erases what the app has stored: never by a setting left on.
     s.manage.options.fresh = false;
@@ -262,40 +262,49 @@ pub fn launcher(s: &State, ui: Ui) -> El {
     let t = ui.t;
     let o = &s.manage.options;
     let chosen = s.apk.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    let folded = s.folded.contains(fold::LAUNCH);
     let picker = row().key("apk").role("button").label(chosen.clone().unwrap_or_else(|| "Choose an APK".into())).focusable(true)
-        .w_full().h(32.0).px(10.0).gap(8.0).center_y().radius(radius::MD).fill(t.control_track).hover(t.hover).press(t.press)
+        .h(32.0).px(10.0).gap(8.0).center_y().radius(radius::MD).fill(t.control_track).hover(t.hover).press(t.press)
         .child(text(chosen.clone().unwrap_or_else(|| "Choose an APK…".into())).font(type_::BODY)
             .color(if chosen.is_some() { t.text } else { t.text_secondary }).grow(1.0).shrink().min_w(0.0).truncate_middle())
-        .children(chosen.is_some().then(|| text("Change").font(NOTE).color(t.text_secondary)))
+        .children((chosen.is_some() && !folded).then(|| text("Change").font(NOTE).color(t.text_secondary)))
         .on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(false, tx));
     // The options are apksim's: a device of Google's emulator has its own settings.
     let emulator = s.virtuals.target.is_some();
-    let go = el().key("launch").role("button").label("Launch").focusable(true).w_full().h(32.0).center().radius(radius::MD)
+    let go = el().key("launch").role("button").label("Launch").focusable(true).h(32.0).center().radius(radius::MD)
         .fill(ui.accent()).press_scale(0.98)
-        .child(text(if o.fresh && !emulator { "Launch with Fresh Data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
+        .child(text(if o.fresh && !emulator && !folded { "Launch with Fresh Data" } else { "Launch" }).font(type_::TITLE).color(Color::WHITE))
         // Nothing chosen yet: choose first, then launch it.
         .on_press(|s: &mut State, tx: &mut Tx| if s.apk.is_some() { s.launch() } else { s.choose_apk(true, tx) });
 
     let summary = o.summary();
-    let open = s.manage.options_open && !emulator;
+    let open = s.manage.options_open && !emulator && !folded;
     let fold = row().key("options").role("button").label("Launch options").expanded(open).focusable(true).w_full().h(26.0).pl(space::S2).pr(4.0).gap(6.0).center_y().radius(radius::MD).hover(t.hover).press(t.press)
         .child(text(if summary.is_empty() || open { "Options".into() } else { summary.clone() }).font(NOTE)
             .color(if open || summary.is_empty() { t.text_secondary } else { t.text }).grow(1.0).shrink().min_w(0.0).truncate())
         .child(ui.arrow(open))
         .on_press(|s: &mut State| s.manage.options_open = !s.manage.options_open);
 
-    let mut launch = col().w_full().px(space::S2).pb(space::S3).gap(space::S2).child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
-        .child(col().w_full().gap(space::S1).child(part(ui, "Launch", None)).child(picker).children(crate::emulator::view::run_in(s, ui)).children((!emulator).then_some(fold))
+    let name = fold::part(s, ui, fold::LAUNCH, "Launch", None);
+    let launch = col().w_full().px(space::S2).pb(space::S3).gap(space::S2).child(el().w_full().h(1.0).fill(t.separator).a11y_hidden());
+    let mut launch = if folded {
+        // What it will do is still said, in a line.
+        let says = crate::emulator::view::target(s).map(|d| format!("In {d}")).or((!summary.is_empty()).then_some(summary));
+        let says = says.map(|w| if o.fresh && !emulator { ui.error("launch-says", w) } else { ui.note("launch-says", w) }.px(space::S2));
+        launch.child(col().w_full().gap(space::S1).child(name).child(row().w_full().gap(space::S2).center_y().child(picker.grow(1.0).shrink().min_w(0.0)).child(go.px(space::S3))).children(says))
+    } else {
+        launch.child(col().w_full().gap(space::S1).child(name).child(picker.w_full()).children(crate::emulator::view::run_in(s, ui)).children((!emulator).then_some(fold))
             // It scrolls past a certain height, and so does the note, so that the running simulators stay in sight.
             .children(open.then(|| col().w_full().max_h(252.0).scroll(ScrollSpec { stick_bottom: false }).child(options(s, ui)))))
-        .child(go);
+        .child(go.w_full())
+    };
     if let Some(note) = &s.note {
         let note = match note { Ok(m) => ui.note("note", m.clone()), Err(e) => ui.error("note", e.clone()) };
         launch = launch.child(col().key("said").w_full().max_h(if open { 92.0 } else { 140.0 }).px(space::S2).scroll(ScrollSpec { stick_bottom: false }).child(note)).children(rescue::view(s, ui)).children(crate::emulator::view::replace(s, ui));
     }
     // With the options open there is room for the running simulators or for these.
     if s.manage.recent.is_empty() || open { return launch; }
-    launch.child(col().key("recent").w_full().child(part(ui, "Recent", None)).children(s.manage.recent.iter().enumerate().map(|(n, r)| recent_row(n, r, ui))))
+    launch.child(col().key("recent").w_full().child(fold::part(s, ui, fold::RECENT, "Recent", None)).children(s.manage.recent.iter().enumerate().filter(|_| !s.folded.contains(fold::RECENT)).map(|(n, r)| recent_row(n, r, ui))))
 }
 
 fn recent_row(n: usize, r: &Recent, ui: Ui) -> El {

@@ -11,12 +11,12 @@ use rune::{ClipboardContent, El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, ro
 use super::apps::{Refusal, Step};
 use super::device::{MOST, TURNS, place};
 use super::virt::Virtual;
+use crate::fold;
 use crate::manage::recent::Change;
 use crate::manage::{change_recent, rescue};
 use crate::model::{Instance, Msg, State, Tab};
 use crate::queue::Kind;
 use crate::ui::{NOTE, Ui, choices as items};
-use crate::view::part;
 
 /// How often to look for new devices: a glance at one small folder.
 const LOOK_SECS: f64 = 5.0;
@@ -24,6 +24,8 @@ const LOOK_SECS: f64 = 5.0;
 #[derive(Default)]
 pub struct Virtuals {
     pub list: Vec<Virtual>,
+    /// There is an SDK to have Android versions and devices in.
+    sdk: bool,
     /// Those started here that are not running yet; with why, those that failed to.
     pub starting: HashMap<String, Option<String>>,
     /// The device that Launch opens apps in. `None`: apksim starts a simulator of its own for each.
@@ -54,7 +56,12 @@ pub fn tick(s: &mut State) {
 }
 
 pub fn look(s: &mut State) {
-    s.background(|b| b.virtuals(), |s, list| { let news = list != s.virtuals.list; s.virtuals.list = list; if news { settle(s); } news });
+    s.background(|b| (b.virtuals(), b.sdk().is_some()), |s, (list, sdk)| {
+        let news = list != s.virtuals.list;
+        s.virtuals.list = list;
+        if news { settle(s); }
+        std::mem::replace(&mut s.virtuals.sdk, sdk) != sdk || news
+    });
 }
 
 /// What runs has changed: one that was started here goes on the stage.
@@ -103,13 +110,15 @@ pub fn places(s: &State) -> Vec<(PathBuf, String)> {
 /// The name with what it is, where that is not plain from the place.
 pub fn label(name: &str) -> String { if name.contains("Emulator") { name.to_owned() } else { format!("{name} (Emulator)") } }
 
-/// What stands under a running one's name in the sidebar.
+/// What stands under a running one's name in the sidebar: which Android it is, unless its name says so. Its panel has the
+/// name that adb knows it by.
 pub fn under(s: &State, i: &Instance) -> String {
     let device = s.device_of(i);
-    // Its name says already which Android it is. The id is what other tools call it.
-    let what = s.virtuals.list.iter().find(|v| v.dir == i.dir && !v.named).filter(|v| v.name.starts_with(device)).map_or(device, |v| v.id.as_str());
-    format!("{what} · emulator-{}", i.port)
+    if s.name_of(i).starts_with(device) { "Running".into() } else { device.into() }
 }
+
+/// The device that Launch opens apps in, if it is not apksim that does.
+pub fn target(s: &State) -> Option<String> { s.virtuals.target.as_deref().and_then(|d| name_of(s, d)).map(|n| label(&n)) }
 
 fn name_of(s: &State, dir: &Path) -> Option<String> { places(s).into_iter().find(|p| p.0 == dir).map(|p| p.1) }
 
@@ -181,7 +190,7 @@ fn stepped(s: &mut State, step: Step, apk: PathBuf, words: String) {
 pub fn run_in(s: &State, ui: Ui) -> Option<El> {
     const HERE: &str = "apksim";
     if places(s).is_empty() { return None; }
-    let now = s.virtuals.target.as_deref().and_then(|d| name_of(s, d)).map(|n| label(&n)).unwrap_or_else(|| HERE.into());
+    let now = target(s).unwrap_or_else(|| HERE.into());
     let menu = ui.menu("run-in", "Run in", &now, |s| menu(s, Some(HERE), s.virtuals.target.as_ref().map_or(Some(HERE), |d| d.to_str())), |s, id| s.virtuals.target = (id != HERE).then(|| id.into()));
     Some(row().key("row-run-in").w_full().h(34.0).pl(space::S2).gap(space::S2).center_y().child(text("Run in").font(NOTE).color(ui.t.text).grow(1.0)).child(menu))
 }
@@ -196,12 +205,14 @@ pub fn replace(s: &State, ui: Ui) -> Option<El> {
 
 // ── the sidebar ────────────────────────────────────────────────────────────
 
-/// The devices that could be started, under the running simulators.
+/// The devices that could be started, under the running simulators, and the way to the window with all of them.
 pub fn sidebar(s: &State, ui: Ui) -> Option<El> {
     let idle: Vec<&Virtual> = s.virtuals.list.iter().filter(|v| !s.instances.iter().any(|i| i.emulated && i.dir == v.dir)).collect();
-    if idle.is_empty() { return None; }
+    if s.virtuals.list.is_empty() && !s.virtuals.sdk { return None; }
     let t = ui.t;
-    Some(col().key("virtuals").w_full().pt(space::S2).child(part(ui, "Android Emulator", None)).children(idle.into_iter().map(|v| {
+    let open = !s.folded.contains(fold::EMULATOR);
+    let all = ui.button("android-open", "Manage…", |_| {}).on_press(super::manager::open);
+    Some(col().key("virtuals").w_full().pt(space::S2).child(fold::part(s, ui, fold::EMULATOR, "Android Emulator", Some(all))).children(idle.into_iter().filter(|_| open).map(|v| {
         let id = v.id.clone();
         let state = s.virtuals.starting.get(&v.id);
         let going = state.is_some_and(Option::is_none);

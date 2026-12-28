@@ -1,0 +1,214 @@
+//! What Google's emulator keeps on this Mac: the Android versions it can run (system images, in the SDK) and the
+//! virtual devices, with their sizes; and deleting them. Nothing is ever deleted through a link, or outside the two
+//! folders these are kept in.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::virt::{self, value};
+use crate::ffi;
+
+/// An Android version that is installed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    /// Where it is in `system-images`: `android-34/google_apis/arm64-v8a`.
+    pub path: String,
+    /// `Android 14`, and what is in it: `Google Play`.
+    pub name: String,
+    pub kind: String,
+    /// `34`, or `35 ext 14`.
+    pub api: String,
+    /// The processor it is for, unless that is this Mac's.
+    pub foreign: Option<String>,
+    /// All that a device needs is there. Else a download or a deletion broke off.
+    pub whole: bool,
+    pub bytes: u64,
+}
+
+/// A virtual device, as far as its place on the disk goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    /// The versions it starts from, as `Version::path`. Nearly always one.
+    pub needs: Vec<String>,
+    pub android: String,
+    pub running: bool,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device> }
+
+/// What to delete. A version that devices need goes only with them: those the user was told of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What { Device(String), Version { path: String, with: Vec<String> } }
+
+fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
+
+/// The folders of a folder by name, no links and nothing hidden.
+fn folders(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect();
+    all.sort();
+    all
+}
+
+/// What it takes of the disk, which can be far less than its length: an image is mostly holes. Links count as themselves.
+fn size(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = fs::symlink_metadata(p) else { return 0 };
+    let own = m.blocks() * 512;
+    if !m.is_dir() { return own; }
+    own + fs::read_dir(p).map_or(0, |l| l.flatten().map(|e| size(&e.path())).sum::<u64>())
+}
+
+/// What Google's word for it means.
+fn kind(tag: &str) -> String {
+    let (tag, pages) = tag.strip_suffix("_ps16k").map_or((tag, ""), |t| (t, ", 16 KB pages"));
+    let says = match tag {
+        "default" => "Plain",
+        "google_apis" => "Google APIs",
+        "google_apis_playstore" => "Google Play",
+        "aosp_atd" | "google_atd" => "For tests",
+        t if t.starts_with("android-wear") => "Watch",
+        t if t.starts_with("android-tv") || t.starts_with("google-tv") => "TV",
+        t if t.starts_with("android-automotive") => "Car",
+        t if t.starts_with("android-desktop") => "Desktop",
+        t => t,
+    };
+    format!("{says}{pages}")
+}
+
+pub fn read(sdk: Option<&Path>, home: Option<&Path>) -> Held {
+    let versions = sdk.map(|s| versions(&s.join("system-images"))).unwrap_or_default();
+    let devices = home.map(|h| devices(h, sdk)).unwrap_or_default();
+    Held { sdk: sdk.map(Path::to_owned), versions, devices }
+}
+
+fn versions(images: &Path) -> Vec<Version> {
+    let mut all = vec![];
+    for platform in folders(images) {
+        for tag in folders(&images.join(&platform)) {
+            for abi in folders(&images.join(&platform).join(&tag)) {
+                let dir = images.join(&platform).join(&tag).join(&abi);
+                let (name, api) = virt::version(&platform);
+                all.push(Version { whole: dir.join("system.img").is_file(), bytes: size(&dir), name, api, kind: kind(&tag),
+                    foreign: (abi != if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" }).then(|| abi.clone()), path: format!("{platform}/{tag}/{abi}") });
+            }
+        }
+    }
+    // The newest first. The numbers in it count as numbers.
+    let number = |v: &Version| v.api.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect::<Vec<u32>>();
+    all.sort_by(|a, b| number(b).cmp(&number(a)).then_with(|| a.path.cmp(&b.path)));
+    all
+}
+
+fn devices(home: &Path, sdk: Option<&Path>) -> Vec<Device> {
+    virt::read(home).into_iter().map(|v| {
+        let config = fs::read_to_string(v.dir.join("config.ini")).unwrap_or_default();
+        let needs: Vec<String> = config.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().starts_with("image.sysdir.")).filter_map(|(_, dir)| {
+            // From the SDK on; some tools write all of it.
+            let dir = Path::new(dir.trim());
+            let dir = sdk.and_then(|s| dir.strip_prefix(s).ok()).unwrap_or(dir).strip_prefix("system-images").ok()?;
+            let parts: Vec<&str> = dir.iter().filter_map(|p| p.to_str()).collect();
+            (parts.len() == 3).then(|| parts.join("/"))
+        }).collect();
+        let platform = needs.first().and_then(|n| n.split('/').next()).map(str::to_owned).or_else(|| value(&config, "target"));
+        Device { android: platform.map(|p| virt::version(&p).0).unwrap_or_else(|| "Android".into()), running: running(&v.dir), bytes: size(&v.dir), needs, id: v.id, name: v.name, dir: v.dir }
+    }).collect()
+}
+
+/// Whether an emulator has it open, also one that does not announce itself. The file with its process stays after a
+/// crash, and the number may be another program's by then.
+fn running(dir: &Path) -> bool {
+    let pid = fs::read_to_string(dir.join("hardware-qemu.ini.lock")).ok().and_then(|p| p.trim_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().ok());
+    pid.is_some_and(|p| ffi::alive(p) && std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &p.to_string()]).output()
+        .map_or(true, |o| { let o = String::from_utf8_lossy(&o.stdout); let name = o.trim().rsplit('/').next().unwrap_or(""); name.starts_with("qemu-system") || name.starts_with("emulator") }))
+}
+
+// ── deleting ───────────────────────────────────────────────────────────────
+
+/// What is being deleted is first renamed to this, with the process that does it: half of it never looks like a whole.
+const GOING: &str = ".apksim-ui-deleting-";
+
+/// Deletes it and gives the bytes that are free again. `open`: the folders of the devices known to run.
+pub fn delete(sdk: Option<&Path>, home: Option<&Path>, what: &What, open: &[PathBuf]) -> Result<u64, String> {
+    let home = home.ok_or("there is no folder with virtual devices")?;
+    let all = devices(home, sdk);
+    match what {
+        What::Device(id) => {
+            let d = all.iter().find(|d| d.id == *id).ok_or("It is no longer there.")?;
+            may_go(home, &all, d, open)?;
+            device(home, d)
+        }
+        What::Version { path, with } => {
+            let images = sdk.ok_or("there is no Android SDK")?.join("system-images");
+            let dir = version_dir(&images, path)?;
+            let users: Vec<&Device> = all.iter().filter(|d| d.needs.contains(path)).collect();
+            if let Some(d) = users.iter().find(|d| !with.contains(&d.id)) { return Err(format!("{} needs it too by now. Nothing was deleted.", d.name)); }
+            // All of them can go, or none does.
+            for d in &users { may_go(home, &all, d, open)?; }
+            let mut freed = 0;
+            for d in users { freed += device(home, d)?; }
+            freed += remove(&images, &dir, &path.replace('/', "-"))?;
+            // Only when that was the last one in them: a folder with anything in it stays.
+            for up in dir.ancestors().skip(1).take(2) { if fs::remove_dir(up).is_err() { break; } }
+            Ok(freed)
+        }
+    }
+}
+
+/// The folder of a version, if each part of the way is a folder spelled exactly so and no link.
+fn version_dir(images: &Path, path: &str) -> Result<PathBuf, String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 3 { return Err(format!("not an Android version: {path}")); }
+    if !is_real_dir(images) { return Err("The SDK’s folder for Android versions is a link. It is left alone.".into()); }
+    let mut dir = images.to_owned();
+    for p in parts {
+        // Hidden ones and `..` are never among them.
+        if !folders(&dir).iter().any(|n| n == p) { return Err("It is no longer there.".into()); }
+        dir.push(p);
+    }
+    Ok(dir)
+}
+
+/// Whether a device can be deleted.
+fn may_go(home: &Path, all: &[Device], d: &Device, open: &[PathBuf]) -> Result<(), String> {
+    if d.running || open.contains(&d.dir) { return Err(format!("{} is running. Quit it first.", d.name)); }
+    let real = |p: Option<&Path>| p.and_then(|p| fs::canonicalize(p).ok());
+    let inside = real(d.dir.parent()).is_some_and(|p| Some(p) == real(Some(home)));
+    if !inside || !is_real_dir(&d.dir) || d.dir.extension().is_none_or(|e| e != "avd") { return Err(format!("{} is not kept with the other devices: {}. It is left alone.", d.name, d.dir.display())); }
+    if all.iter().any(|o| o.id != d.id && o.dir == d.dir) { return Err(format!("{} shares its folder with another device. It is left alone.", d.name)); }
+    Ok(())
+}
+
+fn device(home: &Path, d: &Device) -> Result<u64, String> {
+    let ini = home.join(format!("{}.ini", d.id));
+    let name = d.dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let freed = remove(home, &d.dir, &name)?;
+    match fs::remove_file(&ini) { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", ini.display())), _ => Ok(freed) }
+}
+
+/// Deletes a folder by way of another name in `under`, which is on the same disk.
+fn remove(under: &Path, dir: &Path, name: &str) -> Result<u64, String> {
+    sweep(under);
+    let (bytes, going) = (size(dir), under.join(format!("{GOING}{}-{name}", std::process::id())));
+    fs::rename(dir, &going).map_err(|e| format!("could not delete it: {e}"))?;
+    fs::remove_dir_all(&going).map_err(|e| format!("could not delete all of it: {e}. What is left is in {}.", going.display()))?;
+    Ok(bytes)
+}
+
+/// What an earlier run of this app was deleting when it ended.
+fn sweep(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().into_string().unwrap_or_default();
+        let pid = name.strip_prefix(GOING).and_then(|n| n.split('-').next()?.parse::<u32>().ok());
+        if pid.is_some_and(|p| p != std::process::id() && !ffi::alive(p)) && is_real_dir(&e.path()) { fs::remove_dir_all(e.path()).ok(); }
+    }
+}
+
+#[cfg(test)]
+mod tests;

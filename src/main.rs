@@ -13,6 +13,7 @@ mod debug;
 mod detach;
 mod emulator;
 mod feed;
+mod fold;
 mod ffi;
 mod inspect;
 mod manage;
@@ -53,7 +54,7 @@ fn emulated(s: &mut State, up: bool) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    // Any window may be the only one in sight, so each keeps the time.
+    // Any window with a simulator may be the only one in sight, so each keeps the time.
     let own = detach::port(tx.window_key());
     let ahead = detach::ahead(s, now, own);
     let now = now + ahead;
@@ -222,6 +223,15 @@ fn main() {
                 s.virtuals.target = Some("/avd/pixel_9.avd".into());
                 s.launch();
                 s.drain();
+            }),
+            // What the emulator keeps, with `--window android`: as it is, and one version about to be deleted.
+            ("android", |s| { emulated(s, true); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); }),
+            ("android-delete", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::manager::scene(s); }),
+            // The sidebar with parts of it folded; and Launch alone, with something chosen.
+            ("folded", |s| {
+                emulated(s, false);
+                manage::scene(s, "recent");
+                s.folded = [fold::LAUNCH, fold::EMULATOR].map(String::from).into();
             }),
             ("no-sidebar", |s| { mocked(s); s.sidebar = false; }),
             ("no-panel", |s| { mocked(s); s.panel = false; }),

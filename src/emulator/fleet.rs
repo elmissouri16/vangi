@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::Emulators;
 use super::apps::{self, Refusal, Step};
+use super::disk::{self, Held, What};
 use super::logcat::App;
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
@@ -58,6 +59,12 @@ impl Backend for Fleet {
     fn front(&self, port: u16) -> Result<Option<App>, String> { self.emulators.front(port) }
     fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
     fn virtuals(&self) -> Vec<Virtual> { virt::list() }
+    fn sdk(&self) -> Option<PathBuf> { virt::sdk() }
+    fn held(&self) -> Held { disk::read(virt::sdk().as_deref(), virt::home().as_deref()) }
+    fn delete(&self, what: &What) -> Result<u64, String> {
+        let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect();
+        disk::delete(virt::sdk().as_deref(), virt::home().as_deref(), what, &open)
+    }
     fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
         // Those of others are left as they are: a test may count on it.
         if let Some(v) = virt::list().into_iter().find(|v| v.id == id && v.bare) { self.emulators.wake(v.dir); }

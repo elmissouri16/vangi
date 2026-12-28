@@ -22,6 +22,7 @@ recorded under "Findings" below, not assumed.
 | adb | done; works with `flutter run`; not tried with Android Studio |
 | Google's Android Emulator | done: screen and input, apps, controls |
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
+| Android versions and devices, folding sidebar | folding sidebar, seeing and deleting done; downloads and making devices planned |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -230,6 +231,42 @@ here, 0.5 ms to copy a frame; about 2 GB of memory; 14 s to start, 50 s the firs
 62. Quitting `flutter run` leaves the simulator running with `activity=none` and a black screen, which `restart` opens again. A starting app
     says `none` too, so it counts as closed only after 3 s.
 63. Flutter's screen is one `FlutterView` with `virtual` nodes from its accessibility labels.
+
+## Android versions and devices
+
+What was asked for: fold the Launch part of the sidebar away; get, manage and delete Android versions for the emulator; set up devices in detail.
+
+- [x] A. **Folding sidebar.** Launch, Recent, Simulators and Android Emulator each fold with a click on their name. Folded, Launch is one line: the
+      chosen APK and the Launch button, with the options in use in grey beneath. What is folded is remembered. View menu item with a shortcut.
+- [x] B. **The Android window: see and delete.** (`src/emulator/disk.rs`, `manager.rs`) A window of its own (View menu, and **Manage…** beside "Android Emulator"), as the sidebar is
+      too narrow. Two lists, Devices and Versions, with sizes on disk and a total. Deleting asks first and says what goes and how much it frees.
+      Not while the device runs; a version that devices need names them, and goes only together with them. Only inside the SDK's `system-images`
+      and the devices' own folders, never through a link out of them.
+- [ ] C. **Download versions.** Android 5 to the newest, by Android's name. Type: Plain, Google APIs, Google Play, For tests. Only the newest
+      revision of finished versions; betas and 16 KB page variants behind a switch. Progress, cancel, going on after a break, and a check of
+      the space first. Google's licence is shown when it has not been accepted yet. An installed version with a newer revision offers an update.
+- [ ] D. **Make and edit devices.** New: name, version (one not installed is downloaded first), model. More: screen size and density, memory, cores,
+      storage, keyboard, cameras, sound, full start or quick start. Edit, Duplicate, Erase Data, Show in Finder. Changes count from the next start.
+- [ ] E. **Leftovers.** Versions no device uses, devices whose version is gone, broken downloads, a second copy of the emulator: listed with their
+      sizes, deleted one by one, never by themselves.
+
+How: without Google's `sdkmanager`. It needs Java, shows no usable progress and unpacks to full size. The lists are public XML, the packages
+zip files with a SHA-1. macOS has `curl` and `tar`. `package.xml` is written as Google's tools write it, so Android Studio sees the same versions.
+A download is unpacked in a folder beside its place and moved there last, so that a broken one never looks installed.
+
+Tests: a scratch SDK and a scratch `ANDROID_AVD_HOME` throughout, a small server for the downloads; then one real old and one real new version. The
+user's own versions and devices are only ever read by checks.
+
+64. A running emulator has its process in `hardware-qemu.ini.lock` in the device's folder, also when it does not announce itself.
+65. Sizes are what the blocks on the disk take: 8.7 GB for the installed version. Reading them all takes 16 ms.
+66. Deleting renames first (`.apksim-ui-deleting-PID-…`), so that half of a version never looks like one; the next deletion clears up after a crash.
+
+Measured before planning:
+- Lists for arm64: four XML files, about 850 KB, 0.3 s each. Android 14 plain is a 705 MB download, Google Play versions up to 2.4 GB. Google's
+  server lets a download go on from the middle.
+- The installed Android 14 (ATD) takes 8.1 GB, but 87 % of its `system.img` is zeros: about 1.1 GB is real. `tar -xS` leaves such holes out
+  (tried with a made-up file: 3 MB instead of 477 MB), `ditto` does not. To be tried: that the emulator starts from such an image.
+- `sdkmanager` 19 runs with the Java inside apksim, but warns that it is too old for the present format.
 
 ## Findings
 

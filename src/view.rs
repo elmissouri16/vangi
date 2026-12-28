@@ -5,6 +5,7 @@ use rune::tok::{self, Theme, radius, space, type_};
 use rune::{ChromeInsets, Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text};
 
 use crate::beside::Phone;
+use crate::fold;
 use crate::model::{Instance, LogLine, Picture, State, Tab, key_commands};
 use crate::ui::{BESIDE, CLOSE, DETACH, LEFT_SIDE, NOTE, RIGHT_SIDE, Ui};
 
@@ -64,25 +65,20 @@ pub(crate) fn plain(permission: &str) -> String {
 
 // ── sidebar ────────────────────────────────────────────────────────────────
 
-/// The name of a part of the sidebar.
-pub(crate) fn part(ui: Ui, title: &str, side: Option<El>) -> El {
-    row().w_full().h(26.0).pl(space::S2).gap(space::S2).center_y()
-        .child(text(title.to_owned()).font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().truncate()).children(side)
-}
-
 fn sidebar(s: &State, ui: Ui) -> El {
     // Those in their own windows are not the stage's.
     let several = s.instances.len() > s.detached.len() + 1;
     let all = s.stage.len() > 1;
-    let side = several.then(|| ui.button("stage-all", if all { "Show One" } else { "Show All" }, move |s| if all { s.show_one() } else { s.show_all() }));
+    let open = !s.folded.contains(fold::SIMULATORS);
+    let side = if !open { (!s.instances.is_empty()).then(|| text(s.instances.len().to_string()).key("how-many").font(NOTE).color(ui.t.text_secondary).pr(space::S2)) } else { several.then(|| ui.button("stage-all", if all { "Show One" } else { "Show All" }, move |s| if all { s.show_one() } else { s.show_all() })) };
     let mut list = col().w_full().gap(2.0);
-    for i in &s.instances { list = list.child(instance(s, i, several, ui)).children(crate::manage::row_note(s, i, ui)); }
-    if s.instances.is_empty() { list = list.child(ui.note("none-running", "Nothing is running yet.").px(space::S2).py(6.0)); }
+    for i in s.instances.iter().filter(|_| open) { list = list.child(instance(s, i, several, ui)).children(crate::manage::row_note(s, i, ui)); }
+    if s.instances.is_empty() && open { list = list.child(ui.note("none-running", "Nothing is running yet.").px(space::S2).py(6.0)); }
     list = list.children(crate::emulator::view::sidebar(s, ui));
     col().w(SIDEBAR).h_full().fill(ui.t.card)
         .child(row().w_full().h(BAND).pr(9.0).center_y().window_drag().child(el().grow(1.0)).child(sidebar_button(ui)))
         .child(col().w_full().px(space::S2).gap(space::S1).grow(1.0).shrink().min_h(0.0)
-            .child(part(ui, "Simulators", side))
+            .child(fold::part(s, ui, fold::SIMULATORS, "Simulators", side))
             .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0)))
         .child(crate::manage::launcher(s, ui))
 }

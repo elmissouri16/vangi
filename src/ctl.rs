@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::manage::launch::Failure;
 use crate::feed::Feed;
 use crate::emulator::apps::{Refusal, Step};
+use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
@@ -77,6 +78,12 @@ pub trait Backend: Send + Sync {
     fn logcat(&self, _port: u16, _of: Option<&App>, _after: u64) -> Result<TcpStream, String> { Err("no Android Emulator".into()) }
     /// The virtual devices Google's emulator could run here.
     fn virtuals(&self) -> Vec<Virtual> { vec![] }
+    /// Google's SDK, which the emulator is part of.
+    fn sdk(&self) -> Option<PathBuf> { None }
+    /// The Android versions and virtual devices, with what they take of the disk.
+    fn held(&self) -> Held { Held::default() }
+    /// Deletes one for good. How many bytes that freed.
+    fn delete(&self, _: &What) -> Result<u64, String> { Err("no Android Emulator".into()) }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later.
     fn start_virtual(&self, _id: &str, _failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> { Err("no Android Emulator".into()) }
     /// Opens an APK in the virtual device of this folder, once that is up. Blocks. With a package to `replace`, that

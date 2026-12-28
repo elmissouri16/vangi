@@ -13,9 +13,9 @@ fn every_menu_item_has_its_own_id_and_every_shortcut_needs_command() {
     let n = ids.len();
     ids.sort();
     ids.dedup();
-    assert_eq!((n, ids.len()), (17, 17));
+    assert_eq!((n, ids.len()), (19, 19));
     // `item` leaves out a chord it cannot read: all are read.
-    for keys in ["mod+o", "mod+s", "mod+backspace", "mod+shift+h", "mod+shift+u", "mod+r", "mod+shift+]", "mod+shift+[", "mod+1", "mod+5", "mod+alt+s", "mod+alt+i", "mod+shift+a"] {
+    for keys in ["mod+o", "mod+s", "mod+backspace", "mod+shift+h", "mod+shift+u", "mod+r", "mod+shift+]", "mod+shift+[", "mod+1", "mod+5", "mod+alt+s", "mod+alt+i", "mod+alt+l", "mod+alt+a", "mod+shift+a"] {
         let k: Shortcut = keys.parse().unwrap();
         assert!(k.modifiers().cmd || !cfg!(target_os = "macos"), "{keys}");
     }

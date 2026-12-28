@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rune::{App, MenuItem, Shortcut, Tx};
 
 use crate::emulator::parts;
+use crate::fold;
 use crate::model::{Shot, State, Tab};
 
 fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut Tx)) -> MenuItem<State> {
@@ -31,6 +32,11 @@ pub fn toggle_panel(s: &mut State) {
 
 pub fn toggle_sidebar(s: &mut State) { s.sidebar = !s.sidebar; }
 
+/// Folds the lower part of the sidebar away or opens it, and the sidebar with it.
+fn toggle_launch(s: &mut State) {
+    if s.sidebar { fold::toggle(s, fold::LAUNCH) } else { s.sidebar = true; fold::unfold(s, fold::LAUNCH); }
+}
+
 fn items() -> Vec<MenuItem<State>> {
     vec![
         item("Launch an APK…", "File", "launch", "mod+o", |s, tx| s.choose_apk(true, tx)),
@@ -44,10 +50,13 @@ fn items() -> Vec<MenuItem<State>> {
         item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
         item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
         item("Sidebar", "View", "sidebar", "mod+alt+s", |s, _| toggle_sidebar(s)),
+        item("Launch Options", "View", "launcher", "mod+alt+l", |s, _| toggle_launch(s)),
         item("Controls", "View", "panel", "mod+alt+i", |s, _| toggle_panel(s)),
         MenuItem::separator().menu("View"),
         item("All Simulators at Once", "View", "all", "mod+shift+a", |s, _| if s.stage.len() > 1 { s.show_one() } else { s.show_all() }),
         item("Screen in Its Own Window", "View", "detach", "mod+shift+d", crate::detach::toggle),
+        MenuItem::separator().menu("View"),
+        item("Android Versions and Devices…", "View", "android", "mod+alt+a", crate::emulator::manager::open),
         MenuItem::separator().menu("View"),
         item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
         item("App", "View", "tab-2", "mod+2", |s, _| show(s, Tab::App)),

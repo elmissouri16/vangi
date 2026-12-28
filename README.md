@@ -109,6 +109,10 @@ without a window of its own, and it joins the simulators here: live screen, taps
 several at once, a window of its own, and Quit. It needs the SDK's `emulator`, looked for where Android Studio puts it and in
 `ANDROID_HOME`.
 
+**What it keeps on the Mac:** **Manage…** beside "Android Emulator" (or ⌥⌘A) opens a window with the virtual devices and the Android versions,
+each with what it takes of the disk. Start or show a device there, and delete either for good after one question. A device that runs has to be
+quit first. A version that devices need goes only together with them, and says which. The versions are Android Studio's too.
+
 **Opening an app in one:** choose it under **Run in**, above Launch, or **Choose an APK…** in its panel. A device that is off is started
 first. Launch, the recent APKs and dropped files then all go there, until **Run in** says apksim again. What the app has stored in the
 device stays; a build signed with another key can only replace it with its data, which is asked first. When apksim cannot run an app,
@@ -124,7 +128,7 @@ the sidebar offers **Open in** a virtual device under the reason. An app that cr
 
 Accented letters are typed as keys. Other scripts and emoji go through the phone's clipboard.
 
-- **Names:** one that nobody named goes by its Android, "Android 14 Emulator", with its id under it or in its tooltip.
+- **Names:** one that nobody named goes by its Android, "Android 14 Emulator", with its id in its tooltip while it is off. The panel says what adb calls a running one.
 - **It is a whole Android**, so it costs more than an apksim: 14 to 50 seconds to start and about 2 GB of memory. At rest it
   uses a few percent of one core.
 - **One started elsewhere** is listed and says that its owner keeps control. Quit it there and start it here.
@@ -132,6 +136,11 @@ Accented letters are typed as keys. Other scripts and emoji go through the phone
   before Android had fully started has to be opened again.
 - **Location:** Android itself gives apps in the background a new place only every half hour.
 - **Not for it:** the inspector, network conditions and recordings. They are for apksim's simulators.
+
+## The sidebar
+
+A click on Simulators, Android Emulator, Launch or Recent folds that part away, and it stays so the next time. Folded, Launch (⌥⌘L) is one line:
+the APK, the button, and what it will be launched with.
 
 ## adb
 

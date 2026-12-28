@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use crate::ctl::Backend;
 use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::device::{self, Battery};
+use crate::emulator::disk::{Device, Held, Version, What};
 use crate::emulator::logcat::App;
 use crate::emulator::virt::Virtual;
 use crate::model::{Instance, Shot};
@@ -31,7 +32,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -50,6 +51,7 @@ impl Mock {
             leases: Mutex::default(),
             emulators: Mutex::default(),
             phone: Mutex::default(),
+            deleted: Mutex::default(),
         }
     }
 
@@ -134,7 +136,30 @@ impl Backend for Mock {
     }
 
     fn virtuals(&self) -> Vec<Virtual> {
-        [("pixel_9", "Pixel 9", false), ("tests", "Android 14 Emulator", true)].map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), named: !bare, dir: format!("/avd/{id}.avd").into(), bare }).into()
+        let deleted = self.deleted.lock().unwrap();
+        [("pixel_9", "Pixel 9", false), ("tests", "Android 14 Emulator", true)].into_iter().filter(|v| !deleted.iter().any(|d| d == v.0)).map(|(id, name, bare)| Virtual { id: id.into(), name: name.into(), named: !bare, dir: format!("/avd/{id}.avd").into(), bare }).collect()
+    }
+
+    fn sdk(&self) -> Option<PathBuf> { Some("/sdk".into()) }
+
+    fn held(&self) -> Held {
+        let version = |path: &str, name: &str, api: &str, kind: &str, mb: u64| Version { path: path.into(), name: name.into(), kind: kind.into(), api: api.into(), foreign: None, whole: true, bytes: mb * 1_000_000 };
+        let devices = self.virtuals();
+        let deleted = self.deleted.lock().unwrap();
+        let needs = |id: &str| if id == "tests" { ("android-34/aosp_atd/arm64-v8a", "Android 14", 2_140) } else { ("android-36/google_apis_playstore/arm64-v8a", "Android 16", 6_480) };
+        Held {
+            sdk: self.sdk(),
+            versions: [version("android-36/google_apis_playstore/arm64-v8a", "Android 16", "36", "Google Play", 9_300), version("android-34/aosp_atd/arm64-v8a", "Android 14", "34", "For tests", 8_100),
+                version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path)).collect(),
+            devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); Device { needs: vec![n.into()], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
+        }
+    }
+
+    fn delete(&self, what: &What) -> Result<u64, String> {
+        self.sent.lock().unwrap().push(match what { What::Device(id) => format!("delete {id}"), What::Version { path, with } => format!("delete {path} with {}", with.join(",")) });
+        let mut deleted = self.deleted.lock().unwrap();
+        match what { What::Device(id) => deleted.push(id.clone()), What::Version { path, with } => { deleted.push(path.clone()); deleted.extend(with.iter().cloned()); } }
+        Ok(3_020_000_000)
     }
 
     fn start_virtual(&self, id: &str, _: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {

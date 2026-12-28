@@ -18,21 +18,37 @@ pub struct Virtual {
 }
 
 /// Where the devices are listed, as the emulator looks for them.
+pub fn home() -> Option<PathBuf> { homes(&|k| std::env::var_os(k)) }
+
 fn homes(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     set("ANDROID_AVD_HOME").or_else(|| Some(set("ANDROID_USER_HOME").or_else(|| Some(set("HOME")?.join(".android")))?.join("avd")))
 }
 
-pub fn list() -> Vec<Virtual> { homes(&|k| std::env::var_os(k)).map(|d| read(&d)).unwrap_or_default() }
+pub fn list() -> Vec<Virtual> { home().map(|d| read(&d)).unwrap_or_default() }
 
-fn value(raw: &str, k: &str) -> Option<String> {
+pub fn value(raw: &str, k: &str) -> Option<String> {
     raw.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k)).map(|(_, v)| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 /// `Android 14` for `android-34`. Google counts both up by one a year since 13.
 fn android(target: &str) -> Option<String> {
     let api: u32 = target.strip_prefix("android-")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
-    Some(format!("Android {}", match api { 0..26 => return None, 26 => "8".into(), 27 => "8.1".into(), 28 => "9".into(), 29 => "10".into(), 30 => "11".into(), 31 => "12".into(), 32 => "12L".into(), _ => (api - 20).to_string() }))
+    Some(format!("Android {}", match api { 0..21 => return None, 21 => "5".into(), 22 => "5.1".into(), 23 => "6".into(), 24 => "7".into(), 25 => "7.1".into(), 26 => "8".into(), 27 => "8.1".into(), 28 => "9".into(), 29 => "10".into(), 30 => "11".into(), 31 => "12".into(), 32 => "12L".into(), _ => (api - 20).to_string() }))
+}
+
+/// What people call a platform of the SDK, and its API level: `Android 15` and `35 ext 14` for `android-35-ext14`,
+/// `Android 18 beta 2` for `android-38.0-beta2`.
+pub fn version(platform: &str) -> (String, String) {
+    let rest = platform.strip_prefix("android-").unwrap_or(platform);
+    let Some(name) = android(platform) else {
+        if rest.to_ascii_lowercase().starts_with("canary") { return ("Android Canary".into(), rest.to_owned()); }
+        return (format!("Android {rest}"), rest.to_owned());
+    };
+    let (api, more) = rest.split_once('-').unwrap_or((rest, ""));
+    let spaced = more.find(|c: char| c.is_ascii_digit()).map_or(more.to_owned(), |i| format!("{} {}", &more[..i], &more[i..]));
+    let of = |a: &str, b: &str| if b.is_empty() { a.to_owned() } else { format!("{a} {b}") };
+    if more.starts_with("ext") { (name, of(api, &spaced)) } else { (of(&name, &spaced), api.to_owned()) }
 }
 
 /// What to call a device, and whether someone named it. Android Studio asks for a name; `avdmanager` only for an id.
@@ -59,11 +75,19 @@ pub fn read(home: &Path) -> Vec<Virtual> {
     all
 }
 
+/// The SDK that the emulator is started from; without an emulator, the one that is there.
+pub fn sdk() -> Option<PathBuf> {
+    program(|k| std::env::var_os(k)).map(|p| p.1).or_else(|| sdks(&|k| std::env::var_os(k)).find(|d| d.is_dir()))
+}
+
+fn sdks(var: &impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = PathBuf> {
+    let home = var("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
+    ["ANDROID_HOME", "ANDROID_SDK_ROOT"].map(var).into_iter().flatten().filter(|v| !v.is_empty()).map(PathBuf::from).chain(home)
+}
+
 /// The `emulator` program and the SDK it is in.
 fn program(var: impl Fn(&str) -> Option<OsString>) -> Option<(PathBuf, PathBuf)> {
-    let home = var("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
-    ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(|k| var(k)).map(PathBuf::from).chain(home)
-        .map(|sdk| (sdk.join("emulator/emulator"), sdk)).find(|(p, _)| p.is_file())
+    sdks(&var).map(|sdk| (sdk.join("emulator/emulator"), sdk)).find(|(p, _)| p.is_file())
 }
 
 /// Starts a device. `failed` hears why, if it ends without having been asked to. It is left running when this app quits, as
@@ -118,6 +142,13 @@ mod tests {
         assert_eq!((all[0].named, all[4].named), (false, true));
         assert_eq!(["android-26", "android-32", "android-33", "android-37", "android-Baklava"].map(android).map(Option::unwrap_or_default), ["Android 8", "Android 12L", "Android 13", "Android 17", ""]);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn platforms_have_names_that_people_know() {
+        let of = |p| { let (n, a) = version(p); format!("{n}, {a}") };
+        assert_eq!(["android-21", "android-34", "android-35-ext14", "android-36.1", "android-38.0-beta2", "android-canary-20261209", "android-CANARY", "android-Baklava"].map(of),
+            ["Android 5, 21", "Android 14, 34", "Android 15, 35 ext 14", "Android 16, 36.1", "Android 18 beta 2, 38.0", "Android Canary, canary-20261209", "Android Canary, CANARY", "Android Baklava, Baklava"]);
     }
 
     #[test]
