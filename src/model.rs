@@ -371,6 +371,7 @@ pub struct State {
     /// The custom size being typed, and what is wrong with it.
     pub size: TextEdit,
     pub size_error: Option<String>,
+    pub settings: crate::settings::Settings,
     pub inspect: crate::inspect::Inspect,
     pub manage: crate::manage::Manage,
     pub debug: crate::debug::Debug,
@@ -394,7 +395,7 @@ impl Default for State {
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
             inspect: Default::default(), manage: Default::default(), debug: Default::default(),
-            presets: HashMap::new(), size: TextEdit::default(), size_error: None,
+            presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(),
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
     }

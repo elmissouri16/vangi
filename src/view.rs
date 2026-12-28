@@ -2,9 +2,10 @@
 //! UI tree and command log on the right.
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text, text_input};
+use rune::{Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text};
 
-use crate::model::{NO_RADIO, Picture, State, Tab};
+use crate::model::{Picture, State, Tab};
+use crate::ui::Ui;
 
 const SIDEBAR: f32 = 272.0;
 const PANEL: f32 = 380.0;
@@ -14,18 +15,6 @@ const FIT: (f32, f32) = (420.0, 560.0);
 const BORDER: f32 = 8.0;
 /// How wide the buttons under the screen are in one row.
 const NAV_W: f32 = 330.0;
-/// The permissions with a chip: its key, its label, and what it grants, in apksim's short names.
-const PERMISSIONS: &[(&str, &str, &[&str])] = &[
-    ("camera", "Camera", &["CAMERA"]),
-    ("mic", "Microphone", &["RECORD_AUDIO"]),
-    ("location", "Location", &["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]),
-    ("notify", "Notifications", &["POST_NOTIFICATIONS"]),
-    ("photos", "Photos", &["READ_MEDIA_IMAGES"]),
-    ("contacts", "Contacts", &["READ_CONTACTS"]),
-    ("calendar", "Calendar", &["READ_CALENDAR"]),
-    ("bluetooth", "Bluetooth", &["BLUETOOTH_CONNECT", "BLUETOOTH_SCAN"]),
-];
-
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(cx.system_dark());
     let dark = cx.system_dark();
@@ -49,23 +38,6 @@ pub(crate) fn chip(t: Theme, dark: bool, key: String, label: &str, on: bool, pre
         .hover(t.hover).press(t.press)
         .child(text(label).font(type_::LABEL).color(if on { accent } else { t.text }))
         .on_press(press)
-}
-
-/// Time zones with a chip: one with no summer time, two that change theirs on different days, one half an
-/// hour off, and one a day ahead of the west.
-const ZONES: &[(&str, &str)] = &[("UTC", "UTC"), ("America/New_York", "New York"), ("Europe/London", "London"), ("Asia/Kolkata", "Kolkata"), ("Asia/Tokyo", "Tokyo")];
-
-/// A device preset's name for people: its skin's title if it has one, else made from the name.
-fn device_label(s: &State, name: &str) -> String {
-    match name {
-        "tv" => return "TV".into(),
-        "auto" => return "Car".into(),
-        "watch-small" => return "Small watch".into(),
-        "watch-large" => return "Large watch".into(),
-        _ => {}
-    }
-    if let Some(k) = s.skins.iter().find(|k| k.name == name) { return k.title.clone(); }
-    name.split('-').map(plain).collect::<Vec<_>>().join(" ")
 }
 
 /// `RECORD_AUDIO` or `com.example.permission.READ_THINGS` in words.
@@ -275,26 +247,21 @@ fn empty(s: &State, t: Theme) -> El {
 // ── the right-hand panel ───────────────────────────────────────────────────
 
 fn panel(s: &State, t: Theme, dark: bool) -> El {
-    let tab = |key: &'static str, label: &'static str, which: Tab| {
-        let on = s.tab == which;
-        el().key(key).role("tab").label(label).checked(on).focusable(true).grow(1.0).h(28.0).center().radius(radius::SM)
-            .fill(if on { t.card } else { Color::TRANSPARENT })
-            .hover(t.hover)
-            .child(text(label).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); crate::manage::shown(s); crate::debug::sync(s); })
-    };
-    let tabs = row().w_full().padding(3.0).gap(2.0).radius(radius::MD).fill(t.control_track)
-        .child(tab("tab-device", "Device", Tab::Device))
-        .child(tab("tab-manage", "App", Tab::App))
-        .child(tab("tab-inspect", "Inspector", Tab::Inspect))
-        .child(tab("tab-debug", "Debug", Tab::Debug))
-        .child(tab("tab-log", "Log", Tab::Log));
+    let ui = Ui { t, dark };
+    const TABS: [(&str, &str, Tab); 5] = [("tab-device", "Device", Tab::Device), ("tab-manage", "App", Tab::App), ("tab-inspect", "Inspector", Tab::Inspect),
+        ("tab-debug", "Debug", Tab::Debug), ("tab-log", "Log", Tab::Log)];
+    let tabs = ui.segmented(PANEL - 32.0, "tab", &TABS.map(|(key, label, _)| (key.to_owned(), label)), TABS.iter().position(|x| x.2 == s.tab), |s, i| {
+        s.tab = TABS[i].2;
+        crate::inspect::sync(s);
+        crate::manage::shown(s);
+        crate::debug::sync(s);
+    });
     let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs).children(crate::manage::banner(s, t, dark));
     let body = if s.current().is_none() && !(s.tab == Tab::Debug && s.debug.keeps()) {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
-            Tab::Device => ("pane-device", device(s, t, dark)),
+            Tab::Device => ("pane-device", crate::settings::view(s, ui)),
             Tab::App => ("pane-manage", crate::manage::view(s, t, dark)),
             Tab::Inspect => ("pane-inspect", crate::inspect::view(s, t, dark)),
             Tab::Debug => ("pane-debug", crate::debug::view(s, t, dark)),
@@ -309,135 +276,6 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
             .scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-
-fn device(s: &State, t: Theme, dark: bool) -> El {
-    let d = &s.dev;
-    // Each option is (value sent, label shown).
-    let opts = |name: &'static str, vals: &[(&'static str, &'static str)], now: Option<&str>, verb: &'static str| {
-        let mut r = row().gap(6.0);
-        for &(v, label) in vals {
-            r = r.child(chip(t, dark, format!("{name}-{v}"), label, now == Some(v), move |s| s.send(format!("{verb} {v}"))));
-        }
-        r
-    };
-    // A value set elsewhere that no chip stands for is named beside the heading.
-    let choice = |label: &str, name: &'static str, vals: &[&'static str], now: Option<&str>, verb: &'static str| {
-        let pairs: Vec<_> = vals.iter().map(|&x| (x, x)).collect();
-        let mut head = row().gap(6.0).child(heading(t, label));
-        if let Some(v) = now.filter(|v| !vals.contains(v)) {
-            head = head.child(text(v.to_owned()).key(format!("{name}-other")).font(type_::LABEL).color(tok::accent(0, dark)));
-        }
-        col().w_full().gap(8.0).child(head).child(opts(name, &pairs, now, verb))
-    };
-    // Conditions and radios are separate: with both radios off, "online" is still offline.
-    let radio = |key: &str, label: &str, name: &'static str, on: Option<bool>| chip(t, dark, key.into(), label, on == Some(true),
-        move |s| s.send(format!("network {name} {}", if on == Some(true) { "off" } else { "on" })));
-    let mut net_head = row().gap(6.0).child(heading(t, "Network"));
-    if let Some(n) = d.net.as_deref().filter(|n| !["online", "3g", "lossy", "offline"].contains(n)) {
-        let ink = if n == NO_RADIO { t.text_secondary } else { tok::accent(0, dark) };
-        net_head = net_head.child(text(n.to_owned()).key("net-other").font(type_::LABEL).color(ink));
-    }
-    let network = col().w_full().gap(8.0).child(net_head)
-        .child(opts("net", &[("online", "Online"), ("3g", "3G"), ("lossy", "Lossy"), ("offline", "Offline")], d.net.as_deref(), "network"))
-        .child(row().gap(6.0).child(radio("wifi", "Wi-Fi", "wifi", d.wifi)).child(radio("cell", "Mobile data", "cellular", d.cell)));
-
-    // A lit chip is a granted permission. Granted ones that no lit chip covers get their own.
-    let has = |p: &str| d.granted.iter().any(|g| g == p);
-    let toggle = |key: String, label: &str, on: bool, names: String|
-        chip(t, dark, key, label, on, move |s| s.send(format!("permission {} {names}", if on { "revoke" } else { "grant" })));
-    let mut chips = vec![];
-    let mut covered: Vec<&str> = vec![];
-    for (key, label, names) in PERMISSIONS {
-        let on = names.iter().all(|n| has(n));
-        if on { covered.extend(*names); }
-        chips.push(toggle(format!("perm-{key}"), label, on, names.join(" ")));
-    }
-    for p in d.granted.iter().filter(|p| !covered.contains(&p.as_str())) { chips.push(toggle(format!("perm-{p}"), &plain(p), true, p.clone())); }
-    if !d.granted.is_empty() { chips.push(chip(t, dark, "perm-reset".into(), "Reset all", false, |s| s.send("permission reset"))); }
-    let wrap = |chips: Vec<El>| chips.into_iter().fold(row().w_full().flex_wrap().gap(6.0), El::child);
-    let permissions = wrap(chips);
-
-
-    let titled = |label: &str, key: &'static str, other: Option<&str>, body: El| {
-        let mut head = row().gap(6.0).child(heading(t, label));
-        if let Some(o) = other { head = head.child(text(o.to_owned()).key(key).font(type_::LABEL).color(tok::accent(0, dark))); }
-        col().w_full().gap(8.0).child(head).child(body)
-    };
-
-    // Every device the instance knows, then any other size.
-    let now = d.device.as_deref().map(|n| if n == "wear" { "watch" } else { n });
-    let names = s.devices();
-    let mut head = row().gap(6.0).child(heading(t, "Device"));
-    if let Some(n) = now.filter(|n| !names.contains(n)) { head = head.child(text(n.to_owned()).key("dev-other").font(type_::LABEL).color(tok::accent(0, dark))); }
-    if let Some((w, h)) = d.size { head = head.child(text(format!("{w} × {h} dp")).key("dev-size").font(type_::LABEL).color(t.text_secondary)); }
-    let mut devices = col().w_full().gap(8.0).child(head)
-        .child(wrap(names.iter().map(|n| {
-            let cmd = format!("device {n}");
-            chip(t, dark, format!("dev-{n}"), &device_label(s, n), now == Some(n), move |s| s.send(cmd.clone()))
-        }).collect()))
-        .child(row().w_full().gap(6.0)
-            .child(row().h(28.0).px(10.0).grow(1.0).min_w(0.0).center_y().radius(radius::SM).fill(t.control_off)
-                .child(text_input(&s.size, type_::LABEL).key("size").label("Custom size").single_line().grow(1.0).color(t.text)
-                    .placeholder("Custom size in dp: 412x915", t.text_secondary)
-                    .on_edit(|s: &mut State| &mut s.size)
-                    .on_input_change(|s: &mut State, _| s.size_error = None)
-                    .on_submit(|s: &mut State, _| s.set_size())))
-            .child(chip(t, dark, "size-set".into(), "Set", false, State::set_size)));
-    if let Some(e) = &s.size_error { devices = devices.child(text(e.clone()).key("size-error").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark))); }
-
-    // Folding devices are left out for now.
-    let on = d.skin.as_ref().map(|k| k.name.as_str());
-    let flat: Vec<_> = s.skins.iter().filter(|k| k.kind != "foldable").collect();
-    let mut chips = vec![chip(t, dark, "skin-off".into(), "None", on.is_none(), |s| s.send("skin off"))];
-    for k in &flat {
-        let cmd = format!("skin {}", k.name);
-        chips.push(chip(t, dark, format!("skin-{}", k.name), &k.title, on == Some(k.name.as_str()), move |s| s.send(cmd.clone())));
-    }
-    let skins = titled("Skin", "skin-other", on.filter(|n| !flat.iter().any(|k| k.name == *n)), wrap(chips));
-
-    let mac = s.zone.as_deref().filter(|m| !ZONES.iter().any(|z| z.0 == *m));
-    let zones: Vec<_> = mac.map(|m| (m, "This Mac")).into_iter().chain(ZONES.iter().copied()).collect();
-    let zone = d.zone.as_deref();
-    let zones = titled("Time zone", "zone-other", zone.filter(|z| !zones.iter().any(|c| c.0 == *z)), wrap(zones.iter().map(|(z, label)| {
-        let cmd = format!("timezone {z}");
-        chip(t, dark, format!("zone-{z}"), label, zone == Some(z), move |s| s.send(cmd.clone()))
-    }).collect()));
-
-    let memory = col().w_full().gap(8.0)
-        .child(["moderate", "low", "critical"].into_iter().fold(row().gap(6.0), |r, level|
-            r.child(chip(t, dark, format!("mem-{level}"), &plain(level), false, move |s| s.send(format!("memory {level}"))))))
-        .child(match &d.memory {
-            None => text("Warns the app that memory is short. What it frees is up to it.").key("mem-hint").w_full().wrap().font(type_::LABEL).color(t.text_secondary),
-            Some(Ok(level)) => text(format!("Sent the {level} warning")).key("mem-ok").w_full().wrap().font(type_::LABEL).color(t.text_secondary),
-            Some(Err(e)) => text(e.clone()).key("mem-failed").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark)),
-        });
-
-    let mut process = col().w_full().gap(8.0)
-        .child(row().child(chip(t, dark, "death".into(), "Process death", false, |s| s.send("process-death"))));
-    process = process.child(match &d.rebuilt {
-        None => text("Rebuilds every screen from its saved state. Not a cold start: statics survive.").key("death-hint").w_full().wrap().font(type_::LABEL).color(t.text_secondary),
-        Some(Ok(r)) => text(r.trim_start_matches("ok, ").to_owned()).key("death-ok").w_full().wrap().font(type_::LABEL).color(t.text_secondary),
-        Some(Err(e)) => text(e.clone()).key("death-failed").w_full().wrap().font(type_::LABEL).color(tok::accent(3, dark)),
-    });
-
-    col().w_full().gap(18.0)
-        .child(group(t, "Appearance", row().gap(6.0)
-            .child(chip(t, dark, "app-light".into(), "Light", d.dark == Some(false), |s| s.send("appearance light")))
-            .child(chip(t, dark, "app-dark".into(), "Dark", d.dark == Some(true), |s| s.send("appearance dark")))))
-        .child(devices)
-        .child(skins)
-        .child(choice("Font scale", "font", &["0.85", "1.0", "1.3", "1.5"], d.font.as_deref(), "fontscale"))
-        .child(choice("Locale", "loc", &["en-US", "fr-FR", "ja-JP", "ar-EG"], d.locale.as_deref(), "locale"))
-        .child(zones)
-        .child(choice("Animation speed", "anim", &["0", "1", "10"], d.anim.as_deref(), "animscale"))
-        .child(group(t, "Device state", row().gap(6.0)
-            .child(chip(t, dark, "lock".into(), "Lock", d.behind.as_deref() == Some("lock"), |s| s.send("lock")))
-            .child(chip(t, dark, "unlock".into(), "Unlock", false, |s| s.send("unlock")))))
-        .child(network)
-        .child(group(t, "Permissions", permissions))
-        .child(group(t, "Memory pressure", memory))
-        .child(group(t, "Saved state", process))
-}
 
 pub(crate) fn kv(t: Theme, k: &str, v: &str) -> El {
     row().w_full().gap(10.0)

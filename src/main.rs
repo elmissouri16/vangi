@@ -16,10 +16,12 @@ mod menu;
 mod mock;
 mod model;
 mod queue;
+mod settings;
 mod skin;
 mod token;
 mod touch;
 mod trouble;
+mod ui;
 mod view;
 
 use std::sync::Arc;
@@ -75,7 +77,9 @@ fn main() {
                 s.refresh_view();
             }),
             ("skin", |s| { mocked(s); for c in ["skin galaxy-s25", "timezone Asia/Kolkata", "memory low"] { s.send(c); } }),
-            ("watch", |s| { mocked(s); s.send("device watch-large"); s.size = rune::TextEdit::new("99999x99999"); s.set_size(); }),
+            ("watch", |s| { mocked(s); s.send("device watch-large"); s.settings.size_open = true; s.size = rune::TextEdit::new("99999x99999"); s.set_size(); }),
+            // The Device tab with its permissions unfolded.
+            ("permissions", |s| { mocked(s); s.settings.permissions_open = true; s.send("permission grant CAMERA RECORD_AUDIO"); }),
             // The app asks for the camera on a slow network.
             ("ask", |s| {
                 let mock = Arc::new(mock::Mock::new());

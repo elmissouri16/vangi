@@ -32,6 +32,23 @@ pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
     for _ in 0..3 { rt.frame(1.0 / 60.0); }
 }
 
+/// Opens the menu keyed `key` and picks an item. It has to be on offer.
+pub(crate) fn pick(rt: &mut Runtime<State>, key: &str, id: &str) {
+    tap(rt, key);
+    rt.resolve_popup(Some(id)).unwrap_or_else(|e| panic!("{key}: {e}"));
+    rt.frame(1.0 / 60.0);
+}
+
+/// The ids in the menu keyed `key`, and the one with the tick.
+fn offered(rt: &mut Runtime<State>, key: &str) -> (Vec<String>, Option<String>) {
+    tap(rt, key);
+    let items: Vec<_> = rt.popup_menu().expect("a menu opens").entries().iter().filter_map(|e| match e { rune::PopupEntry::Item(i) => Some((i.id().to_owned(), i.is_checked())), _ => None }).collect();
+    rt.resolve_popup(None).unwrap();
+    rt.frame(1.0 / 60.0);
+    assert!(items.iter().filter(|i| i.1).count() < 2);
+    (items.iter().map(|i| i.0.clone()).collect(), items.into_iter().find(|i| i.1).map(|i| i.0))
+}
+
 #[test]
 fn the_first_simulator_is_selected_and_its_screen_and_tree_load() {
     let (rt, _) = app();
@@ -58,14 +75,14 @@ fn a_chip_sends_its_command_and_reads_as_selected() {
 }
 
 #[test]
-fn device_chips_switch_between_the_ordinary_device_profiles() {
+fn the_device_menu_switches_between_the_ordinary_device_profiles() {
     let (mut rt, mock) = app();
     for d in ["tablet", "tv", "desktop", "phone"] {
-        tap(&mut rt, &format!("dev-{d}"));
+        pick(&mut rt, "pick-device", d);
         assert!(mock.sent().contains(&format!("device {d}")));
         assert_eq!(rt.state.dev.device.as_deref(), Some(d));
     }
-    assert!(rt.find("dev-pixel-10-pro-fold").is_none(), "no foldables for now");
+    assert!(!offered(&mut rt, "pick-device").0.contains(&"pixel-10-pro-fold".to_owned()), "no foldables for now");
 }
 
 #[test]
@@ -797,16 +814,20 @@ fn the_controls_show_what_the_instance_is_set_to_from_the_start_and_after_a_chan
         size: Some((270, 585)), zone: Some("UTC".into()), stored: rt.state.dev.stored.clone(), lease: Some("free".into()), ..Dev::default() };
     assert_eq!(rt.state.dev, want);
     tap(&mut rt, "tab-device"); // the state was changed from outside the runtime: any event rebuilds the view
-    assert!(rt.find("dev-other").is_some() && rt.find("font-other").is_some(), "values without a chip are named");
-    assert!(rt.find("loc-other").is_none(), "ja-JP has its chip");
+    assert!(rt.find("font-other").is_some(), "a size no segment stands for is named");
+    let (devices, now) = offered(&mut rt, "pick-device");
+    assert_eq!((devices[0].as_str(), now.as_deref()), ("400x800", Some("400x800")), "so is a device that is none of the presets");
+    let (locales, now) = offered(&mut rt, "pick-locale");
+    assert_eq!((locales.len(), now.as_deref()), (4, Some("ja-JP")));
 }
 
 #[test]
 fn each_simulator_keeps_its_own_settings_and_a_late_answer_does_not_mark_the_wrong_one() {
     let (mut rt, _) = app();
     tap(&mut rt, "app-dark");
-    tap(&mut rt, "anim-10");
-    tap(&mut rt, "dev-tv");
+    tap_low(&mut rt, "anim-10");
+    top(&mut rt);
+    pick(&mut rt, "pick-device", "tv");
     tap(&mut rt, "inst-7402");
     assert_eq!((rt.state.dev.dark, rt.state.dev.device.as_deref(), rt.state.dev.anim.as_deref()), (Some(false), Some("tablet"), None));
     let first = rt.state.instances[0].clone();
@@ -860,8 +881,15 @@ pub(crate) fn tap_low(rt: &mut Runtime<State>, key: &str) {
     tap(rt, key);
 }
 
+/// Scrolls the panel back to its top.
+fn top(rt: &mut Runtime<State>) {
+    let (x, _) = rt.find("tab-log").unwrap();
+    rt.wheel(x, 400.0, 2000.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+}
+
 #[test]
-fn network_chips_set_the_conditions_and_the_radios_apart() {
+fn network_controls_set_the_conditions_and_the_radios_apart() {
     let (mut rt, mock) = app();
     assert_eq!(rt.state.dev.net.as_deref(), Some("online"), "as a simulator starts");
     tap_low(&mut rt, "net-3g");
@@ -871,17 +899,19 @@ fn network_chips_set_the_conditions_and_the_radios_apart() {
     assert_eq!((rt.state.dev.net.as_deref(), rt.state.dev.wifi, rt.state.dev.cell), (Some("3g"), Some(false), Some(true)));
     assert!(rt.find("net-other").is_none());
     tap_low(&mut rt, "cell");
-    assert!(rt.find("net-other").is_some(), "with both radios off no chip says why it is offline");
+    assert!(rt.find("net-other").is_some(), "with both radios off it says why it is offline");
     let sent: Vec<_> = mock.sent().into_iter().filter(|c| c.starts_with("network ")).collect();
     assert_eq!(sent, ["network 3g", "network cellular on", "network wifi off", "network cellular off"]);
 }
 
 #[test]
-fn a_permission_chip_grants_and_revokes_and_any_other_grant_gets_its_own_chip() {
+fn a_permission_switch_grants_and_revokes_and_any_other_grant_gets_its_own() {
     let (mut rt, mock) = app();
+    assert!(rt.find("perm-location").is_none(), "folded until asked for");
+    tap_low(&mut rt, "permissions");
     tap_low(&mut rt, "perm-location");
     assert_eq!(rt.state.dev.granted, ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]);
-    assert!(rt.find("perm-ACCESS_COARSE_LOCATION").is_none(), "the Location chip stands for both");
+    assert!(rt.find("perm-ACCESS_COARSE_LOCATION").is_none(), "the Location switch stands for both");
     mock.command(7400, "permission revoke ACCESS_FINE_LOCATION").unwrap();
     mock.command(7400, "permission grant BODY_SENSORS").unwrap();
     rt.state.refresh_view();
@@ -1083,9 +1113,10 @@ fn a_skins_picture_is_turned_and_shrunk_without_dark_edges() {
 #[test]
 fn a_skin_goes_around_the_screen_and_clicks_still_land_where_they_look() {
     let (mut rt, mock) = app();
-    assert!(rt.find("skin").is_none() && rt.find("skin-galaxy-z-flip7").is_none(), "folding ones are not offered");
+    assert!(rt.find("skin").is_none());
+    assert_eq!(offered(&mut rt, "pick-skin"), (["off", "galaxy-a56", "galaxy-s25"].map(str::to_owned).into(), Some("off".into())), "folding ones are not offered");
     let bare = screen(&rt);
-    tap(&mut rt, "skin-galaxy-s25");
+    pick(&mut rt, "pick-skin", "galaxy-s25");
     assert_eq!((rt.state.dev.skin.as_ref().map(|s| s.name.as_str()), rt.state.dev.device.as_deref()), (Some("galaxy-s25"), Some("galaxy-s25")));
     let picture = rt.presented("skin").expect("the picture is drawn").0;
     let on = screen(&rt);
@@ -1098,17 +1129,17 @@ fn a_skin_goes_around_the_screen_and_clicks_still_land_where_they_look() {
     let t = touches(&mock);
     assert!(t.len() == 2 && (t[0].1 - 270).abs() <= 1 && (t[0].2 - 57).abs() <= 1, "{t:?}");
     // Another device takes it off, as apksim does.
-    tap(&mut rt, "dev-tablet");
+    pick(&mut rt, "pick-device", "tablet");
     assert!(rt.state.dev.skin.is_none() && rt.find("skin").is_none());
-    tap(&mut rt, "skin-galaxy-s25");
-    tap(&mut rt, "skin-off");
+    pick(&mut rt, "pick-skin", "galaxy-s25");
+    pick(&mut rt, "pick-skin", "off");
     assert!(rt.find("skin").is_none());
 }
 
 #[test]
 fn a_skin_that_does_not_match_the_screen_on_show_is_not_drawn() {
     let (mut rt, _) = app();
-    tap(&mut rt, "skin-galaxy-s25");
+    pick(&mut rt, "pick-skin", "galaxy-s25");
     assert!(rt.state.skin().is_some());
     // The display turned, and the new frame is not here yet.
     let s = rt.state.dev.skin.as_mut().unwrap();
@@ -1150,19 +1181,21 @@ fn the_time_zone_is_the_apps_own_and_the_macs_is_one_click_away() {
     let mut rt = Runtime::new(s, view, (1160.0, 1500.0), Env { system_dark: true, scale: 1.0 });
     rt.frame(0.0);
     assert_eq!(rt.state.dev.zone.as_deref(), Some("UTC"));
-    tap(&mut rt, "zone-Asia/Kolkata");
+    pick(&mut rt, "pick-zone", "Asia/Kolkata");
     assert_eq!(rt.state.dev.zone.as_deref(), Some("Asia/Kolkata"));
-    tap(&mut rt, "zone-Africa/Casablanca");
+    pick(&mut rt, "pick-zone", "Africa/Casablanca");
     assert_eq!(rt.state.dev.zone.as_deref(), Some("Africa/Casablanca"));
-    assert!(rt.find("zone-other").is_none());
     mock.command(7400, "timezone Pacific/Auckland").unwrap();
     rt.state.refresh_view();
     tap(&mut rt, "tab-device");
-    assert!(rt.find("zone-other").is_some(), "one without a chip is named");
-    // On a Mac in one of the listed zones there is no second chip for it.
+    let (zones, now) = offered(&mut rt, "pick-zone");
+    assert_eq!((zones[0].as_str(), now.as_deref()), ("Pacific/Auckland", Some("Pacific/Auckland")), "one that is not on offer is named");
+    assert_eq!(zones[1], "Africa/Casablanca", "then the Mac's own");
+    // On a Mac in one of the listed zones it is there once.
     rt.state.zone = Some("Asia/Tokyo".into());
     tap(&mut rt, "tab-device");
-    assert!(rt.find("zone-Africa/Casablanca").is_none() && rt.find("zone-Asia/Tokyo").is_some());
+    let (zones, _) = offered(&mut rt, "pick-zone");
+    assert!(!zones.contains(&"Africa/Casablanca".to_owned()) && zones.iter().filter(|z| *z == "Asia/Tokyo").count() == 1);
 }
 
 #[test]
@@ -1170,7 +1203,9 @@ fn a_memory_warning_says_which_was_sent_and_reading_never_sends_one() {
     let (mut rt, mock) = app();
     for _ in 0..3 { rt.state.refresh_view(); rt.state.refresh_instances(); }
     assert!(!mock.sent().iter().any(|c| c.starts_with("memory") || c == "appearance" || c == "animscale"));
-    tap_low(&mut rt, "mem-critical");
+    tap_low(&mut rt, "pick-memory");
+    rt.resolve_popup(Some("critical")).unwrap();
+    rt.frame(1.0 / 60.0);
     assert!(mock.sent().contains(&"memory critical".to_owned()));
     assert_eq!(rt.state.dev.memory, Some(Ok("critical".into())));
     assert!(rt.find("mem-ok").is_some());
@@ -1282,14 +1317,14 @@ fn the_presets_come_from_the_instance_without_the_folding_ones() {
 }
 
 #[test]
-fn every_preset_has_a_chip_and_the_list_is_asked_for_once_per_simulator() {
+fn every_preset_is_on_offer_and_the_list_is_asked_for_once_per_simulator() {
     let (mut rt, mock) = app();
     for d in ["watch", "watch-small", "watch-large", "auto", "galaxy-s25-ultra", "galaxy-a56", "phone"] {
-        tap(&mut rt, &format!("dev-{d}"));
+        pick(&mut rt, "pick-device", d);
         assert_eq!(rt.state.dev.device.as_deref(), Some(d));
-        assert!(rt.find("dev-other").is_none());
     }
-    assert!(["wear", "foldable", "galaxy-z-flip7"].iter().all(|d| rt.find(&format!("dev-{d}")).is_none()));
+    let (all, _) = offered(&mut rt, "pick-device");
+    assert!(["wear", "foldable", "galaxy-z-flip7"].iter().all(|d| !all.iter().any(|a| a == d)), "{all:?}");
     let asked = |m: &Mock| m.sent().iter().filter(|c| *c == "device").count();
     assert_eq!(asked(&mock), 1);
     tap(&mut rt, "inst-7401");
@@ -1299,7 +1334,7 @@ fn every_preset_has_a_chip_and_the_list_is_asked_for_once_per_simulator() {
     mock.command(7400, "device wear").unwrap();
     rt.state.refresh_view();
     tap(&mut rt, "tab-device");
-    assert!(rt.find("dev-other").is_none());
+    assert_eq!(offered(&mut rt, "pick-device").1.as_deref(), Some("watch"));
 }
 
 #[test]
@@ -1326,6 +1361,9 @@ fn a_typed_size_is_checked_before_apksim_sees_it() {
 #[test]
 fn typing_a_custom_size_and_enter_sets_it_and_a_bad_one_is_explained_and_not_sent() {
     let (mut rt, mock) = app();
+    assert!(rt.find("size").is_none());
+    pick(&mut rt, "pick-device", "custom");
+    assert!(!mock.sent().contains(&"device custom".to_owned()), "that only opens the field");
     tap(&mut rt, "size");
     let type_in = |rt: &mut Runtime<State>, t: &str| {
         rt.key(KeyEvent { key: Key::Text(t.into()), mods: Mods::default() });
@@ -1341,10 +1379,12 @@ fn typing_a_custom_size_and_enter_sets_it_and_a_bad_one_is_explained_and_not_sen
     rt.state.size = rune::TextEdit::new("400x800@3");
     tap(&mut rt, "size-set");
     assert_eq!(rt.state.dev.device.as_deref(), Some("400x800@3"));
-    assert!(rt.find("dev-other").is_some(), "named, having no chip");
+    assert_eq!(offered(&mut rt, "pick-device").1.as_deref(), Some("400x800@3"));
+    pick(&mut rt, "pick-device", "phone");
+    assert!(rt.find("size").is_none(), "folded again with a preset");
 }
 
-/// Every device in the list on a real instance: it becomes what the chip says, frames of its size
+/// Every device in the list on a real instance: it becomes what the menu says, frames of its size
 /// arrive, and the largest custom display let through does not hurt it.
 #[test]
 #[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
