@@ -7,6 +7,7 @@
 #![deny(unsafe_code)] // allowed only in ffi.rs
 
 mod ctl;
+mod debug;
 mod feed;
 mod ffi;
 mod inspect;
@@ -134,6 +135,11 @@ fn main() {
                 s.refresh_view();
                 manage::scene(s, "takeover");
             }),
+            // The Debug tab: the app's log with a crash in it, events, recordings and a test run.
+            ("debug-log", |s| { mocked(s); debug::scene(s, "log"); }),
+            ("debug-events", |s| { mocked(s); debug::scene(s, "events"); }),
+            ("debug-record", |s| { mocked(s); debug::scene(s, "record"); }),
+            ("debug-tests", |s| { mocked(s); debug::scene(s, "tests"); }),
             ("log", |s| { mocked(s); s.send("fontscale 1.3"); s.send("locale fr-FR"); s.send("nope"); s.tab = Tab::Log; }),
             // A simulator that hangs, one that wants a token, no apksim program, two fingers, a file over the window.
             ("trouble", |s| { mocked(s); s.trouble = Some(ctl::Trouble::Silent); }),

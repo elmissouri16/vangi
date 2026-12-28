@@ -18,6 +18,7 @@ fn show(s: &mut State, tab: Tab) {
     s.tab = tab;
     crate::inspect::sync(s);
     crate::manage::shown(s);
+    crate::debug::sync(s);
 }
 
 fn items() -> Vec<MenuItem<State>> {
@@ -35,7 +36,8 @@ fn items() -> Vec<MenuItem<State>> {
         item("Device", "View", "tab-1", "mod+1", |s, _| show(s, Tab::Device)),
         item("App", "View", "tab-2", "mod+2", |s, _| show(s, Tab::App)),
         item("Inspector", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Inspect)),
-        item("Log", "View", "tab-4", "mod+4", |s, _| show(s, Tab::Log)),
+        item("Debug", "View", "tab-4", "mod+4", |s, _| show(s, Tab::Debug)),
+        item("Log", "View", "tab-5", "mod+5", |s, _| show(s, Tab::Log)),
     ]
 }
 

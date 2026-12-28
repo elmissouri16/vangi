@@ -281,25 +281,27 @@ fn panel(s: &State, t: Theme, dark: bool) -> El {
             .fill(if on { t.card } else { Color::TRANSPARENT })
             .hover(t.hover)
             .child(text(label).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); crate::manage::shown(s); })
+            .on_press(move |s: &mut State| { s.tab = which; crate::inspect::sync(s); crate::manage::shown(s); crate::debug::sync(s); })
     };
     let tabs = row().w_full().padding(3.0).gap(2.0).radius(radius::MD).fill(t.control_track)
         .child(tab("tab-device", "Device", Tab::Device))
         .child(tab("tab-manage", "App", Tab::App))
         .child(tab("tab-inspect", "Inspector", Tab::Inspect))
+        .child(tab("tab-debug", "Debug", Tab::Debug))
         .child(tab("tab-log", "Log", Tab::Log));
     let frame = col().w(PANEL).h_full().padding(16.0).gap(16.0).fill(t.bg).child(tabs).children(crate::manage::banner(s, t, dark));
-    let body = if s.current().is_none() {
+    let body = if s.current().is_none() && !(s.tab == Tab::Debug && s.debug.keeps()) {
         text("Select a simulator to control it.").key("pane-none").font(type_::BODY).color(t.text_secondary)
     } else {
         let (key, pane) = match s.tab {
             Tab::Device => ("pane-device", device(s, t, dark)),
             Tab::App => ("pane-manage", crate::manage::view(s, t, dark)),
             Tab::Inspect => ("pane-inspect", crate::inspect::view(s, t, dark)),
+            Tab::Debug => ("pane-debug", crate::debug::view(s, t, dark)),
             Tab::Log => ("pane-log", log(s, t)),
         };
-        // This one may be long, so it shows only the rows in sight and scrolls itself.
-        if s.tab == Tab::Inspect { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
+        // These two may be long, so they show only the rows in sight and scroll themselves.
+        if matches!(s.tab, Tab::Inspect | Tab::Debug) { return frame.child(col().key(key).w_full().grow(1.0).shrink().min_h(0.0).child(pane)); }
         col().key(key).w_full().child(pane)
     };
     frame

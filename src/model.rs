@@ -136,7 +136,7 @@ fn walk(v: &Value, depth: usize, out: &mut Vec<Node>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tab { Device, App, Inspect, Log }
+pub enum Tab { Device, App, Inspect, Debug, Log }
 
 /// The instance's settings, read from it with the questions in `READS` (`None`: not read
 /// yet). All but `anim`, `rebuilt` and `memory`, which apksim does not report: those are what this window did.
@@ -373,6 +373,7 @@ pub struct State {
     pub size_error: Option<String>,
     pub inspect: crate::inspect::Inspect,
     pub manage: crate::manage::Manage,
+    pub debug: crate::debug::Debug,
     pub skins: Vec<SkinInfo>,
     /// The `Dev::stored` for which `skins` was read (or is being).
     pub(crate) skins_for: String,
@@ -392,7 +393,7 @@ impl Default for State {
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true,
-            inspect: Default::default(), manage: Default::default(),
+            inspect: Default::default(), manage: Default::default(), debug: Default::default(),
             presets: HashMap::new(), size: TextEdit::default(), size_error: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }
@@ -485,7 +486,7 @@ impl State {
         });
     }
 
-    /// Runs `work` off the UI thread and then `done` on it: how the inspector and the App tab
+    /// Runs `work` off the UI thread and then `done` on it: how the inspector, the App and the Debug tab
     /// ask for things. By then another simulator may be selected: `done` has to check.
     pub(crate) fn background<T: Send + 'static>(&mut self, work: impl FnOnce(&dyn Backend) -> T + Send + 'static, done: impl FnOnce(&mut State, T) -> bool + Send + 'static) {
         self.post(move |b| { let v = work(b); Msg::Then(Box::new(move |s| done(s, v))) });
@@ -549,6 +550,7 @@ impl State {
         if self.visible == visible { return; }
         self.visible = visible;
         if visible { self.next_poll = 0.0; self.start_stream(); } else { self.cancel_touch(); self.stream = None; self.burst_until = 0.0; }
+        crate::debug::shown(self, visible);
     }
 
     pub fn current(&self) -> Option<&Instance> {
@@ -690,6 +692,7 @@ impl State {
     fn switched(&mut self) {
         crate::inspect::switched(self);
         crate::manage::switched(self);
+        crate::debug::switched(self);
     }
 
     /// Sends one control command and shows it in the log, then refreshes the screen.
@@ -988,6 +991,7 @@ impl State {
         }
         crate::inspect::tick(self);
         crate::manage::tick(self);
+        crate::debug::tick(self);
         true
     }
 

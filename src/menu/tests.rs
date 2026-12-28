@@ -13,9 +13,9 @@ fn every_menu_item_has_its_own_id_and_every_shortcut_needs_command() {
     let n = ids.len();
     ids.sort();
     ids.dedup();
-    assert_eq!((n, ids.len()), (12, 12));
+    assert_eq!((n, ids.len()), (13, 13));
     // `item` leaves out a chord it cannot read: all are read.
-    for keys in ["mod+o", "mod+s", "mod+backspace", "mod+shift+h", "mod+shift+u", "mod+r", "mod+shift+]", "mod+shift+[", "mod+1", "mod+4"] {
+    for keys in ["mod+o", "mod+s", "mod+backspace", "mod+shift+h", "mod+shift+u", "mod+r", "mod+shift+]", "mod+shift+[", "mod+1", "mod+5"] {
         let k: Shortcut = keys.parse().unwrap();
         assert!(k.modifiers().cmd || !cfg!(target_os = "macos"), "{keys}");
     }
@@ -38,8 +38,8 @@ fn a_dropped_apk_is_launched_and_another_file_is_refused() {
 #[test]
 fn a_tab_chosen_from_the_menu_starts_what_a_click_on_it_starts() {
     let (mut rt, _) = app();
-    show(&mut rt.state, Tab::App);
-    assert!(rt.state.manage.stored.is_some(), "what the app has stored");
+    show(&mut rt.state, Tab::Debug);
+    crate::tests::until(&mut rt.state, "the app's log", |s| s.debug.log.log.len() > 0);
 }
 
 #[test]

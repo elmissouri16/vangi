@@ -159,7 +159,7 @@ impl Backend for Mock {
             ("fontscale", a) if !a.is_empty() => d.font = a.to_owned(),
             ("animscale" | "back" | "restart" | "tap" | "type" | "key", _) => {}
             ("quit", _) => self.gone.lock().unwrap().push(port),
-            _ => return crate::inspect::mock(&mut d.ui, cmd).or_else(|| crate::manage::mock(port, cmd))
+            _ => return crate::inspect::mock(&mut d.ui, cmd).or_else(|| crate::manage::mock(port, cmd)).or_else(|| crate::debug::mock(port, cmd))
                 .unwrap_or_else(|| Err(format!("unknown command: {cmd}"))),
         }
         Ok("ok".into())
@@ -172,6 +172,10 @@ impl Backend for Mock {
     fn apksim(&self, args: &[&str]) -> Result<String, String> {
         crate::manage::mock_apksim(args).unwrap_or_else(|| Err(format!("apksim {}: not mocked", args.join(" "))))
     }
+
+    fn open(&self, _: u16) -> Result<std::net::TcpStream, String> { crate::debug::mock_open() }
+
+    fn spawn(&self, args: &[&str]) -> Result<std::process::Child, String> { crate::debug::mock_spawn(args) }
 
     fn skins(&self) -> Result<Vec<SkinInfo>, String> {
         Ok(SKINS.iter().map(|&(name, title, kind)| SkinInfo { name: name.into(), title: title.into(), kind: kind.into(), file: "frame.png".into() }).collect())

@@ -46,6 +46,8 @@ pub trait Backend: Send + Sync {
     fn open(&self, _port: u16) -> Result<TcpStream, String> { Err("no live connection".into()) }
     /// Runs the `apksim` program with these arguments and gives what it printed.
     fn apksim(&self, _args: &[&str]) -> Result<String, String> { Err("no apksim program".into()) }
+    /// Starts the `apksim` program and hands it over, its output in pipes: for what takes long.
+    fn spawn(&self, _args: &[&str]) -> Result<Child, String> { Err("no apksim program".into()) }
     /// apksim's state folder.
     fn state(&self) -> Option<PathBuf> { None }
     /// The skins apksim has.
@@ -413,6 +415,12 @@ impl Backend for Live {
     }
 
     fn apksim(&self, args: &[&str]) -> Result<String, String> { Ok(String::from_utf8_lossy(&output(&self.program()?, args)?).into_owned()) }
+
+    fn spawn(&self, args: &[&str]) -> Result<Child, String> {
+        let program = self.program()?;
+        Command::new(&program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))
+    }
 
     fn trouble(&self, port: u16) -> Option<Trouble> { self.lines.lock().unwrap().get(&port)?.trouble.clone() }
 

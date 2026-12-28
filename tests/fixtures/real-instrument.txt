@@ -1,0 +1,127 @@
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.ClassRuleArgumentsTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+dev.apksim.manifestfixture.ClassRuleArgumentsTest:
+INSTRUMENTATION_STATUS: test=null
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.ClassRuleArgumentsTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: No instrumentation arguments registered! Are you running under an Instrumentation which registers arguments?
+	at androidx.test.platform.app.InstrumentationRegistry.getArguments(InstrumentationRegistry.java:63)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.argument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.-$$Nest$smargument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest$1.before(ClassRuleArgumentsTest.java)
+	at org.junit.rules.ExternalResource$1.evaluate(ExternalResource.java:50)
+	at org.junit.rules.RunRules.evaluate(RunRules.java:20)
+	at org.robolectric.internal.SandboxTestRunner$2.evaluate(SandboxTestRunner.java:257)
+	at org.robolectric.internal.SandboxTestRunner$3.lambda$evaluate$0(SandboxTestRunner.java:278)
+	at org.robolectric.internal.bytecode.Sandbox.lambda$runOnMainThreadWithClassLoader$1(Sandbox.java:110)
+	at java.base/java.util.concurrent.FutureTask.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+
+INSTRUMENTATION_STATUS: stream=
+Error in null(dev.apksim.manifestfixture.ClassRuleArgumentsTest):
+java.lang.IllegalStateException: No instrumentation arguments registered! Are you running under an Instrumentation which registers arguments?
+	at androidx.test.platform.app.InstrumentationRegistry.getArguments(InstrumentationRegistry.java:63)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.argument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.-$$Nest$smargument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest$1.before(ClassRuleArgumentsTest.java)
+	at org.junit.rules.ExternalResource$1.evaluate(ExternalResource.java:50)
+	at org.junit.rules.RunRules.evaluate(RunRules.java:20)
+	at org.robolectric.internal.SandboxTestRunner$2.evaluate(SandboxTestRunner.java:257)
+	at org.robolectric.internal.SandboxTestRunner$3.lambda$evaluate$0(SandboxTestRunner.java:278)
+	at org.robolectric.internal.bytecode.Sandbox.lambda$runOnMainThreadWithClassLoader$1(Sandbox.java:110)
+	at java.base/java.util.concurrent.FutureTask.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+
+INSTRUMENTATION_STATUS: test=null
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+dev.apksim.manifestfixture.InstallFactsTest:
+INSTRUMENTATION_STATUS: test=theManifestsPropertiesAreThere
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=theManifestsPropertiesAreThere
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=theApplicationNamesItsProcess
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=3
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=theApplicationNamesItsProcess
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=onlyTheProvidersOfItsProcessAreMade
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=4
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=onlyTheProvidersOfItsProcessAreMade
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=5
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=theApplicationIsInstalled
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=dev.apksim.manifestfixture.InstallFactsTest
+INSTRUMENTATION_STATUS: current=5
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=5
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=theApplicationIsInstalled
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 0.488
+There was 1 failure:
+1) dev.apksim.manifestfixture.ClassRuleArgumentsTest
+java.lang.IllegalStateException: No instrumentation arguments registered! Are you running under an Instrumentation which registers arguments?
+	at androidx.test.platform.app.InstrumentationRegistry.getArguments(InstrumentationRegistry.java:63)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.argument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest.-$$Nest$smargument(ClassRuleArgumentsTest.java)
+	at dev.apksim.manifestfixture.ClassRuleArgumentsTest$1.before(ClassRuleArgumentsTest.java)
+	at org.junit.rules.ExternalResource$1.evaluate(ExternalResource.java:50)
+	at org.junit.rules.RunRules.evaluate(RunRules.java:20)
+	at org.robolectric.internal.SandboxTestRunner$2.evaluate(SandboxTestRunner.java:257)
+	at org.robolectric.internal.SandboxTestRunner$3.lambda$evaluate$0(SandboxTestRunner.java:278)
+	at org.robolectric.internal.bytecode.Sandbox.lambda$runOnMainThreadWithClassLoader$1(Sandbox.java:110)
+	at java.base/java.util.concurrent.FutureTask.run(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(Unknown Source)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(Unknown Source)
+	at java.base/java.lang.Thread.run(Unknown Source)
+
+FAILURES!!!
+Tests run: 4,  Failures: 1
+
+INSTRUMENTATION_CODE: -1
