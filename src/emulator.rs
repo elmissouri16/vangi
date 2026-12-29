@@ -173,9 +173,10 @@ impl Emulator {
             Act::Fingers(f, down) => self.fingers(&f, down),
             Act::Key(k) => self.call("sendKey", &input::key(k)).map(drop),
             Act::Other(_) => Ok(()), // not by this way: `command` has it
+            Act::Type(parts) if parts.iter().any(|p| matches!(p, input::Typed::Keys(..))) && !input::has_alt(&self.facts()?.android) => self.paste(&input::whole(&parts)),
             Act::Type(parts) => parts.iter().try_for_each(|p| match p {
                 input::Typed::Text(t) => self.call("sendKey", &input::text(t)).map(drop),
-                input::Typed::Keys(keys) => keys.iter().try_for_each(|k| {
+                input::Typed::Keys(_, keys) => keys.iter().try_for_each(|k| {
                     let held: Vec<&str> = [("Alt", k.alt), ("Shift", k.shift)].into_iter().filter(|h| h.1).map(|h| h.0).collect();
                     self.with_held(&held, &k.key.to_string())
                 }),

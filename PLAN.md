@@ -410,6 +410,9 @@ A release that its author deletes would break new installs. Against that: a copy
 112. **The emulator's connection takes 16 KB in a frame** and 65,535 bytes before it makes room, for the connection and for each call. Longer requests, such as a pasted text, are cut.
 113. **A crashed emulator leaves its announcement**, and its process number may be another program's by now. Of two files for one port the newer counts.
 114. **Fingers go by how the emulator is turned**, which it only says with a picture. When nobody watches it, it is asked before a finger comes down.
+115. **From Android 16 on, keys with Alt type nothing on the emulator's keyboard,** and on 17 what follows them is lost too. So finding 50 holds up to 14; above, accents are pasted. 15 has not been tried.
+116. **Google's keyboard on Android 16 loses text:** a letter, End, another letter, and what lies between is gone. It does so also with the emulator keyboard's own End (code 453), so nothing can be done here. Android's plain keyboard does not.
+117. **Two emulators that are tested at once disturb each other's pastes.** One after the other they do not.
 
 ## AI assistants (MCP)
 

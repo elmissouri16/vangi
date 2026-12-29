@@ -144,8 +144,8 @@ fn commands_become_fingers_and_keys() {
     let text = |t: &str| Typed::Text(t.into());
     assert_eq!((of("type 日本"), of("paste a\nb")), (Act::Paste("日本".into()), Act::Paste("a\nb".into())));
     let k = |alt, shift, key| Stroke { alt, shift, key };
-    assert_eq!(of("type Müñe È…"), Act::Type(vec![text("M"), Typed::Keys(vec![k(true, false, 'y')]), Typed::Keys(vec![k(true, false, 'n')]), text("e "),
-        Typed::Keys(vec![k(true, false, '`'), k(false, true, 'e')]), Typed::Keys(vec![k(true, true, '.')])]));
+    assert_eq!(of("type Müñe È…"), Act::Type(vec![text("M"), Typed::Keys('ü', vec![k(true, false, 'y')]), Typed::Keys('ñ', vec![k(true, false, 'n')]), text("e "),
+        Typed::Keys('È', vec![k(true, false, '`'), k(false, true, 'e')]), Typed::Keys('…', vec![k(true, true, '.')])]));
     assert!(input::parse("touch down x").unwrap().is_err() && input::parse("key F13").unwrap().is_err());
     assert_eq!(input::parse("appearance dark"), None);
     // Every key the UI sends has a name there.
@@ -195,6 +195,25 @@ fn a_running_emulator_is_found_and_looked_at() {
     assert!(e.command(6554, "appearance dark").is_err());
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(e.instances().is_empty() && !e.has(6554));
+}
+
+#[test]
+fn accents_are_keys_only_where_android_takes_them() {
+    for (android, want) in [("14.0 (U) - API 34", vec!["sendKey"; 5]), ("16.0 (Baklava) - API 36.1", vec!["setClipboard Zürich", "sendKey", "sendKey", "sendKey"])] {
+        let calls = Arc::new(Mutex::new(vec![]));
+        let seen = calls.clone();
+        let port = serve(move |n, path, req| {
+            let entry = |k: &str, v: &str| Out::default().text(1, k).text(2, v);
+            match path { "setClipboard" => seen.lock().unwrap().push(format!("{path} {}", String::from_utf8_lossy(In::bytes(req, 1)))), "sendKey" => seen.lock().unwrap().push(path.into()), _ => {} }
+            let body = if path == "getStatus" { Out::default().int(3, 1).message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340"))).message(7, entry("androidVersion", android)).0 } else { vec![] };
+            [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
+        });
+        let (e, dir) = announced(&format!("accents-{}", &android[..2]), &format!("grpc.port={port}\ngrpc.token=secret\n"));
+        e.instances();
+        e.command(6554, "type Zürich").unwrap();
+        assert_eq!(*calls.lock().unwrap(), want, "{android}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]
@@ -928,18 +947,20 @@ fn real_emulator_turns_copies_and_is_set() {
         let n: Vec<i32> = of("bounds").split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
         ((n[0] + n[2]) / 2, (n[1] + n[3]) / 2, of("text"))
     };
+    // Pasted, one is like the other, and each takes a fifth of a second.
+    let by_keys = input::has_alt(sh("getprop ro.build.version.release").trim());
     // From here on it is known which way up the picture is.
     go("rotate upright");
     rest(2500);
-    e.screenshot(port).unwrap();
-    for (way, (w, h)) in [("left", (2340, 1080)), ("right", (2340, 1080)), ("upright", (1080, 2340))] {
+    let s = e.screenshot(port).unwrap();
+    for (way, (w, h)) in [("left", (s.h, s.w)), ("right", (s.h, s.w)), ("upright", (s.w, s.h))] {
         go(&format!("rotate {way}"));
         let end = Instant::now() + Duration::from_secs(5);
         while { let s = e.screenshot(port).unwrap(); (s.w, s.h) != (w, h) } { assert!(Instant::now() < end, "it does not turn {way}"); rest(50); }
         rest(1500); // the app turns after its device
         let (x, y, _) = field();
         tap(x, y);
-        if way == "upright" { for word in ["áÁéÉíÍóÓúÚ", "äÄöÖüÜåÅøØ", "æÆñÑçÇðÐþÞ", "ß§©¢®µ¤£€¡", "¹²³¿«¶°×÷¥…", "àèìòùÀÈÌÒÙ", "âêîôûÂÊÎÔÛ", "ëïÿËÏãõÃÕýÝ"] {
+        if way == "upright" { for word in ["áÁéÉíÍóÓúÚ", "äÄöÖüÜåÅøØ", "æÆñÑçÇðÐþÞ", "ß§©¢®µ¤£€¡", "¹²³¿«¶°×÷¥…", "àèìòùÀÈÌÒÙ", "âêîôûÂÊÎÔÛ", "ëïÿËÏãõÃÕýÝ"].into_iter().take(if by_keys { 8 } else { 2 }) {
             go("select-all");
             go("key DEL");
             for c in word.chars() { go(&format!("type {c}")); }
@@ -959,10 +980,13 @@ fn real_emulator_turns_copies_and_is_set() {
             println!("turned {way}, copied in {:?}", t.elapsed());
             assert_eq!(got, "Zürich 日本, ça va?");
         }
-        go("key MOVE_HOME"); go("type ("); go("key MOVE_END"); go("type )");
-        rest(300);
-        assert_eq!(field().2, "(Zürich 日本, ça va?)");
-        go("key DEL"); go("key MOVE_HOME"); go("key FORWARD_DEL");
+        // Google's keyboard loses what lies between a letter and the End after it, whichever way that key comes.
+        if sh("settings get secure default_input_method").contains("com.google") { go("key DPAD_RIGHT"); } else {
+            go("key MOVE_HOME"); go("type ("); go("key MOVE_END"); go("type )");
+            rest(300);
+            assert_eq!(field().2, "(Zürich 日本, ça va?)");
+            go("key DEL"); go("key MOVE_HOME"); go("key FORWARD_DEL");
+        }
         rest(300);
         assert_eq!(go("copy"), "", "nothing is selected");
         assert_eq!(go("clipboard"), "Zürich 日本, ça va?");
@@ -985,13 +1009,15 @@ fn real_emulator_turns_copies_and_is_set() {
 
     // Its log, from two programs of which one is the app.
     for (of, others) in [(Some(&app), false), (None, true)] {
+        sh("log -t VangiCheck here");
         let mut log = e.logcat(port, of, 0).unwrap();
         log.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
         let (mut raw, mut chunk) = (vec![], [0; 65536]);
-        while raw.len() < 4_000_000 { match log.read(&mut chunk) { Ok(n) if n > 0 => raw.extend_from_slice(&chunk[..n]), _ => break } }
+        let end = Instant::now() + Duration::from_secs(4);
+        while raw.len() < 4_000_000 && Instant::now() < end { match log.read(&mut chunk) { Ok(n) if n > 0 => raw.extend_from_slice(&chunk[..n]), _ => break } }
         let lines: Vec<_> = String::from_utf8_lossy(&raw).lines().filter_map(logcat::parse).collect();
         println!("{} lines{}", lines.len(), if others { " in all" } else { " of the app" });
-        assert!(!lines.is_empty() && lines.iter().any(|l| l.tag == "ActivityTaskManager") == others);
+        assert!(!lines.is_empty() && lines.iter().any(|l| l.tag == "VangiCheck") == others);
     }
 }
 
@@ -1011,4 +1037,110 @@ fn real_emulator_types() {
     std::thread::sleep(Duration::from_millis(1500));
     let x = sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
     assert_eq!(x.contains("Hello"), std::env::var("VANGI_REAL_KEYS").as_deref() != Ok("no"), "{x}");
+}
+
+/// Stops a process where it is, or lets it go on: it answers nothing meanwhile, as when it hangs.
+fn freeze(pid: u32, on: bool) { assert!(std::process::Command::new("/bin/kill").args([if on { "-STOP" } else { "-CONT" }, &pid.to_string()]).status().unwrap().success()); }
+
+/// Makes a device in `ANDROID_AVD_HOME`, a folder for this alone, with the version `VANGI_REAL_WHICH`, and freezes it while it starts.
+/// Leaves it running, for the checks that need one.
+#[test]
+#[ignore = "starts Google's emulator"]
+fn real_start_that_hangs() {
+    use crate::ctl::Backend;
+    let home = PathBuf::from(std::env::var_os("ANDROID_AVD_HOME").expect("set ANDROID_AVD_HOME: the user's own devices are not for this"));
+    let f = fleet::Fleet::quiet();
+    let set = make::Setup { name: "Hang Test".into(), sound: false, front: make::Eye::None, back: make::Eye::None, ..make::Setup::new(std::env::var("VANGI_REAL_WHICH").expect("set VANGI_REAL_WHICH")) };
+    let id = f.make(&set).unwrap();
+    let dir = home.join(format!("{id}.avd"));
+    f.start_virtual(&id, Box::new(|why| println!("ended: {why}"))).unwrap();
+    let begun = Instant::now();
+    let mine = || f.instances().into_iter().find(|i| i.dir == dir);
+    let i = loop { if let Some(i) = mine() { break i; } assert!(begun.elapsed() < Duration::from_secs(40), "it does not come"); std::thread::sleep(Duration::from_millis(50)); };
+    assert_eq!(i.device, STARTING, "it was up too soon for this");
+    freeze(i.pid, true);
+    let mut took = vec![];
+    for _ in 0..4 { let t = Instant::now(); mine(); took.push(t.elapsed()); }
+    freeze(i.pid, false);
+    println!("{id} on {}: the list took {took:?} while it hung", i.port);
+    assert!(took[1..].iter().all(|t| *t < Duration::from_millis(300)));
+    // Only the list is read, as for one that is not selected.
+    while mine().unwrap().device == STARTING { assert!(begun.elapsed() < Duration::from_secs(100), "it is up, or never will be, and nobody noticed"); std::thread::sleep(Duration::from_millis(200)); }
+    println!("{} after {:.1?}", mine().unwrap().device, begun.elapsed());
+    // An image for tests is told to draw.
+    if !set.version.contains("_atd") { return; }
+    let drawn = || crate::manage::adb::shell(crate::manage::adb::server(), i.port, "getprop debug.hwui.drawing_enabled").unwrap_or_default();
+    while drawn().trim() != "1" { f.look(i.port); assert!(begun.elapsed() < Duration::from_secs(110), "it draws nothing: {:?}", drawn()); std::thread::sleep(Duration::from_millis(300)); }
+}
+
+/// The sample app of apksim is in front.
+#[test]
+#[ignore = "needs a running Android Emulator"]
+fn real_emulator_hangs_turns_and_gets_long_texts() {
+    let (e, port) = real();
+    let adb = crate::manage::adb::server();
+    let sh = |line: &str| crate::manage::adb::shell(adb, port, line).unwrap();
+    let rest = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let shown = || sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
+    let comes = |what: &str| { let end = Instant::now() + Duration::from_secs(6); loop { if shown().contains(what) { return true; } if Instant::now() > end { return false; } } };
+    let middle = |xml: &str, text: &str| {
+        let at = xml.split("<node ").find(|n| n.contains(&format!("text=\"{text}\""))).unwrap_or_else(|| panic!("no {text}: {xml}"));
+        let n: Vec<i32> = at.split("bounds=\"").nth(1).unwrap().split('"').next().unwrap().split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
+        ((n[0] + n[2]) / 2, (n[1] + n[3]) / 2)
+    };
+    let me = e.instances().into_iter().find(|i| i.port == port).unwrap();
+
+    // By what is on the screen alone, as an assistant taps: no picture was asked for, and nobody watches.
+    for way in ["left", "right", "upright"] {
+        e.command(port, &format!("rotate {way}")).unwrap();
+        rest(1500);
+        for (tab, what) in [("Trips", "Trip note"), ("Home", "Search places")] {
+            let fresh = Emulators::default();
+            fresh.instances();
+            let (x, y) = middle(&shown(), tab);
+            for c in ["down", "up"] { fresh.command(port, &format!("touch {c} {x} {y}")).unwrap(); }
+            assert!(comes(what), "turned {way}, {tab} at {x}, {y} was not hit");
+        }
+    }
+
+    // Frozen while the wheel's finger is on the screen. Android would say so in a dialog over the app.
+    sh("settings put global hide_error_dialogs 1");
+    // Further down it says how things were when an app last hung.
+    let down = || sh("dumpsys input").split("at time of last ANR").next().unwrap().contains("touchingPointers=[Pointer");
+    for _ in 0..3 {
+        e.command(port, "wheel 540 1500 -0.4").unwrap();
+        assert!(down());
+        e.command(port, "wheel 540 1500 -0.4").unwrap();
+        freeze(me.pid, true);
+        rest(500);
+        assert!(e.command(port, "wheel 540 1500 -0.4").is_err());
+        freeze(me.pid, false);
+        rest(1500);
+        let end = Instant::now() + Duration::from_secs(5);
+        while down() { assert!(Instant::now() < end, "the finger stays down"); }
+    }
+    // Android may have closed it for not answering.
+    sh("am start -W -n dev.apksim.composeapp/.MainActivity");
+    assert!(comes("Trips"));
+    let (x, y) = middle(&shown(), "Trips");
+    for c in ["down", "up"] { e.command(port, &format!("touch {c} {x} {y}")).unwrap(); }
+    assert!(comes("Trip note"), "a finger is still down");
+
+    // As long as the app lets anyone paste.
+    let long: String = "Zürich 日本, ça va? ".chars().cycle().take(150_000).collect();
+    let t = Instant::now();
+    e.command(port, &format!("paste {long}")).unwrap();
+    println!("{} bytes pasted in {:.1?}", long.len(), t.elapsed());
+    assert!(e.command(port, "clipboard").unwrap() == long, "not all of it came");
+
+    // Another program has the number of one that crashed on this port: this one, whose file is older.
+    let dir = std::env::temp_dir().join(format!("vangi-announced-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = std::fs::read(folder().unwrap().join(format!("pid_{}.ini", me.pid))).unwrap();
+    std::fs::write(dir.join(format!("pid_{}.ini", std::process::id())), "port.serial=PORT\ngrpc.port=1\ngrpc.token=x\navd.id=Old\n".replace("PORT", &port.to_string())).unwrap();
+    rest(20);
+    std::fs::write(dir.join(format!("pid_{}.ini", me.pid)), said).unwrap();
+    let e = Emulators::at(Some(dir.clone()));
+    for _ in 0..5 { assert_eq!(e.instances().iter().map(|i| i.pid).collect::<Vec<_>>(), [me.pid]); assert!(e.look(port).is_some()); }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

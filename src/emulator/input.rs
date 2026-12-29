@@ -51,8 +51,14 @@ fn strokes(c: char) -> Option<Vec<Stroke>> {
     })
 }
 
+/// From Android 16 on, keys with Alt type nothing there, and what follows them can be lost. 15 has not been tried.
+pub fn has_alt(android: &str) -> bool { android.split('.').next().and_then(|n| n.parse().ok()).is_some_and(|n: u32| n <= 14) }
+
+/// What was to be typed, in one.
+pub fn whole(parts: &[Typed]) -> String { parts.iter().fold(String::new(), |mut all, p| { match p { Typed::Text(t) => all.push_str(t), Typed::Keys(c, _) => all.push(*c) } all }) }
+
 #[derive(Clone, Debug, PartialEq)]
-pub enum Typed { Text(String), Keys(Vec<Stroke>) }
+pub enum Typed { Text(String), /** A letter and the keys for it, with Alt. */ Keys(char, Vec<Stroke>) }
 
 /// How to type this. `None`: it has a letter that this keyboard has not.
 pub fn typed(text: &str) -> Option<Vec<Typed>> {
@@ -61,7 +67,7 @@ pub fn typed(text: &str) -> Option<Vec<Typed>> {
         match (c, out.last_mut()) {
             (' '..='~', Some(Typed::Text(t))) => t.push(c),
             (' '..='~', _) => out.push(Typed::Text(c.into())),
-            _ => out.push(Typed::Keys(strokes(c)?)),
+            _ => out.push(Typed::Keys(c, strokes(c)?)),
         }
     }
     Some(out)

@@ -50,6 +50,8 @@ VANGI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
 The emulator checks install and erase apps, so they take only the running device named in `VANGI_REAL_AVD`, started with
 `-grpc-use-token` and with `dev.apksim.composeapp` open in it: `cargo test -- --ignored --test-threads=1 real_emulator`. They also need
 `VANGI_REAL_OTHER_KEY`, the same APK signed with another key, and `VANGI_REAL_ELSEWHERE`, an app that only Android runs.
+`real_start_that_hangs` makes a device in `ANDROID_AVD_HOME`, a scratch folder, with the version `VANGI_REAL_WHICH` (such as
+`android-36.1/google_apis_playstore/arm64-v8a`), and leaves it running for the others as `VANGI_REAL_AVD="Hang Test"`.
 `real_emulator_turns_copies_and_is_set` is run by itself, with an app in front that has a plain Android text field (`EditText`): the
 sample app's own search field loses letters typed right after a paste. `real_emulator_opens_apps_in_parts` and
 `real_manage_opens_apps_in_parts` need `VANGI_REAL_PARTS`, a folder with the files that the first of them lists.
