@@ -253,6 +253,28 @@ fn one_between_two_processes_keeps_its_place() {
     for c in &mut runs { c.kill().ok(); c.wait().ok(); }
 }
 
+/// Two simulators may wear one skin, each turned another way: both want its picture at once.
+#[test]
+fn one_skins_picture_can_be_had_twice_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = crate::tests::scratch("skins");
+    let mut png = vec![];
+    let mut enc = png::Encoder::new(&mut png, 1, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header().unwrap().write_image_data(&[1, 2, 3, 4]).unwrap();
+    std::fs::write(home.join("frame.png"), png).unwrap();
+    assert!(Command::new("/usr/bin/zip").current_dir(&home).args(["-q", "a.zip", "frame.png"]).status().unwrap().success());
+    // `apksim skin export NAME --out FILE`: the first is done at once, the second is slower.
+    let program = home.join("apksim");
+    std::fs::write(&program, "#!/bin/sh\ncd \"${0%/*}\"\nmkdir first 2>/dev/null || sleep 0.4\n: > \"$5\"\nsleep 0.2\ncat a.zip > \"$5\"\nsleep 0.4\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let live = Arc::new(Live::at(home));
+    *live.program.lock().unwrap() = Some(program);
+    let skin = SkinInfo { name: "pixel".into(), title: String::new(), kind: String::new(), file: "frame.png".into() };
+    let both = [0, 1].map(|_| { let (live, skin) = (live.clone(), skin.clone()); std::thread::spawn(move || live.skin_picture(&skin).map(|p| p.rgba)) });
+    for t in both { assert_eq!(t.join().unwrap(), Ok(vec![1, 2, 3, 4])); }
+}
+
 /// A release as it lies on the disk.
 fn release(root: PathBuf, says: Option<&str>) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;

@@ -585,7 +585,9 @@ impl Backend for Live {
     /// The built-in skins are inside apksim's own archive, so the way to a picture is `skin export`.
     fn skin_picture(&self, skin: &SkinInfo) -> Result<Shot, String> {
         if !skin.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err(format!("odd skin name: {}", skin.name)); }
-        let zip = std::env::temp_dir().join(format!("vangi-{}-{}.zip", std::process::id(), skin.name));
+        // Its own name each time: two that are turned differently may be asked for at once.
+        static N: AtomicU32 = AtomicU32::new(0);
+        let zip = std::env::temp_dir().join(format!("vangi-{}-{}-{}.zip", std::process::id(), skin.name, N.fetch_add(1, Ordering::Relaxed)));
         let path = zip.to_string_lossy();
         let png = output(&self.program()?, &["skin", "export", &skin.name, "--out", &path])
             .and_then(|_| output(Path::new("/usr/bin/unzip"), &["-p", &path, &format!("*{}", skin.file)]));
