@@ -460,7 +460,7 @@ const TRIES: u32 = 3;
 
 /// Loads what is missing of the file.
 fn load(file: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
-    let mut idle = 0;
+    let (mut idle, mut again) = (0, 0);
     loop {
         let have = fs::metadata(file).map_or(0, |m| m.len());
         if have == o.bytes { return Ok(()); }
@@ -469,7 +469,7 @@ fn load(file: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step)) -> Resul
         let now = fs::metadata(file).map_or(0, |m| m.len());
         if code == Some(0) && now == o.bytes { return Ok(()); }
         // It cannot go on in the middle: from the start, then.
-        if have > 0 && (matches!(code, Some(33 | 36)) || why.contains("416")) { fs::remove_file(file).map_err(says("could not begin again"))?; continue; }
+        if have > 0 && (matches!(code, Some(33 | 36)) || why.contains("416")) && again < TRIES { again += 1; fs::remove_file(file).map_err(says("could not begin again"))?; continue; }
         // The file is gone, or is not for everyone. Asking again does not help.
         if code == Some(22) && !why.contains("error: 5") { return Err(Some(format!("{} does not have it there: {why}.", if o.path == APKSIM { "GitHub" } else { "Google" }))); }
         if code == Some(0) && now < o.bytes && now == have || now > o.bytes { fs::remove_file(file).ok(); return Err(Some(wrong(o))); }

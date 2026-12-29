@@ -399,6 +399,22 @@ fn a_program_with_much_to_say_is_heard_to_the_end() {
     assert_eq!(why(said.map(drop)), "The disk is full. What has arrived is kept.");
 }
 
+#[test]
+fn a_download_that_always_begins_again_gives_up() {
+    let m = Mac::new("store-again");
+    let o = m.offer();
+    // It can neither send it whole nor go on in the middle.
+    m.google.is(Moods { breaks: Some((25_000, u32::MAX)), no_ranges: true, ..Moods::default() });
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let t = s.spawn(|| get(&m.sdk, &o, &|| None, &stop, &|_| {}));
+        let until = Instant::now() + Duration::from_secs(20);
+        while !t.is_finished() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        stop.store(true, Ordering::Relaxed);
+        assert!(why(t.join().unwrap()).starts_with("The download broke off: "));
+    });
+}
+
 /// Gets Google's emulator and `adb` into `VANGI_REAL_GET`.
 #[test]
 #[ignore = "loads 440 MB from Google"]
