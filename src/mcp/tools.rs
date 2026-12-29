@@ -296,10 +296,12 @@ fn swipe(desk: &Desk, a: &Args, _: &Call) -> Result<Answer, String> {
         if !i.emulated { tell(b, i, &format!("drag {} {} {} {} 300", p.0, p.1, q.0, q.1))?; return Ok("Swiped.".into()); }
         const STEPS: i32 = 20;
         tell(b, i, &format!("touch down {} {}", p.0, p.1))?;
-        for n in 1..=STEPS { std::thread::sleep(Duration::from_millis(15)); tell(b, i, &format!("touch move {} {}", p.0 + (q.0 - p.0) * n / STEPS, p.1 + (q.1 - p.1) * n / STEPS))?; }
+        let moved = (1..=STEPS).try_for_each(|n| { std::thread::sleep(Duration::from_millis(15)); tell(b, i, &format!("touch move {} {}", p.0 + (q.0 - p.0) * n / STEPS, p.1 + (q.1 - p.1) * n / STEPS)).map(drop) });
         // Still at the end, so that it goes as far as asked and no further.
         std::thread::sleep(Duration::from_millis(120));
-        tell(b, i, &format!("touch up {} {}", q.0, q.1))?;
+        // Lifted even if it did not get there: a finger that is left down stays down.
+        let lifted = tell(b, i, &format!("touch up {} {}", q.0, q.1)).map(drop);
+        moved.and(lifted)?;
         Ok("Swiped.".into())
     })
 }

@@ -390,6 +390,14 @@ fn a_finger_on_a_turned_emulator_knows_which_way_up_it_is() {
     assert_eq!(*held(&b.fingers), [("down".to_owned(), true), ("up".to_owned(), true)]);
 }
 
+#[test]
+fn a_swipe_that_breaks_off_leaves_no_finger_on_the_screen() {
+    let b = turned(true);
+    let all = talk(b.clone(), &[ask(1, "tools/call", json!({ "name": "swipe", "arguments": { "direction": "up" } }))]);
+    assert_eq!(of(&all, 1)["result"]["isError"], true);
+    assert_eq!(held(&b.fingers).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["down", "move", "up"]);
+}
+
 /// With a real apksim: `VANGI_REAL_APK=... APKSIM_BIN_PATH=... APKSIM_HOME=... cargo test -- --ignored real_mcp`
 #[test]
 #[ignore = "starts a real simulator"]
