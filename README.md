@@ -1,10 +1,14 @@
 # Vangi
 
-A native console for [apksim](https://github.com/aglose/apksim), built with
-[Rune](https://github.com/anomalyco/rune) (started from `examples/hello`).
+**The complete way to run Android apps on your Mac.**
 
-It finds running simulators the way `scripts/ctl.py` does (`<state>/tmp/<pid>/control.port`),
-shows the live screen, and drives the instance over its `--control` channel:
+Open an APK in a fast, lightweight simulator, or switch to Google's Android Emulator when an app needs the full system. Phones, tablets, Android
+versions and testing tools are all in one window, and Vangi downloads what it needs for you.
+
+The simulator is [apksim](https://github.com/aglose/apksim), and the app is built with [Rune](https://github.com/anomalyco/rune). A few apps do not run in
+the simulator; Vangi then says why, and offers the emulator where that can help.
+
+## What is in it
 
 - **Simulators**: every running instance; pick one, show several side by side, or quit one. Launch an APK with options (device, appearance, locale,
   permissions, adb, fresh data), or again from the recent ones.
