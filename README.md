@@ -56,3 +56,8 @@ shows what to do.
 [Guide](docs/guide.md) · [Working on Vangi](docs/developing.md)
 
 Built on [apksim](https://github.com/aglose/apksim) and [Rune](https://github.com/anomalyco/rune).
+
+## Licence
+
+[MIT](LICENSE), except for two files from apksim, which are [Apache 2.0](native/README.md). Android is a trademark of Google LLC.
+Vangi is not affiliated with Google.

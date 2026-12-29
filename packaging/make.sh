@@ -17,7 +17,7 @@ RUNE="${RUNE:-$(command -v rune || true)}"
 [[ "$(uname -m)" == arm64 ]] || { echo "make.sh: apksim is for Macs with Apple silicon, and so is this app." >&2; exit 1; }
 PACK="target/pack${FULL:+/full}"
 rm -rf "$PACK/res"
-mkdir -p "$PACK/res/Licences" target/pack/loaded
+mkdir -p "$PACK/res/Licences/apksim" target/pack/loaded
 
 if [[ -n "$FULL" ]]; then
   # The same release that the app would get, and the same check.
@@ -30,11 +30,12 @@ if [[ -n "$FULL" ]]; then
   tar -xzf "$FILE" -C "$PACK/res"
   mv "$PACK/res/$(basename "$FILE" .tar.gz)" "$PACK/res/apksim"
   [[ "$(cat "$PACK/res/apksim/work/release")" == "$APKSIM" ]]
-  mkdir "$PACK/res/Licences/apksim"
   cp -R "$PACK/res/apksim/"{LICENSE,NOTICE,THIRD-PARTY-NOTICES.md,licenses} "$PACK/res/Licences/apksim/"
 fi
 
 cp LICENSE "$PACK/res/Licences/Vangi.txt"
+# Two files of apksim are part of Vangi itself, also without apksim in it.
+cp native/LICENSE native/NOTICE "$PACK/res/Licences/apksim/"
 cp packaging/Fonts.txt "$PACK/res/Licences/"
 python3 -I packaging/licences.py "$PACK/res/Licences"
 

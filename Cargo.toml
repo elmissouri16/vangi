@@ -2,7 +2,7 @@
 name = "vangi"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT AND Apache-2.0" # Apache for the two files from apksim: native/README.md
 description = "A native console for apksim, built with Rune"
 
 [dependencies]
@@ -23,7 +23,7 @@ name = "Vangi"
 id = "app.vangi" # for a release: one of your own
 icon = "packaging/vangi.icns"
 category = "public.app-category.developer-tools"
-copyright = "Apache-2.0"
+copyright = "© 2026 Vangi contributors, MIT License"
 min_macos = "15.0" # as apksim, which goes into it
 file_types = ["apk:application/vnd.android.package-archive", "apks:application/octet-stream", "xapk:application/octet-stream", "apkm:application/octet-stream"]
 formats = ["app"]
