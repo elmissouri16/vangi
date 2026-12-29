@@ -40,12 +40,15 @@ cp packaging/Fonts.txt "$PACK/res/Licences/"
 python3 -I packaging/licences.py "$PACK/res/Licences"
 
 echo "Building"
-cargo build --release --target-dir target/rel
+# Rust writes the path of every library into the program, and with it the name of whoever builds it.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/vangi" \
+  cargo build --release --target-dir target/rel
 rm -rf "$PACK/Vangi.app"
 "$RUNE" bundle --bin-path target/rel/release/vangi --format app -o "$PACK"
 APP="$PACK/Vangi.app"
 # The names of its functions are of no use to anyone but a debugger, and a fifth of it.
 strip -x "$APP/Contents/MacOS/"*
+! grep -qaF "$HOME/" "$APP/Contents/MacOS/"* || { echo "make.sh: the program names your home folder." >&2; exit 1; }
 # Not by `rune bundle --resource`, which takes no links, and Java's folder has some. Only the app itself is signed again:
 # apksim's own programs are notarised already, and Java's signature says that it may make code.
 mv "$PACK/res/"* "$APP/Contents/Resources/"
