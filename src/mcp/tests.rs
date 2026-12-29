@@ -361,6 +361,35 @@ fn the_next_build_waits_until_the_last_one_lets_go_of_its_data() {
     assert!(!b.early.load(Ordering::Relaxed), "it would be given another place for its data, and find nothing there");
 }
 
+/// An emulator on its side. Which way up its picture is it says only with one, and fingers go by the last. One move of a finger fails.
+struct Turned { inner: Mock, known: AtomicBool, slips: AtomicBool, fingers: Mutex<Vec<(String, bool)>> }
+impl Backend for Turned {
+    fn instances(&self) -> Vec<Instance> { self.inner.instances().into_iter().filter(|i| i.emulated).collect() }
+    fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
+        if cmd.starts_with("touch") { held(&self.fingers).push((cmd.split(' ').nth(1).unwrap().into(), self.known.load(Ordering::Relaxed))); }
+        if cmd.starts_with("touch move") && self.slips.swap(false, Ordering::Relaxed) { return Err("the emulator did not answer".into()); }
+        self.inner.command(port, cmd)
+    }
+    fn screenshot(&self, i: &Instance) -> Result<Shot, String> { self.known.store(true, Ordering::Relaxed); self.inner.screenshot(i) }
+    fn launch(&self, _: &str) -> Result<String, String> { Err("not here".into()) }
+    fn shell(&self, port: u16, line: &str) -> Result<String, String> { self.inner.shell(port, line) }
+    fn virtuals(&self) -> Vec<crate::emulator::virt::Virtual> { self.inner.virtuals() }
+}
+fn turned(slips: bool) -> Arc<Turned> {
+    let inner = Mock::new();
+    inner.emulator(true);
+    inner.command(EMULATOR, "rotate left").unwrap();
+    Arc::new(Turned { inner, known: AtomicBool::new(false), slips: AtomicBool::new(slips), fingers: Mutex::default() })
+}
+
+#[test]
+fn a_finger_on_a_turned_emulator_knows_which_way_up_it_is() {
+    let b = turned(false);
+    let all = talk(b.clone(), &[ask(1, "tools/call", json!({ "name": "tap", "arguments": { "text": "Add" } }))]);
+    assert_eq!(of(&all, 1)["result"]["isError"], false, "{all:?}");
+    assert_eq!(*held(&b.fingers), [("down".to_owned(), true), ("up".to_owned(), true)]);
+}
+
 /// With a real apksim: `VANGI_REAL_APK=... APKSIM_BIN_PATH=... APKSIM_HOME=... cargo test -- --ignored real_mcp`
 #[test]
 #[ignore = "starts a real simulator"]
