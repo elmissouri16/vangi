@@ -220,12 +220,7 @@ fn place(s: &Seen, x: f64, y: f64) -> Result<Point, String> {
 /// Where the finger goes, if anything says so. What is named is looked for on the screen as it is now.
 fn target(b: &dyn Backend, i: &Instance, s: &mut Seen, id: Option<&str>, text: Option<&str>, at: (Option<f64>, Option<f64>)) -> Result<Option<Point>, String> {
     match (id.or(text), at) {
-        (Some(_), _) => {
-            s.read(b, i)?;
-            // Its places are those of the screen as it is turned now. An emulator learns which way that is only from a picture.
-            if i.emulated { b.screenshot(i).ok(); }
-            s.find(id, text).map(Some)
-        }
+        (Some(_), _) => { s.read(b, i)?; s.find(id, text).map(Some) }
         (None, (Some(x), Some(y))) => place(s, x, y).map(Some),
         (None, (None, None)) => Ok(None),
         _ => Err("x and y go together".into()),
