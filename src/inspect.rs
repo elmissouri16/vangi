@@ -62,7 +62,8 @@ pub fn switched(s: &mut State) {
     if let Some(f) = s.inspect.pid.and_then(|p| s.inspect.folds.remove(&p)) { s.collapsed = f; }
     let live = &s.instances;
     s.inspect.folds.retain(|p, f| !f.is_empty() && live.iter().any(|i| i.pid == *p));
-    s.inspect.detail = None;
+    // The last one's answer is not waited for: it may be stuck.
+    (s.inspect.detail, s.inspect.asking) = (None, false);
     search(s);
 }
 
@@ -89,15 +90,16 @@ pub fn tree_changed(s: &mut State) {
 /// read at a time; when it is answered this looks again.
 pub fn sync(s: &mut State) {
     if !s.on_show(Tab::Inspect) || s.inspect.asking { return; }
-    let (Some(port), Some(id), Some(t)) = (s.selected, s.picked.clone(), &s.tree) else { return };
+    let (Some((port, pid)), Some(id), Some(t)) = (s.current().map(|i| (i.port, i.pid)), s.picked.clone(), &s.tree) else { return };
     if s.inspect.detail.as_ref().is_some_and(|d| d.0 == id && d.1 == t.rev) || s.picked_node().is_none() { return; }
     let (rev, density) = (t.rev, t.extra.density);
     s.inspect.asking = true;
     let ask = format!("ui node {id}");
     s.background(move |b| b.command(port, &ask).and_then(|r| detail::parse(&r, density)), move |s, read| {
+        if s.current().is_none_or(|i| i.pid != pid) { return false; }
         s.inspect.asking = false;
         let mut news = false;
-        if s.selected == Some(port) && s.picked.as_ref() == Some(&id) {
+        if s.picked.as_ref() == Some(&id) {
             news = s.inspect.detail.as_ref().is_none_or(|d| d.0 != id || d.2 != read);
             s.inspect.detail = Some((id, rev, read));
         }

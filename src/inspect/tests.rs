@@ -248,6 +248,37 @@ fn folds_do_not_pass_to_the_next_process_on_a_port() {
     assert!(rt.state.collapsed.is_empty());
 }
 
+/// The first simulator does not answer `ui node` until it is let go of.
+struct Stuck { inner: crate::mock::Mock, hangs: std::sync::Mutex<()> }
+impl Backend for Stuck {
+    fn instances(&self) -> Vec<crate::model::Instance> { self.inner.instances() }
+    fn command(&self, p: u16, c: &str) -> Result<String, String> {
+        let _wait = (p == 7400 && c.starts_with("ui node")).then(|| self.hangs.lock().unwrap());
+        self.inner.command(p, c)
+    }
+    fn screenshot(&self, i: &crate::model::Instance) -> Result<crate::model::Shot, String> { self.inner.screenshot(i) }
+    fn launch(&self, a: &str) -> Result<String, String> { self.inner.launch(a) }
+}
+
+#[test]
+fn details_do_not_wait_for_another_simulator_that_is_stuck() {
+    let b = std::sync::Arc::new(Stuck { inner: crate::mock::Mock::new(), hangs: Default::default() });
+    let mut s = State { backend: b.clone(), auto: false, tab: Tab::Inspect, ..State::default() };
+    let hangs = b.hangs.lock().unwrap();
+    s.refresh_instances();
+    until(&mut s, "the first tree", |s| s.tree.is_some());
+    super::show(&mut s, "c13", "");
+    s.select(7401);
+    until(&mut s, "the second tree", |s| s.tree.is_some());
+    super::show(&mut s, "v5", "");
+    until(&mut s, "the second one's details", |s| s.inspect.detail.as_ref().is_some_and(|d| d.0 == "v5" && d.2.is_ok()));
+    drop(hangs);
+    until(&mut s, "the late answer", |_| asked(&b.inner).iter().any(|c| c == "ui node c13"));
+    std::thread::sleep(Duration::from_millis(20));
+    s.drain();
+    assert!(s.inspect.detail.as_ref().is_some_and(|d| d.0 == "v5") && !s.inspect.asking);
+}
+
 // ── what apksim sends ──────────────────────────────────────────────────────
 
 /// A real tree with names and counts, after two taps on its counter.
