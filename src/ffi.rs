@@ -338,15 +338,16 @@ mod mac {
                 Ok(None) => return ended("no frame came"),
                 Err(()) => return ended("the instance ended the stream"),
             };
-            // Behind? Show only the newest frame that has already arrived.
+            let mut buffer = import(&frame, client.clone())?;
+            // Behind? Show only the newest frame that has already arrived. The one in hand is retained before each look: a
+            // new size may have come with no frame yet, and then its surface is gone from the ring. Replaced, it goes back.
             loop {
                 match reader.next(0) {
-                    Ok(Some(newer)) => { reader.0.release(frame.seq); frame = newer; }
+                    Ok(Some(newer)) => { buffer = import(&newer, client.clone())?; frame = newer; }
                     Ok(None) => break,
                     Err(()) => return ended("the instance ended the stream"),
                 }
             }
-            let buffer = import(&frame, client.clone())?;
             feed.mark();
             match &shown {
                 Some((s, w, h)) if (*w, *h) == (frame.width, frame.height) => s.push(buffer, frame.seq as u64)?,
@@ -392,5 +393,106 @@ mod mac {
                 self.lag_us as f64 / f64::from(self.frames) / 1000.0, f.dropped - self.dropped);
             *self = Stats { port: self.port, since: Instant::now(), frames: 0, lag_us: 0, draws, dropped: f.dropped };
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::ffi::{CString, c_char, c_void};
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::feed::{Feed, Link};
+    use crate::model::Msg;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        static kIOSurfaceWidth: *const c_void;
+        static kIOSurfaceHeight: *const c_void;
+        static kIOSurfaceBytesPerElement: *const c_void;
+        static kIOSurfacePixelFormat: *const c_void;
+        fn CFDictionaryCreate(a: *const c_void, keys: *const *const c_void, values: *const *const c_void, n: isize, k: *const c_void, v: *const c_void) -> *const c_void;
+        fn CFNumberCreate(a: *const c_void, kind: isize, value: *const i32) -> *const c_void;
+        fn CFRelease(o: *const c_void);
+        fn IOSurfaceCreate(d: *const c_void) -> *mut c_void;
+        fn IOSurfaceCreateMachPort(s: *mut c_void) -> u32;
+        static bootstrap_port: u32;
+        fn bootstrap_look_up(b: u32, name: *const c_char, to: *mut u32) -> i32;
+        fn mach_msg(m: *mut Ring, option: i32, send: u32, receive: u32, name: u32, timeout: u32, notify: u32) -> i32;
+    }
+
+    /// `RingRcv` of the client without its trailer: how an instance hands over its four surfaces.
+    #[repr(C)]
+    struct Ring { bits: u32, size: u32, remote: u32, local: u32, voucher: u32, id: i32, count: u32, ports: [[u32; 3]; 4], says: [i32; 4] }
+
+    /// Sends a ring of new surfaces, which nobody holds but who gets them.
+    fn ring(to: u32, generation: i32, w: i32, h: i32) {
+        // SAFETY: CoreFoundation objects made and released here; the message is laid out as the client reads it.
+        unsafe {
+            let ports = std::array::from_fn(|_| {
+                let values = [w, h, 4, 0x4247_5241].map(|n| CFNumberCreate(std::ptr::null(), 3, &n)); // 'BGRA'
+                let keys = [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat];
+                let d = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), values.as_ptr(), 4, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks);
+                let s = IOSurfaceCreate(d);
+                assert!(!s.is_null());
+                let port = IOSurfaceCreateMachPort(s);
+                for o in values { CFRelease(o); }
+                CFRelease(d);
+                CFRelease(s);
+                [port, 0, 17 << 16] // MACH_MSG_TYPE_MOVE_SEND, a port descriptor
+            });
+            let size = size_of::<Ring>() as u32;
+            let mut m = Ring { bits: 0x8000_0000 | 19, size, remote: to, local: 0, voucher: 0, id: 0x51, count: 4, ports, says: [generation, w, h, 4] };
+            assert_eq!(mach_msg(&mut m, 1, size, 0, 0, 0, 0), 0);
+        }
+    }
+
+    /// The screen turns while a frame is still being taken in: the new ring is announced, its first frame not yet.
+    #[test]
+    fn a_frame_outlives_its_ring() {
+        // A surface used after it was freed mostly looks fine; with this set it ends the process.
+        if std::env::var_os("NSZombieEnabled").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "ffi::tests::a_frame_outlives_its_ring"]).env("NSZombieEnabled", "YES").output().unwrap();
+            assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stdout));
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let instance = std::thread::spawn(move || {
+            let mut s = server.accept().unwrap().0;
+            let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "stats");
+            writeln!(s, "ok pid={}", std::process::id()).unwrap();
+            let name = lines.next().unwrap().unwrap();
+            let name = CString::new(name.strip_prefix("surfacewatch ").unwrap()).unwrap();
+            let mut to = 0;
+            // SAFETY: a NUL-terminated name, and a place for the port.
+            assert_eq!(unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut to) }, 0);
+            writeln!(s, "ok surfacewatch").unwrap();
+            for n in 0..20 {
+                let (w, h) = if n % 2 == 0 { (64, 128) } else { (128, 64) };
+                ring(to, 2 * n, w, h);
+                ring(to, 2 * n + 1, h, w);
+                // In one piece, so that both are there when the frame is read.
+                s.write_all(format!("s {} {w} {h} 4\nf {n} 0 0 0 0\ns {} {h} {w} 4\n", 2 * n, 2 * n + 1).as_bytes()).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Every frame but the one on screen comes back.
+            lines.map_while(Result::ok).take(19).collect::<Vec<_>>()
+        });
+        let feed = Feed { link: Arc::new(Link::default()), inbox: Default::default(), waker: None, frames: Default::default() };
+        let (link, inbox) = (feed.link.clone(), feed.inbox.clone());
+        let reader = std::thread::spawn(move || watch(port, None, &feed));
+        let end = Instant::now() + Duration::from_secs(10);
+        while inbox.lock().unwrap().len() < 20 && Instant::now() < end && !reader.is_finished() { std::thread::sleep(Duration::from_millis(2)); }
+        let sizes: Vec<_> = inbox.lock().unwrap().drain(..).map(|m| match m { Msg::Screen(_, _, w, h) => (w, h), _ => panic!("not a screen") }).collect();
+        link.stop();
+        assert_eq!(reader.join().unwrap(), Ok(()));
+        assert_eq!(sizes, [(64, 128), (128, 64)].repeat(10));
+        instance.join().unwrap();
     }
 }
