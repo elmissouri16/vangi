@@ -46,6 +46,7 @@ pub fn open(server: u16, console: u16, apk: &Path, replace: Option<&str>, bare: 
         Some(a) => Some((a, parts::choose(a, &Device::read(&sh(Device::ASK)?).ok_or_else(|| "the device does not say what it is".to_owned())?)?)),
         None => None,
     };
+    if set.is_none() { File::open(apk).map_err(|e| format!("could not read it: {e}"))?; }
     if let Some(p) = replace.filter(|p| is_package(p)) { sh(&format!("pm uninstall {p}"))?; }
     let sizes = match &set {
         Some((a, set)) => install_set(server, console, a, &set.apks)?,
@@ -228,5 +229,35 @@ mod tests {
         let native = "Cmdline: com.a\npid: 5, tid: 5, name: a  >>> com.a <<<\nuid: 1\nsignal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0\n";
         assert_eq!(crash(native, "com.a"), "it crashed: signal 11 (SIGSEGV)");
         assert_eq!(crash(java, "com.b"), "it opened and closed by itself");
+    }
+
+    /// An adb server with a device that takes what it is given, and what was asked of it. As Android does, it waits for all
+    /// that it was told would come.
+    fn device() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (port, asked) = (l.local_addr().unwrap().port(), std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default());
+        let seen = asked.clone();
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut line = || { let mut n = [0; 4]; c.read_exact(&mut n).ok()?; let mut b = vec![0; usize::from_str_radix(std::str::from_utf8(&n).ok()?, 16).ok()?]; c.read_exact(&mut b).ok()?; c.write_all(b"OKAY").ok()?; String::from_utf8(b).ok() };
+                let (Some(_), Some(what)) = (line(), line()) else { return };
+                seen.lock().unwrap().push(what.clone());
+                if what.contains(" install-write ") || what.contains(" install ") {
+                    let size = what.split(" -S ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+                    if std::io::copy(&mut (&c).take(size), &mut std::io::sink()).unwrap_or(0) < size { return; }
+                }
+                c.write_all(if what.contains("install-create") { b"Success: created install session [7]\n" } else if what.contains("getprop") { b"arm64-v8a\n34\nPhysical density: 440\n" } else { b"Success\n" }).ok();
+            });
+        });
+        (port, asked)
+    }
+
+    #[test]
+    fn nothing_is_removed_for_a_file_that_is_gone() {
+        let (server, asked) = device();
+        let gone = crate::tests::scratch("apps-gone").join("gone.apk");
+        let why = open(server, 5554, &gone, Some("com.example.app"), false, &|_| {}).unwrap_err().why;
+        assert!(why.starts_with("could not read it: ") && asked.lock().unwrap().is_empty(), "{why} {asked:?}");
     }
 }
