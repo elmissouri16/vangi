@@ -386,6 +386,19 @@ fn googles_programs_arrive_where_its_tools_expect_them() {
     assert!(m.held().parts.is_empty());
 }
 
+/// `tar` says a line for each file that it could not write, and a pipe holds 64 KB.
+#[test]
+fn a_program_with_much_to_say_is_heard_to_the_end() {
+    let (to, from) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "head -c 300000 /dev/zero | tr '\\0' '\\n' >&2; echo 'x: No space left on device' >&2; exit 1"]);
+        to.send(run(&mut c, &AtomicBool::new(false))).ok();
+    });
+    let said = from.recv_timeout(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(why(said.map(drop)), "The disk is full. What has arrived is kept.");
+}
+
 /// Gets Google's emulator and `adb` into `VANGI_REAL_GET`.
 #[test]
 #[ignore = "loads 440 MB from Google"]

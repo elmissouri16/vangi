@@ -435,14 +435,18 @@ fn free(dir: &Path) -> Option<u64> {
 fn run(c: &mut Command, stop: &AtomicBool) -> Result<String, Ended> {
     let name = c.get_program().to_string_lossy().into_owned();
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(says(&name))?;
-    let ok = loop {
-        if stop.load(Ordering::Relaxed) { end(&mut child); return Err(None); }
-        match child.try_wait().map_err(says(&name))? { Some(s) => break s.success(), None => std::thread::sleep(Duration::from_millis(50)) }
-    };
-    let (mut out, mut err) = (String::new(), vec![]);
-    if let Some(mut o) = child.stdout.take() { o.read_to_string(&mut out).ok(); }
-    if let Some(mut e) = child.stderr.take() { e.read_to_end(&mut err).ok(); }
-    if ok { return Ok(out); }
+    let (mut o, mut e) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let (mut out, mut err) = (vec![], vec![]);
+    // Heard while it runs: with a full pipe it would wait for ever.
+    let ok = std::thread::scope(|s| {
+        s.spawn(|| o.read_to_end(&mut out));
+        s.spawn(|| e.read_to_end(&mut err));
+        loop {
+            if stop.load(Ordering::Relaxed) { end(&mut child); return Err(None); }
+            match child.try_wait() { Ok(Some(s)) => return Ok(s.success()), Ok(None) => std::thread::sleep(Duration::from_millis(50)), Err(why) => { end(&mut child); return Err(says(&name)(why)); } }
+        }
+    })?;
+    if ok { return Ok(String::from_utf8_lossy(&out).into_owned()); }
     let why = said(&err);
     Err(Some(if why.contains("No space left") { "The disk is full. What has arrived is kept.".into() } else { format!("{name}: {why}") }))
 }
