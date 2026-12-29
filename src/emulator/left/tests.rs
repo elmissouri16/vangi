@@ -92,11 +92,17 @@ fn another_version_of_it_hands_over_nothing() {
 
 #[test]
 fn an_emulator_with_a_program_running_stays() {
+    // The program below: this one, as macOS ends copies of its own.
+    if std::env::var_os("VANGI_TEST_RUNS").is_some() { return std::thread::sleep(std::time::Duration::from_secs(30)); }
     let m = Mac::new("left-emulator-used");
     m.emulator("emulator", "37.3.10", true);
     let copy = m.emulator("emulator-2", "37.3.10", true);
-    fs::copy("/bin/sleep", copy.join("qemu-img")).unwrap();
-    let mut child = std::process::Command::new(copy.join("qemu-img")).arg("30").spawn().unwrap();
+    fs::copy(std::env::current_exe().unwrap(), copy.join("qemu-img")).unwrap();
+    let mut child = std::process::Command::new(copy.join("qemu-img")).args(["--exact", "emulator::left::tests::an_emulator_with_a_program_running_stays"])
+        .env("VANGI_TEST_RUNS", "1").stdout(std::process::Stdio::null()).spawn().unwrap();
+    // It takes a moment to be listed by its own name.
+    let begun = std::time::Instant::now();
+    while !used(&copy) && begun.elapsed().as_secs() < 5 { std::thread::sleep(std::time::Duration::from_millis(5)); }
     let what = Left::Emulator("emulator-2".into());
     let why = m.delete(&what);
     child.kill().unwrap();
@@ -210,8 +216,10 @@ fn what_this_app_did_not_finish() {
     lock.try_lock().unwrap();
     assert!(m.left()[0].bytes < 9_000);
     drop(lock);
-    assert!(m.left()[0].bytes > 9_000);
-    m.delete(&Left::Broken).unwrap();
+    // A program that another test is just starting may hold a lock for a moment longer.
+    let soon = |done: &dyn Fn() -> bool| (0..500).any(|_| done() || { std::thread::sleep(std::time::Duration::from_millis(5)); false });
+    assert!(soon(&|| m.left()[0].bytes > 9_000));
+    assert!(soon(&|| { m.delete(&Left::Broken).unwrap(); !way.join("new").exists() }));
     assert!(!way.join("new").exists() && !dead.exists() && alive.exists());
     assert!(way.join("android-30+default+arm64-v8a+900+x.part").is_file(), "that can go on");
     assert_eq!(m.what(), []);
