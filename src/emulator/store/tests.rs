@@ -439,6 +439,20 @@ fn no_more_is_kept_than_was_listed() {
     assert_eq!(fs::metadata(&file).unwrap().len(), 10_001, "enough to tell that it is another file");
 }
 
+#[test]
+fn what_another_copy_of_this_app_has_got_is_not_loaded_again() {
+    let m = Mac::new("store-twice");
+    let o = m.offer();
+    m.get(&o).unwrap();
+    m.google.asked();
+    m.get(&o).unwrap();
+    assert!(m.google.asked().is_empty() && m.tidy() && m.held().versions[0].whole);
+    // Without its image it is none.
+    fs::remove_file(m.images().join(A5).join("system.img")).unwrap();
+    m.get(&o).unwrap();
+    assert!(m.held().versions[0].whole);
+}
+
 /// Gets Google's emulator and `adb` into `VANGI_REAL_GET`.
 #[test]
 #[ignore = "loads 440 MB from Google"]

@@ -369,11 +369,14 @@ fn turn(way: &Path, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<File, Ende
 
 fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, lock: &File, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
     let images = sdk.join("system-images");
+    let (name, main, place) = match o.path.as_str() { EMULATOR => (EMULATOR, "emulator", sdk), ADB => (ADB, "adb", sdk), _ => (ABI, "system.img", images.as_path()) };
+    // Another copy of this app may have got it meanwhile.
+    let here = place.join(&o.path);
+    if here.join(main).is_file() && revision(&here).as_ref() == Some(&o.revision) { fs::remove_file(file).ok(); return Ok(()); }
     let in_use = || busy().map_or(Ok(()), |d| Err(Some(format!("{d} is running with it. Quit it first."))));
     in_use()?;
     // Unpacked it is about twice as long, the emulator three times.
     unpacked(&images, file, new, o, if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 }, lock, stop, step)?;
-    let (name, main, place) = match o.path.as_str() { EMULATOR => (EMULATOR, "emulator", sdk), ADB => (ADB, "adb", sdk), _ => (ABI, "system.img", images.as_path()) };
     let made = new.join(name);
     if folders(new) != [name] || !made.join(main).is_file() { return Err(Some(format!("What arrived holds no {}.", if o.tool() { &o.name } else { "Android version" }))); }
     // The last thing to be written: with it, it is a version.
