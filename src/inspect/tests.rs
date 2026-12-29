@@ -225,6 +225,29 @@ fn folds_belong_to_their_simulator() {
     assert!(rt.state.collapsed.contains("c14"));
 }
 
+/// The selected simulators' ports are taken by new processes, running the same app.
+fn started_anew(s: &mut State, port: u16) {
+    let list = s.instances.iter().cloned().map(|mut i| { if i.port == port { i.pid += 1000; } i }).collect();
+    s.apply(crate::model::Msg::Instances(list, None));
+}
+
+#[test]
+fn folds_do_not_pass_to_the_next_process_on_a_port() {
+    let (mut rt, _) = app();
+    tap(&mut rt, "tab-inspect");
+    tap(&mut rt, "fold-c14");
+    started_anew(&mut rt.state, 7400);
+    assert_eq!(rt.state.selected, Some(7400));
+    assert!(rt.state.collapsed.is_empty(), "its ids are given out anew: c14 is another element");
+    // The same while another one is selected.
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "fold-c14");
+    tap(&mut rt, "inst-7401");
+    started_anew(&mut rt.state, 7400);
+    rt.state.select(7400);
+    assert!(rt.state.collapsed.is_empty());
+}
+
 // ── what apksim sends ──────────────────────────────────────────────────────
 
 /// A real tree with names and counts, after two taps on its counter.

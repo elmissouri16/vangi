@@ -34,9 +34,10 @@ pub struct Inspect {
     asking: bool,
     /// The value copied last, to say so.
     copied: Option<String>,
-    /// The simulator the folds in `State::collapsed` belong to, and the others' folds.
-    port: Option<u16>,
-    folds: HashMap<u16, HashSet<String>>,
+    /// The process the folds in `State::collapsed` belong to, and the others' folds. Not by port: the next one there gives
+    /// out the same ids anew.
+    pid: Option<u32>,
+    folds: HashMap<u32, HashSet<String>>,
 }
 
 const ROW: f32 = 24.0;
@@ -56,11 +57,11 @@ pub fn tick(s: &mut State) {
 /// Another simulator is selected, or none.
 pub fn switched(s: &mut State) {
     let folds = std::mem::take(&mut s.collapsed);
-    if let Some(p) = s.inspect.port { s.inspect.folds.insert(p, folds); }
-    s.inspect.port = s.selected;
-    if let Some(f) = s.selected.and_then(|p| s.inspect.folds.remove(&p)) { s.collapsed = f; }
+    if let Some(p) = s.inspect.pid { s.inspect.folds.insert(p, folds); }
+    s.inspect.pid = s.current().map(|i| i.pid);
+    if let Some(f) = s.inspect.pid.and_then(|p| s.inspect.folds.remove(&p)) { s.collapsed = f; }
     let live = &s.instances;
-    s.inspect.folds.retain(|p, f| !f.is_empty() && live.iter().any(|i| i.port == *p));
+    s.inspect.folds.retain(|p, f| !f.is_empty() && live.iter().any(|i| i.pid == *p));
     s.inspect.detail = None;
     search(s);
 }
