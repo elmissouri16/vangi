@@ -35,6 +35,8 @@ pub struct Detached {
     /// How much a screen takes, in square points, in the window that was sized last. The next window goes by it, or a simulator
     /// that was launched anew would open small beside one that was made larger.
     area: Option<f32>,
+    /// Whose window has the keys.
+    front: Option<u16>,
     /// Nobody can see the console; it has been closed.
     console_hidden: bool,
     console_closed: bool,
@@ -173,7 +175,7 @@ pub fn window(s: &State, port: u16) -> SharedWindowSpec<State> {
         .titlebar(rune::Titlebar::new(BAND))
         .poll(crate::poll)
         // The window in use is the one that the keys, the menus and the console's controls are for.
-        .on_focus(|s, on, tx| if let Some(p) = crate::detach::port(tx.window_key()).filter(|p| on && s.detached.has(*p)) { s.select(p) })
+        .on_focus(|s, on, tx| if let Some(p) = crate::detach::port(tx.window_key()) { focused(s, p, on) })
         .on_placement(|s, at, tx| { if let Some(p) = crate::detach::port(tx.window_key()) { placed(s, p, at); } false })
         .on_close(|s, tx| if let Some(p) = crate::detach::port(tx.window_key()) { closed(s, p) });
     if let Some(at) = s.detached.places.get(&port) { return spec.window_placement(at.clone()); }
@@ -188,6 +190,15 @@ fn next_to(p: &WindowPlacement, width: f64) -> (f64, f64) {
     let end = p.work_area.or(p.display).map(|((at, _), (w, _))| (f64::from(at) + f64::from(w)) / k);
     if end.is_none_or(|end| right + width <= end) { (right, y) } else { (x + STEP, y + STEP) }
 }
+
+/// This one's window has been given the keys, or has lost them.
+fn focused(s: &mut State, port: u16, on: bool) {
+    if on && s.detached.has(port) { s.detached.front = Some(port); s.select(port); }
+    else if s.detached.front == Some(port) { s.detached.front = None; }
+}
+
+/// Selects the simulator whose window is in use. Another may be selected meanwhile, as one that has just been launched is.
+pub fn select_front(s: &mut State) { if let Some(p) = s.detached.front.filter(|p| s.detached.has(*p)) { s.select(p) } }
 
 /// Moves the selected simulator into its own window, or brings it back.
 pub fn toggle(s: &mut State, tx: &mut Tx) {
@@ -222,6 +233,7 @@ pub fn attach(s: &mut State, port: u16) {
 fn closed(s: &mut State, port: u16) {
     let Some(i) = s.detached.own.iter().position(|o| o.port == port) else { return let_go(s) };
     let o = s.detached.own.remove(i);
+    if s.detached.front == Some(port) { s.detached.front = None; }
     if s.selected == Some(port) { s.cancel_touch(); }
     s.stage.insert(o.at.min(s.stage.len()), port);
     look(s);

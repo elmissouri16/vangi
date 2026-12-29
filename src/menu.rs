@@ -16,6 +16,12 @@ fn item(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut 
     match keys.parse::<Shortcut>() { Ok(k) => i.key_equivalent(k), Err(_) => i }
 }
 
+/// One for a phone: the one whose window is in front, or the selected one.
+fn phone(title: &str, menu: &str, id: &str, keys: &str, act: fn(&mut State, &mut Tx)) -> MenuItem<State> {
+    let i = MenuItem::with_action(title, move |s: &mut State, tx: &mut Tx| { crate::detach::select_front(s); act(s, tx) }).id(id).menu(menu);
+    match keys.parse::<Shortcut>() { Ok(k) => i.key_equivalent(k), Err(_) => i }
+}
+
 /// The same as a click on the tab: what it shows starts to be read.
 pub(crate) fn show(s: &mut State, tab: Tab) {
     (s.tab, s.panel) = (tab, true);
@@ -38,18 +44,18 @@ fn toggle_launch(s: &mut State) {
     if s.sidebar { fold::toggle(s, fold::LAUNCH) } else { s.sidebar = true; fold::unfold(s, fold::LAUNCH); }
 }
 
-fn items() -> Vec<MenuItem<State>> {
+pub(crate) fn items() -> Vec<MenuItem<State>> {
     // Without a menu of its own it stands in the app's, under About.
     let settings = MenuItem::new("Settings…", crate::prefs::open).id("settings");
     vec![
         match "mod+,".parse::<Shortcut>() { Ok(k) => settings.key_equivalent(k), Err(_) => settings },
         item("Launch an APK…", "File", "launch", "mod+o", |s, tx| s.choose_apk(true, tx)),
-        item("Save Screenshot", "File", "screenshot", "mod+s", |s, _| s.save_screen()),
+        phone("Save Screenshot", "File", "screenshot", "mod+s", |s, _| s.save_screen()),
         // A text field uses this chord itself: to delete to the start of the line.
-        item("Back", "Device", "back", "mod+backspace", |s, _| s.send("back")).keys_first(),
-        item("Home", "Device", "home", "mod+shift+h", |s, _| s.send("home")),
-        item("Return to the App", "Device", "resume", "mod+shift+u", |s, _| s.send(if s.dev.behind.as_deref() == Some("lock") { "unlock" } else { "resume" })),
-        item("Restart the App", "Device", "restart", "mod+r", |s, _| s.send("restart")),
+        phone("Back", "Device", "back", "mod+backspace", |s, _| s.send("back")).keys_first(),
+        phone("Home", "Device", "home", "mod+shift+h", |s, _| s.send("home")),
+        phone("Return to the App", "Device", "resume", "mod+shift+u", |s, _| s.send(if s.dev.behind.as_deref() == Some("lock") { "unlock" } else { "resume" })),
+        phone("Restart the App", "Device", "restart", "mod+r", |s, _| s.send("restart")),
         MenuItem::separator().menu("Device"),
         item("Next Simulator", "Device", "next", "mod+shift+]", |s, _| s.step(1)),
         item("Previous Simulator", "Device", "previous", "mod+shift+[", |s, _| s.step(-1)),
@@ -58,7 +64,7 @@ fn items() -> Vec<MenuItem<State>> {
         item("Controls", "View", "panel", "mod+alt+i", |s, _| toggle_panel(s)),
         MenuItem::separator().menu("View"),
         item("All Simulators at Once", "View", "all", "mod+shift+a", |s, _| if s.stage.len() > 1 { s.show_one() } else { s.show_all() }),
-        item("Screen in Its Own Window", "View", "detach", "mod+shift+d", crate::detach::toggle),
+        phone("Screen in Its Own Window", "View", "detach", "mod+shift+d", crate::detach::toggle),
         MenuItem::separator().menu("View"),
         item("Android Versions and Devices…", "View", "android", "mod+alt+a", crate::emulator::manager::open),
         MenuItem::separator().menu("View"),

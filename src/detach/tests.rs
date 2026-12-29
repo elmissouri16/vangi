@@ -278,3 +278,33 @@ fn control_is_given_up_too_when_the_last_window_goes_with_its_simulator() {
     assert!(!rt.state.visible && rt.state.detached.len() == 0);
     assert!(mock.sent().contains(&"claim release".to_owned()), "nobody is left who could use it");
 }
+
+#[test]
+fn a_menu_item_is_for_the_phone_whose_window_is_in_front() {
+    let (mut rt, mock) = app();
+    rt.update(|s, tx| detach(s, 7401, tx));
+    focused(&mut rt.state, 7401, true);
+    let choose = |rt: &mut Runtime<State>, id: &str| {
+        let item = crate::menu::items().into_iter().find(|i| i.item_id() == id).unwrap();
+        rt.update(move |s, tx| { item.invoke(s, tx); });
+        rt.state.selected
+    };
+    // One that has just been launched is selected behind it.
+    rt.state.select(7402);
+    mock.sent();
+    assert_eq!(choose(&mut rt, "restart"), Some(7401));
+    settle(&mut rt);
+    assert!(mock.sent().contains(&"restart".to_owned()));
+    rt.state.select(7402);
+    assert_eq!(choose(&mut rt, "next"), Some(7400), "going through them starts at the selected one");
+    // The console has the keys.
+    focused(&mut rt.state, 7401, false);
+    assert_eq!(choose(&mut rt, "home"), Some(7400));
+    // Its window is brought back to the console, and is in front of nothing any more.
+    focused(&mut rt.state, 7401, true);
+    rt.state.select(7402);
+    assert_eq!(choose(&mut rt, "detach"), Some(7401));
+    assert!(!rt.state.detached.has(7401));
+    rt.state.select(7402);
+    assert_eq!(choose(&mut rt, "home"), Some(7402));
+}
