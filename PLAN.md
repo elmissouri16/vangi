@@ -373,6 +373,9 @@ A release that its author deletes would break new installs. Against that: a copy
     would throw the other's away. `apksim use` swaps the release, `~/.config/apksim` adds options and a device to every launch. Vangi sets `APKSIM_HOME`,
     `APKSIM_NO_PIN`, `APKSIM_NO_DEFAULTS` and an empty `APKSIM_DEVICE_PROFILE`. Tried with a pin and with saved options for a tablet: they had no effect, and nothing was written to the
     installed one's folder. Still shared: `~/.apksim-versions/gles`, Google's library for Flutter apps, whose place is fixed.
+90. **Measured for the README** on 2026-12-29 (M3 Pro, load 8 to 10, both without a window, the same Compose sample). apksim 0.109.0, command to first frame: 5.3 s
+    the very first time, 1.0 s the next, then 0.36, 0.37, 0.37 and 0.49 s; 90 MB, and 56 MB for its warm spare. Emulator 37.3.10 with Android 14 for tests (3 GB, 4 cores):
+    10.1 s to start from cold, 1.6 and 1.7 s with quick start, then 0.2 to 1.6 s to install and 1 s to open; 1.7 GB from cold, 2.7 and 2.8 GB with quick start.
 
 ## Rooted emulators (planned for later)
 

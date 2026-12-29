@@ -1,5 +1,5 @@
 # The apksim release that belongs to this version of the app: the app gets it, and make.sh full packs it. Size and hash are those that
-# GitHub lists for the file. Change all four together, and run the checks against a real apksim (README).
+# GitHub lists for the file. Change all four together, and run the checks against a real apksim (docs/developing.md).
 RELEASE=0.109.0
 URL=https://github.com/aglose/apksim/releases/download/v0.109.0/apksim-0.109.0-macos-arm64.tar.gz
 BYTES=319789868
