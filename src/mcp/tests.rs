@@ -303,6 +303,19 @@ fn setting_it_up_is_one_line() {
     assert_eq!(v["mcpServers"]["vangi"]["args"], json!(["mcp"]));
 }
 
+#[test]
+fn what_is_cancelled_before_its_turn_is_not_done() {
+    let mock = single();
+    let cancel = |id: u32| json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }).to_string();
+    let all = talk(mock.clone(), &[
+        ask(1, "tools/call", json!({ "name": "screen", "arguments": { "wait_for": "Atlantis", "seconds": 1 } })),
+        ask(2, "tools/call", json!({ "name": "press", "arguments": { "key": "back" } })),
+        cancel(2),
+    ]);
+    assert_eq!(all.iter().map(|v| v["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1]);
+    assert!(!mock.sent().contains(&"back".to_owned()), "it waited for the first one, and was called off meanwhile");
+}
+
 /// With a real apksim: `VANGI_REAL_APK=... APKSIM_BIN_PATH=... APKSIM_HOME=... cargo test -- --ignored real_mcp`
 #[test]
 #[ignore = "starts a real simulator"]

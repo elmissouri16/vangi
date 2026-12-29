@@ -141,6 +141,8 @@ impl Server {
         held(&self.under_way).insert(id.to_string(), stop.clone());
         let (desk, out, under_way, id, token) = (self.desk.clone(), self.out.clone(), self.under_way.clone(), id.clone(), p["_meta"]["progressToken"].clone());
         let job: Job = Box::new(move || {
+            // Called off while it waited for its turn: then nothing of it is done.
+            if stop.load(Ordering::Relaxed) { held(&under_way).remove(&id.to_string()); return; }
             let steps = std::cell::Cell::new(0);
             let say = |what: &str| if !token.is_null() {
                 steps.set(steps.get() + 1);
