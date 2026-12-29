@@ -254,7 +254,8 @@ fn leave(b: &dyn Backend, i: &Instance) -> Result<(), String> {
     // It ends without an answer, so only a refusal says anything.
     if let Err(e) = b.command(i.port, "quit") { if refused(&e) { return Err(TAKEN.into()); } }
     let begun = Instant::now();
-    while b.instances().iter().any(|n| n.pid == i.pid) {
+    // A simulator leaves the list a moment before it lets go of its data: one started then would get another place for its own.
+    while !i.emulated && b.running(i) || b.instances().iter().any(|n| n.pid == i.pid) {
         if begun.elapsed() > LEAVES { return Err(format!("{} was told to close, but is still there.", i.apk)); }
         std::thread::sleep(LOOK);
     }

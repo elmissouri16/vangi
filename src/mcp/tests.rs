@@ -2,7 +2,9 @@ use std::io::BufReader;
 use std::time::Duration;
 
 use super::*;
+use crate::manage::launch::Failure;
 use crate::mock::{EMULATOR, Mock};
+use crate::model::{Instance, Shot};
 
 /// What an assistant hears.
 #[derive(Clone, Default)]
@@ -314,6 +316,37 @@ fn what_is_cancelled_before_its_turn_is_not_done() {
     ]);
     assert_eq!(all.iter().map(|v| v["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1]);
     assert!(!mock.sent().contains(&"back".to_owned()), "it waited for the first one, and was called off meanwhile");
+}
+
+/// Simulators that take a moment to come up, and one to let go of their data after they have left the list.
+struct Slowly { inner: Arc<Mock>, up: Mutex<Vec<(std::time::Instant, Instance)>>, lets_go: Mutex<Option<std::time::Instant>>, early: AtomicBool }
+impl Slowly { fn new() -> Arc<Slowly> { Arc::new(Slowly { inner: single(), up: Mutex::default(), lets_go: Mutex::default(), early: AtomicBool::new(false) }) } }
+impl Backend for Slowly {
+    fn instances(&self) -> Vec<Instance> { let mut all = self.inner.instances(); all.extend(held(&self.up).iter().filter(|u| u.0 <= std::time::Instant::now()).map(|u| u.1.clone())); all }
+    fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
+        if cmd == "quit" { *held(&self.lets_go) = Some(std::time::Instant::now() + Duration::from_millis(400)); }
+        self.inner.command(port, cmd)
+    }
+    fn screenshot(&self, i: &Instance) -> Result<Shot, String> { self.inner.screenshot(i) }
+    fn launch(&self, apk: &str) -> Result<String, String> { self.inner.launch(apk) }
+    fn running(&self, _: &Instance) -> bool { held(&self.lets_go).is_none_or(|t| std::time::Instant::now() < t) }
+    fn start(&self, args: &[String], _: Box<dyn FnOnce(Failure) + Send>) -> Result<String, String> {
+        if held(&self.lets_go).is_some_and(|t| std::time::Instant::now() < t) { self.early.store(true, Ordering::Relaxed); }
+        let mut up = held(&self.up);
+        let n = up.len() as u16;
+        let device = args.iter().position(|a| a == "--device").map_or("phone", |i| &args[i + 1]).to_owned();
+        let apk = args.last().unwrap().rsplit('/').next().unwrap().to_owned();
+        up.push((std::time::Instant::now() + Duration::from_millis(300), Instance { pid: 60_000 + u32::from(n), port: 7500 + n, apk, device, owner: String::new(), dir: "/nonexistent".into(), emulated: false }));
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn the_next_build_waits_until_the_last_one_lets_go_of_its_data() {
+    let b = Slowly::new();
+    let all = talk(b.clone(), &[ask(1, "tools/call", json!({ "name": "open_app", "arguments": { "path": apk("next.apk"), "phone": "sim-7400" } }))]);
+    assert_eq!(of(&all, 1)["result"]["isError"], false, "{all:?}");
+    assert!(!b.early.load(Ordering::Relaxed), "it would be given another place for its data, and find nothing there");
 }
 
 /// With a real apksim: `VANGI_REAL_APK=... APKSIM_BIN_PATH=... APKSIM_HOME=... cargo test -- --ignored real_mcp`

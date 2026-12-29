@@ -161,6 +161,8 @@ impl Backend for Mock {
             .chain(self.emulators.lock().unwrap().0.then(|| Instance { dir: "/avd/pixel_9.avd".into(), emulated: true, ..inst(48900, EMULATOR, "Pixel 9", "Starting…", "") })).collect()
     }
 
+    fn running(&self, i: &Instance) -> bool { self.instances().iter().any(|n| n.pid == i.pid) }
+
     fn look(&self, port: u16) -> Option<Option<crate::model::Dev>> {
         let (_, up) = *self.emulators.lock().unwrap();
         let p = self.phone.lock().unwrap();
