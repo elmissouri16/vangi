@@ -57,7 +57,8 @@ pub enum What {
     Left(Left),
 }
 
-pub(super) fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
+/// Without the slash that a path may end in: with one the system says what a link leads to, and would rename that.
+pub(super) fn is_real_dir(p: &Path) -> bool { fs::symlink_metadata(p.components().as_path()).is_ok_and(|m| m.is_dir()) }
 
 /// The folders of a folder by name, no links and nothing hidden.
 pub(super) fn folders(dir: &Path) -> Vec<String> {

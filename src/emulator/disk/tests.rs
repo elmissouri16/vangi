@@ -187,6 +187,24 @@ fn what_a_crash_left_half_deleted_goes_the_next_time() {
     assert!(!old.exists() && own.exists() && not_ours.exists());
 }
 
+/// With a slash at the end the system looks at what a link leads to, and would move that away.
+#[test]
+fn a_slash_at_the_end_hides_no_link() {
+    let m = Mac::new("disk-slash");
+    let far = scratch("disk-slash-outside").join("far.avd");
+    fs::create_dir_all(&far).unwrap();
+    fs::write(far.join("config.ini"), "target=android-34\n").unwrap();
+    symlink(&far, m.home.join("linked.avd")).unwrap();
+    fs::write(m.home.join("linked.ini"), format!("path={}/\n", m.home.join("linked.avd").display())).unwrap();
+    for what in [What::Device("linked".into()), What::Data("linked".into())] { assert!(m.delete(&what, &[]).unwrap_err().contains("left alone"), "{what:?}"); }
+    assert!(far.join("config.ini").exists());
+    // A folder of its own goes with one too.
+    let own = m.device("own", A14);
+    fs::write(m.home.join("own.ini"), format!("path={}/\n", own.display())).unwrap();
+    m.delete(&What::Device("own".into()), &[]).unwrap();
+    assert!(!own.exists() && m.ids() == ["linked"]);
+}
+
 /// Only reads: what this Mac really has.
 #[test]
 #[ignore = "looks at this Mac's own SDK and devices, and changes nothing"]
