@@ -402,6 +402,10 @@ A release that its author deletes would break new installs. Against that: a copy
 104. **`logcat -T 5000 --uid=…` does not give an app's last 5000 lines:** it counts over everyone's first. On a Google Play phone with 112 000 lines that left 3 of an app's 67. One app's log is now asked for from a time long past, which is as fast; the window keeps the last 5000 of it as before.
 105. **Apple's map costs about 200 MB while it is in sight** (114 MB without, 324 MB with it) and gives it back within ten seconds. So MapKit is not linked but loaded when the map is first opened, and the map is dropped when it goes out of sight. A click counts only after 0.25 s without a second one, so that a double click still zooms, and never on the map's own buttons.
 106. **apksim keeps a simulator warm for the next launch:** some 360 MB, for up to an hour after the last one has quit. Quit All lets go of it too, with `--stop-standbys`, which only knows those of its own folder. That takes five seconds, so Vangi does not wait for it.
+107. **A frame's surface can be gone before it is shown:** apksim's client frees a ring of surfaces as soon as it reads of a new size, also with no frame of that size yet. So the frame in hand is retained before the client is asked for a newer one. Before that, a phone that turned at the wrong moment could end the app.
+108. **A path that ends in a slash hides a link:** the system then says what it leads to. Checks before a deletion go by the path without it, and two devices are compared by where their folders really are.
+109. **Android waits for all of an APK that it was told the size of.** A part that ends early has to be an error here, or the installation hangs for five minutes.
+110. **macOS ends copies of its own programs** (a copied `/bin/sleep` is killed at once), so tests that need a program running in a folder copy themselves there.
 
 ## AI assistants (MCP)
 
