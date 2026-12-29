@@ -315,7 +315,12 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
                 Phase::Up => s.release((d.start_x, d.start_y), at, size),
             }
         })
-        .on_wheel(move |s: &mut State, e: WheelEvent, _: &mut Tx| { s.wheel_over(port, (e.x, e.y), e.dy, size); true })
+        // As with a drag, the frames show it.
+        .on_wheel(move |s: &mut State, e: WheelEvent, tx: &mut Tx| {
+            s.wheel_over(port, (e.x, e.y), e.dy, size);
+            if s.phone(port).is_some_and(|p| matches!(p.shot, Some((Picture::Live(_), ..)))) { tx.live_only(); }
+            true
+        })
         .on_magnify(move |s: &mut State, e: MagnifyEvent, _: &mut Tx| { s.select(port); s.magnify(&e, size) })
         // In its own window what is typed is for it, whichever has been selected since.
         .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| {

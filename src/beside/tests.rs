@@ -126,6 +126,21 @@ fn the_wheel_scrolls_the_one_under_the_pointer_and_leaves_the_selection() {
 }
 
 #[test]
+fn the_wheel_over_a_streamed_screen_does_not_build_the_view_again() {
+    thread_local! { static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let (s, b) = all_three();
+    let mut rt = Runtime::new(s, |s, cx| { BUILT.set(BUILT.get() + 1); crate::view::view(s, cx) }, (1160.0, 720.0), rune::Env { system_dark: true, scale: 1.0 });
+    rt.check_live_only(false); // it builds the view to compare
+    settle(&mut rt);
+    for port in [7400, 7402] {
+        let ((x, y), built) = (middle(&rt, port), BUILT.get());
+        for _ in 0..20 { rt.wheel_event(rune::WheelEvent::new(0.0, -40.0).at(x, y).precise(true)); rt.frame(1.0 / 60.0); }
+        assert_eq!(BUILT.get() - built, 0, "for {port}: its frames show it");
+    }
+    until(&mut rt.state, "all of it has been sent", |_| b.inner.sent().iter().filter(|c| c.starts_with("wheel")).count() >= 2);
+}
+
+#[test]
 fn a_locked_one_beside_is_unlocked_by_one_click() {
     let (mut rt, b) = ports();
     b.command(7401, "lock").unwrap();
