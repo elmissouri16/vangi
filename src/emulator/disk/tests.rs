@@ -205,6 +205,27 @@ fn a_slash_at_the_end_hides_no_link() {
     assert!(!own.exists() && m.ids() == ["linked"]);
 }
 
+#[test]
+fn a_folder_is_the_same_by_another_way_there() {
+    let m = Mac::new("disk-ways");
+    let way = scratch("disk-ways-link");
+    symlink(&m.home, way.join("avd")).unwrap();
+    symlink(&m.sdk, way.join("sdk")).unwrap();
+    // Two devices in one folder.
+    let own = m.device("own", A14);
+    fs::write(m.home.join("twin.ini"), format!("path={}\n", way.join("avd/own.avd").display())).unwrap();
+    for id in ["own", "twin"] { assert!(m.delete(&What::Device(id.into()), &[]).unwrap_err().contains("shares its folder"), "{id}"); }
+    assert!(own.join("userdata-qemu.img").exists());
+    // A device that names its version by the other way to the SDK.
+    fs::remove_file(m.home.join("twin.ini")).unwrap();
+    m.version(A14);
+    m.device("own", &format!("{}/system-images/{A14}/", way.join("sdk").display()));
+    assert!(m.delete(&version(A14, &[]), &[]).unwrap_err().contains("My own needs it too"));
+    m.device("own", &format!("{}/system-images/{A14}/", m.sdk.display()));
+    assert!(delete(Some(&way.join("sdk")), Some(&m.home), &version(A14, &[]), &[]).unwrap_err().contains("My own needs it too"));
+    assert_eq!(m.paths(), [A14]);
+}
+
 /// Only reads: what this Mac really has.
 #[test]
 #[ignore = "looks at this Mac's own SDK and devices, and changes nothing"]

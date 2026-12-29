@@ -123,9 +123,12 @@ fn versions(images: &Path) -> Vec<Version> {
 /// The versions that a device's `config.ini` names, as `Version::path`.
 pub(super) fn needs(config: &str, sdk: Option<&Path>) -> Vec<String> {
     config.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().starts_with("image.sysdir.")).filter_map(|(_, dir)| {
-        // From the SDK on; some tools write all of it.
+        // From the SDK on; some tools write all of it, and may get there by a link.
         let dir = Path::new(dir.trim());
-        let dir = sdk.and_then(|s| dir.strip_prefix(s).ok()).unwrap_or(dir).strip_prefix("system-images").ok()?;
+        let real = |p: &Path| fs::canonicalize(p).ok();
+        let other = || real(Some(dir).filter(|d| d.is_absolute())?)?.strip_prefix(real(sdk?)?).ok().map(Path::to_owned);
+        let dir = sdk.and_then(|s| dir.strip_prefix(s).ok()).map(Path::to_owned).or_else(other).unwrap_or_else(|| dir.to_owned());
+        let dir = dir.strip_prefix("system-images").ok()?;
         let parts: Vec<&str> = dir.iter().filter_map(|p| p.to_str()).collect();
         (parts.len() == 3).then(|| parts.join("/"))
     }).collect()
@@ -207,7 +210,7 @@ fn may_go(home: &Path, all: &[Device], d: &Device, open: &[PathBuf]) -> Result<(
     let real = |p: Option<&Path>| p.and_then(|p| fs::canonicalize(p).ok());
     let inside = real(d.dir.parent()).is_some_and(|p| Some(p) == real(Some(home)));
     if !inside || !is_real_dir(&d.dir) || d.dir.extension().is_none_or(|e| e != "avd") { return Err(format!("{} is not kept with the other devices: {}. It is left alone.", d.name, d.dir.display())); }
-    if all.iter().any(|o| o.id != d.id && o.dir == d.dir) { return Err(format!("{} shares its folder with another device. It is left alone.", d.name)); }
+    if all.iter().any(|o| o.id != d.id && (o.dir == d.dir || real(Some(&o.dir)) == real(Some(&d.dir)))) { return Err(format!("{} shares its folder with another device. It is left alone.", d.name)); }
     Ok(())
 }
 
