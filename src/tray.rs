@@ -54,10 +54,10 @@ pub fn menu(s: &State) -> Vec<TrayItem> {
             TrayItem::action(format!("show:{port}"), "Show"),
             TrayItem::check(format!("own:{port}"), "In Its Own Window", s.detached.has(port)),
             TrayItem::Separator,
-            TrayItem::action(format!("quit:{port}"), "Quit This Simulator"),
+            TrayItem::action(format!("quit:{port}"), if i.emulated { "Quit This Emulator" } else { "Quit This Simulator" }),
         ])
     }).collect();
-    if items.is_empty() { items.push(TrayItem::action("", "No Running Simulators").enabled(false)); }
+    if items.is_empty() { items.push(TrayItem::action("", "Nothing Is Running").enabled(false)); }
     if let Some(says) = crate::emulator::getting::told(s) { items.extend([TrayItem::Separator, TrayItem::action("loading", says)]); }
     let recent = s.manage.recent.iter().filter(|r| !r.missing)
         .map(|r| TrayItem::action(format!("launch:{}", r.path.display()), r.path.file_name().unwrap_or_default().to_string_lossy()));

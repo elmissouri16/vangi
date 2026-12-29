@@ -4,7 +4,7 @@ The short version is in the [README](../README.md).
 
 ## What is in the window
 
-- **Simulators**: every running instance; pick one, show several side by side, or quit one. Launch an APK with options (device, appearance, locale,
+- **Running**: every simulator and emulator that runs, each with what it is, apksim or Emulator; pick one, show several side by side, or quit one. Launch an APK with options (device, appearance, locale,
   permissions, adb, fresh data), or again from the recent ones.
 - **Device**: appearance, device or custom size, frame, text size, language, time zone, network, permissions, memory warnings, process death.
 - **App**: the app and what it has stored, who is in control of the simulator, and adb.
@@ -192,7 +192,7 @@ assistant's app as far as macOS is concerned, so a question about the local netw
 
 ## The sidebar
 
-A click on Simulators, Android Emulator, Launch or Recent folds that part away, and it stays so the next time. Folded, Launch (⌥⌘L) is one line:
+A click on Running, Android Emulator, Launch or Recent folds that part away, and it stays so the next time. Folded, Launch (⌥⌘L) is one line:
 the APK, the button, and what it will be launched with.
 
 ## adb

@@ -495,6 +495,19 @@ fn an_app_that_crashes_there_says_so() {
     assert_eq!(rt.state.note, Some(Err("crash.apk: it crashed: java.lang.IllegalStateException: no key".into())));
 }
 
+/// An emulator and a simulator stand in one list, so each says which it is.
+#[test]
+fn a_running_one_says_what_it_runs_in() {
+    let (mut rt, mock) = window();
+    mock.emulator(true);
+    rt.update(|s, _| { s.refresh_instances(); s.select(crate::mock::EMULATOR); });
+    crate::beside::tests::settle(&mut rt);
+    let seen: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    let both = |kind: &str, more: &str| seen.windows(2).any(|w| w[0] == kind && w[1].starts_with(more));
+    assert!(both("apksim", " · phone") && both("Emulator", " · Android 16"), "{seen:?}");
+    assert!(seen.iter().any(|t| t == "Running") && !seen.iter().any(|t| t.contains(":7400")));
+}
+
 #[test]
 fn a_device_without_a_name_says_what_it_is() {
     let (mut rt, mock) = window();

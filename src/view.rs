@@ -1,7 +1,7 @@
 //! The window: running simulators on the left, the live screen in the middle, and the controls,
 //! UI tree and command log on the right.
 
-use rune::tok::{self, Theme, radius, space, type_};
+use rune::tok::{self, TextStyle, Theme, radius, space, type_};
 use rune::{ChromeInsets, Color, Cx, Drag, El, KeyEvent, MagnifyEvent, Phase, ScrollSpec, SurfaceFit, Tx, WheelEvent, col, el, row, text};
 
 use crate::beside::Phone;
@@ -79,7 +79,7 @@ fn sidebar(s: &State, ui: Ui) -> El {
     col().w(SIDEBAR).h_full().fill(ui.t.card)
         .child(row().w_full().h(BAND).pr(9.0).center_y().window_drag().child(el().grow(1.0)).child(sidebar_button(ui)))
         .child(col().w_full().px(space::S2).gap(space::S1).grow(1.0).shrink().min_h(0.0)
-            .child(fold::part(s, ui, fold::SIMULATORS, "Simulators", side))
+            .child(fold::part(s, ui, fold::SIMULATORS, "Running", side))
             .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0)))
         .children(crate::emulator::getting::aside(s, ui))
         .child(crate::manage::launcher(s, ui))
@@ -90,7 +90,10 @@ fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
     let port = i.port;
     let (on, staged, out) = (s.selected == Some(port), s.stage.contains(&port), s.detached.has(port));
     let name = s.name_of(i);
-    let sub = if i.emulated { crate::emulator::view::under(s, i) } else if i.owner.is_empty() { format!("{} · :{}", s.device_of(i), i.port) } else { format!("{} · :{} · {}", s.device_of(i), i.port, i.owner) };
+    // What it runs in comes first and stands out, for the two behave differently.
+    let kind = if i.emulated { "Emulator" } else { "apksim" };
+    let sub = if i.emulated { crate::emulator::view::under(s, i) } else if i.owner.is_empty() { s.device_of(i).to_owned() } else { format!("{} · {}", s.device_of(i), i.owner) };
+    let more = if i.emulated { "Google’s Android Emulator".into() } else if i.owner.is_empty() { format!("apksim, port {port}") } else { format!("apksim, port {port}, started by {}", i.owner) };
     let trouble = s.phone(port).is_some_and(|p| p.trouble.is_some());
     // The only one on the stage stays there, so it has no switch for that.
     let beside = (!out && several && (!staged || s.stage.len() > 1)).then(|| ui.glyph(format!("beside-{port}"), &BESIDE, if staged { "Take off the stage" } else { "Show beside the others" },
@@ -102,7 +105,8 @@ fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
         .child(el().size(8.0, 8.0).radius(4.0).fill(if trouble { ui.warn() } else { tok::accent(4, ui.dark) }))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(1.0)
             .child(text(name.clone()).font(type_::BODY).color(t.text).truncate_middle().help_when_truncated(name))
-            .child(text(sub).font(NOTE).color(t.text_secondary).truncate()))
+            .child(row().key(format!("kind-{port}")).w_full().help(more).child(text(kind).font(TextStyle::new(12.0, 500.0)).color(t.text))
+                .child(text(format!(" · {sub}")).font(NOTE).color(t.text_secondary).shrink().min_w(0.0).truncate())))
         .child(row().gap(0.0).center_y().children(beside).children(back).child(crate::manage::row_end(s, i, ui)))
         // A second press on one with its own window brings that forward.
         .on_press(move |s: &mut State, tx: &mut Tx| if s.selected == Some(port) && s.detached.has(port) { tx.focus_window(crate::detach::key(port)) } else { s.select(port) })

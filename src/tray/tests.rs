@@ -25,7 +25,7 @@ fn it_lists_what_runs_what_was_launched_and_the_way_out() {
     assert!(!said(&menu(&rt.state)).iter().any(|l| l.contains("Gone.apk")), "a file that is gone cannot be launched");
     for p in [7400, 7401, 7402] { let _ = crate::ctl::Backend::command(&*mock, p, "quit"); }
     rt.state.refresh_instances();
-    assert!(has(&rt, "|No Running Simulators"));
+    assert!(has(&rt, "|Nothing Is Running"));
 }
 
 #[test]
