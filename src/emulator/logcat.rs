@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::debug::Line;
 use crate::manage::adb;
 
-/// The most lines from before it was opened.
+/// The most lines of everyone's log from before it was opened.
 const BEFORE: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,9 @@ pub fn open(server: u16, console: u16, of: Option<&App>, after: u64) -> Result<T
 }
 
 fn line(of: Option<&App>, after: u64) -> String {
+    // `logcat` counts back over every program's lines before it picks out the app's: of a busy phone's last thousands
+    // only a few are the app's. So one app's log is asked for from a time, long before any line.
+    let after = if after == 0 && of.is_some() { 1_000_000_000 } else { after };
     let from = if after > 0 { format!("{}.{:09}", after / 1_000_000_000, after % 1_000_000_000) } else { BEFORE.to_string() };
     let all = format!("exec logcat -v epoch -v nsec -T {from}");
     match of {
@@ -81,6 +84,9 @@ mod tests {
     fn it_goes_on_after_the_last_line() {
         assert_eq!(line(None, 0), "exec logcat -v epoch -v nsec -T 5000");
         assert_eq!(line(None, 1798483838000000009), "exec logcat -v epoch -v nsec -T 1798483838.000000009");
-        assert!(line(Some(&App { package: "a.b".into(), uid: 10112 }), 0).contains(" --uid=10112; else "));
+        let app = App { package: "a.b".into(), uid: 10112 };
+        assert!(line(Some(&app), 1798483838000000009).contains("logcat -v epoch -v nsec -T 1798483838.000000009 --uid=10112; else "));
+        // All of the app's lines, not those among the last of everyone's.
+        assert!(line(Some(&app), 0).contains("logcat -v epoch -v nsec -T 1.000000000 --uid=10112; else ") && !line(Some(&app), 0).contains("5000"));
     }
 }
