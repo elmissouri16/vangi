@@ -63,7 +63,21 @@ impl Archive {
         self.file.read_exact_at(&mut head, e.at)?;
         if !head.starts_with(b"PK\x03\x04") { return Err(bad("it is damaged")); }
         let part = Part { file: &self.file, at: e.at + 30 + (two(&head, 26) + two(&head, 28)) as u64, left: e.packed };
-        Ok(if e.deflated { Box::new(DeflateDecoder::new(part).take(e.size)) } else { Box::new(part.take(e.size)) })
+        Ok(if e.deflated { Box::new(Whole { from: DeflateDecoder::new(part), left: e.size }) } else { Box::new(Whole { from: part, left: e.size }) })
+    }
+}
+
+/// So much of what is read, and an error when it ends before that: whoever was told the size would wait for the rest.
+struct Whole<R> { from: R, left: u64 }
+
+impl<R: Read> Read for Whole<R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let want = b.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        if want == 0 { return Ok(0); }
+        let n = self.from.read(&mut b[..want])?;
+        if n == 0 { return Err(bad("it is damaged")); }
+        self.left -= n as u64;
+        Ok(n)
     }
 }
 
@@ -103,6 +117,25 @@ pub mod tests {
         out.extend_from_slice(&list);
         out.extend([&b"PK\x05\x06\0\0\0\0"[..], &n.to_le_bytes(), &n.to_le_bytes(), &(list.len() as u32).to_le_bytes(), &at.to_le_bytes(), &2u16.to_le_bytes(), b"hi"].concat());
         out
+    }
+
+    /// The same file, whose list says that this entry is packed into half of what it is.
+    pub fn cut(mut zip: Vec<u8>, entry: usize) -> Vec<u8> {
+        let at = zip.windows(4).enumerate().filter(|(_, w)| w == b"PK\x01\x02").nth(entry).unwrap().0 + 20;
+        let half = u32::try_from(four(&zip, at) / 2).unwrap();
+        zip[at..at + 4].copy_from_slice(&half.to_le_bytes());
+        zip
+    }
+
+    #[test]
+    fn an_entry_that_ends_early_is_damaged() {
+        let file = crate::tests::scratch("zip-cut").join("a.apks");
+        let long: Vec<u8> = (0..50_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+        for (n, name) in ["stored.apk", "packed.apk"].iter().enumerate() {
+            std::fs::write(&file, cut(zip(&[("stored.apk", &long), ("packed.apk", &long)]), n)).unwrap();
+            let a = Archive::open(&file).unwrap().unwrap();
+            assert!(a.read(a.find(name).unwrap()).unwrap().read_to_end(&mut vec![]).is_err(), "{name}");
+        }
     }
 
     #[test]

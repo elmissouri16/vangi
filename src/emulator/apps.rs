@@ -137,15 +137,21 @@ fn push(mut s: TcpStream, from: &mut dyn Read, to: &str) -> std::io::Result<()> 
 fn package(server: u16, console: u16, what: &str, from: Option<&mut dyn Read>) -> Result<String, Refusal> {
     let mut s = transport(server, console, &format!("exec:cmd package {what}"), INSTALL)?;
     s.set_write_timeout(Some(Duration::from_secs(60))).ok();
-    // One that is refused early is no longer read. Then the answer says why.
-    let sent = from.map_or(Ok(0), |f| std::io::copy(f, &mut s)).and_then(|_| s.flush());
+    // One that is refused early is no longer read. Then the answer says why. A file that cannot be read to its end gets no
+    // answer: Android waits for the rest of it.
+    let (mut sent, mut b) = (Ok(()), vec![0; 64 << 10]);
+    if let Some(f) = from { while sent.is_ok() {
+        let n = f.read(&mut b).map_err(|e| format!("could not read it: {e}"))?;
+        if n == 0 { break; }
+        sent = s.write_all(&b[..n]);
+    } }
     let mut said = String::new();
     let heard = s.read_to_string(&mut said);
     if said.lines().any(|l| l.trim().starts_with("Success")) { return Ok(said); }
     if let Some(l) = said.lines().find(|l| l.contains("Failure [")) { return Err(refused(l)); }
     let why = said.trim();
     Err(if !why.is_empty() { format!("Android would not install it: {}", why.lines().next_back().unwrap_or(why)) }
-        else if let Err(e) = sent.map(drop).and(heard.map(drop)) { format!("it was not installed: {e}") }
+        else if let Err(e) = sent.and(heard.map(drop)) { format!("it was not installed: {e}") }
         else { "it was not installed: the emulator went away meanwhile".into() }.into())
 }
 
@@ -259,5 +265,17 @@ mod tests {
         let gone = crate::tests::scratch("apps-gone").join("gone.apk");
         let why = open(server, 5554, &gone, Some("com.example.app"), false, &|_| {}).unwrap_err().why;
         assert!(why.starts_with("could not read it: ") && asked.lock().unwrap().is_empty(), "{why} {asked:?}");
+    }
+
+    #[test]
+    fn a_damaged_part_ends_the_installation_at_once() {
+        let (server, asked) = device();
+        let file = crate::tests::scratch("apps-damaged").join("a.xapk");
+        std::fs::write(&file, super::super::archive::tests::cut(super::super::archive::tests::zip(&[("base.apk", b"base"), ("more.apk", &b"split ".repeat(50_000))]), 1)).unwrap();
+        let (to, from) = std::sync::mpsc::channel();
+        std::thread::spawn(move || to.send(open(server, 5554, &file, None, false, &|_| {})).ok());
+        let why = from.recv_timeout(Duration::from_secs(10)).expect("it does not wait for Android").unwrap_err().why;
+        assert!(why.starts_with("could not read it: "), "{why}");
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "shell:cmd package install-abandon 7");
     }
 }
