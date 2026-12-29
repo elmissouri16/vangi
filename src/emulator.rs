@@ -74,6 +74,8 @@ struct Emulator {
     asking: AtomicBool,
     /// How far the last picture was turned: `screen` says so, for the fingers.
     turned: AtomicU8,
+    /// How many streams tell how far it is turned.
+    streams: AtomicU8,
     /// When something was last pasted.
     pasted: Mutex<Option<Instant>>,
     /// When a key was last pressed.
@@ -281,7 +283,7 @@ impl Emulators {
         let all: Vec<(Instance, Arc<Emulator>)> = found.into_iter().map(|(i, of)| {
             // The service comes a moment after the announcement.
             if known.get(&i.port).is_none_or(|e| e.of.grpc != of.grpc || e.of.token != of.token) {
-                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false), asking: AtomicBool::new(false), turned: AtomicU8::new(0), pasted: Mutex::default(), typed: Mutex::default() }));
+                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false), asking: AtomicBool::new(false), turned: AtomicU8::new(0), streams: AtomicU8::new(0), pasted: Mutex::default(), typed: Mutex::default() }));
             }
             let e = known[&i.port].clone();
             (i, e)
@@ -332,6 +334,10 @@ impl Emulators {
     pub fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
         let e = self.reach(port)?;
         if let Some(done) = e.set(cmd) { return done.map_err(|e| e.to_string()); }
+        // Nobody watches it, as when an assistant uses it: then how it is turned has to be asked before a finger comes down.
+        if cmd.starts_with("touch down ") && e.streams.load(Ordering::Relaxed) == 0 {
+            if let Err(e @ (Fail::TimedOut | Fail::Gone(_))) = e.with(|c| screen::turned(c, &e.turned)) { return Err(e.to_string()); }
+        }
         let done = match (cmd, input::parse(cmd)) {
             (_, Some(Ok(Act::Other(key)))) => {
                 e.still(true).map_err(|e| e.to_string())?;
@@ -356,7 +362,11 @@ impl Emulators {
     pub fn watch(&self, port: u16, feed: &Feed) -> Result<(), String> {
         let e = self.reach(port)?;
         let facts = e.facts().map_err(|e| e.to_string())?;
-        screen::watch(e.open().map_err(|e| e.to_string())?, &facts, &e.turned, feed)
+        let conn = e.open().map_err(|e| e.to_string())?;
+        e.streams.fetch_add(1, Ordering::Relaxed);
+        let ended = screen::watch(conn, &facts, &e.turned, feed);
+        e.streams.fetch_sub(1, Ordering::Relaxed);
+        ended
     }
 }
 

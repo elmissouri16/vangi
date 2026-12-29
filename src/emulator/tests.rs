@@ -287,7 +287,7 @@ fn the_wheels_finger_is_lifted_later_if_that_was_not_heard() {
         let body = if path == "getStatus" { Out::default().message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340")).message(1, entry("hw.lcd.density", "440"))).0 } else {
             if off.load(Ordering::Relaxed) { return vec![]; } // it hangs up
             let t = In::bytes(req, 1);
-            notes.lock().unwrap().push((In::int(t, 3), In::int(t, 2), In::int(t, 4) > 0));
+            if path == "sendTouch" { notes.lock().unwrap().push((In::int(t, 3), In::int(t, 2), In::int(t, 4) > 0)); }
             vec![]
         };
         [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
@@ -371,6 +371,19 @@ fn a_finger_finds_its_place_on_a_turned_screen() {
     // The wheel goes along what is up and down in the picture: across the display.
     e.command(6554, "wheel 300 500 -1").unwrap();
     assert_eq!(k.lock().unwrap().seen, ["979 300", "579 300", "604 300", "732 300"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// As an assistant uses it: it reads where things are, and never needs a picture.
+#[test]
+fn a_finger_finds_its_place_without_a_picture_too() {
+    let k = Arc::new(Mutex::new(Kept { turn: 1, ..Default::default() }));
+    let (e, dir) = announced("unseen", &format!("grpc.port={}\ngrpc.token=secret\n", whole(k.clone())));
+    e.instances();
+    for c in ["touch down 300 100", "touch up 300 100"] { e.command(6554, c).unwrap(); }
+    k.lock().unwrap().turn = 0;
+    e.command(6554, "touch down 300 100").unwrap();
+    assert_eq!(k.lock().unwrap().seen, ["979 300", "979 300", "300 100"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

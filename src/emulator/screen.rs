@@ -101,6 +101,13 @@ pub fn shot(conn: &mut Conn, turned: &AtomicU8) -> Result<Shot, Fail> {
     Ok(Shot::new(w, h, rgba.to_vec()))
 }
 
+/// How far it is turned now. While the display is off that stays as it was.
+pub fn turned(conn: &mut Conn, turned: &AtomicU8) -> Result<(), Fail> {
+    let image = conn.call("getScreenshot", &Out::default().int(1, RGBA).0)?;
+    if size(&image).0 > 0 { turned.store(turn(&image), Ordering::Relaxed); }
+    Ok(())
+}
+
 /// `VANGI_STATS=1`: a line a second on stderr while frames come.
 struct Stats { since: std::time::Instant, frames: u32, lag_us: i64, copy: std::time::Duration, seq: u64, dropped: u64 }
 
