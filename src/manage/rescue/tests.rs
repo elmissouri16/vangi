@@ -186,7 +186,7 @@ fn erasing_and_the_other_simulator_are_never_done_without_a_second_click() {
     assert_eq!(ran(&b, &folder)[4..], ["--fresh a.apk"]);
     assert!(rt.find("rescue").is_none());
 
-    offer(&mut rt.state, Offer { of: Try { apk: folder.join("a.apk"), args: vec!["--adb".into(), "auto".into()], ..Try::default() }, blocked: false, erase: false, google: true, emulator: false, sure: Some(Sure::Google { installed: true }) });
+    offer(&mut rt.state, Offer { of: Try { apk: folder.join("a.apk"), args: vec!["--adb".into(), "auto".into()], ..Try::default() }, blocked: false, erase: false, google: true, emulator: false, graphics: false, sure: Some(Sure::Google { installed: true }) });
     rt.update(|s, _| s.note = Some(Err("x".into())));
     for _ in 0..40 { rt.frame(1.0 / 60.0); }
     tap(&mut rt, "rescue-google-sure");
@@ -199,7 +199,7 @@ fn a_choice_is_seen_with_the_sidebar_closed_and_is_gone_with_the_next_launch() {
     launch(&mut rt);
     launch(&mut rt);
     rt.state.sidebar = false;
-    offer(&mut rt.state, Offer { of: Try::default(), blocked: true, erase: false, google: false, emulator: false, sure: None });
+    offer(&mut rt.state, Offer { of: Try::default(), blocked: true, erase: false, google: false, emulator: false, graphics: false, sure: None });
     tap(&mut rt, "tab-device");
     assert!(rt.find("rescue-anyway").is_some());
     launch(&mut rt);
@@ -313,4 +313,26 @@ fn real_emulator_takes_over_what_apksim_cannot_run() {
     assert_eq!(s.note, None);
     let port = s.selected.unwrap();
     println!("{}", adb::shell(adb::server(), port, "dumpsys activity activities | grep -m1 ResumedActivity; getprop ro.boot.qemu.avd_name").unwrap());
+}
+
+/// What apksim 0.109.0 prints for an app made with Flutter on a Mac without the library.
+const NO_ANGLE: &str = "E/AndroidRuntime: FATAL EXCEPTION: main\nProcess: a, PID: 1\njava.lang.RuntimeException: java.lang.UnsatisfiedLinkError: lib/arm64-v8a/libflutter.so draws with OpenGL ES, and this Mac has no library for it (ANGLE). To get it, run: apksim gles install\n[apksim] exit 10: the app crashed (FATAL EXCEPTION above); earlier, lib/arm64-v8a/libflutter.so draws with OpenGL ES, and this Mac has no library for it (ANGLE). To get it, run: apksim gles install\nstatus 10\n";
+
+#[test]
+fn an_app_without_the_library_it_draws_with_waits_for_it() {
+    let f = failure(NO_ANGLE, true).unwrap();
+    assert!(f.graphics && !f.crashed && !f.elsewhere && f.fix.is_none() && !f.why.contains("gles"));
+    // Whether it fell or was not even started.
+    let says = r#"{"findings":[{"check":"gles","status":"likely blocker","message":"no library. To get it, run: apksim gles install"}]}"#;
+    for (compat, falls) in [("", true), (says, false)] {
+        let (mut rt, b, folder) = window(&[], compat);
+        if falls { b.ends.lock().unwrap().push_back(Some(f.clone())); }
+        launch(&mut rt);
+        assert!(error(&rt.state).contains("4 MB") && rt.find("rescue-graphics").is_some() && rt.find("rescue-anyway").is_none() && rt.find("rescue-erase").is_none());
+        let before = ran(&b, &folder).len();
+        rt.update(|s, _| { drawn(s); for _ in 0..3 { s.drain(); } });
+        for _ in 0..40 { rt.frame(1.0 / 60.0); }
+        assert_eq!(ran(&b, &folder)[before..], ["a.apk"], "started again by itself");
+        assert!(rt.find("rescue").is_none());
+    }
 }

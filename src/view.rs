@@ -44,6 +44,7 @@ fn band(s: &State, ui: Ui, chrome: ChromeInsets) -> El {
     row().key("band").w_full().h(BAND).pl(if s.sidebar { 9.0 } else { chrome.leading.max(9.0) + 9.0 }).pr(9.0).gap(4.0).center_y().window_drag()
         .children((!s.sidebar).then(|| sidebar_button(ui)))
         .child(el().grow(1.0))
+        .children(if s.sidebar { None } else { crate::emulator::getting::pill(s, ui) })
         .child(ui.glyph("toggle-panel", &RIGHT_SIDE, if s.panel { "Hide the controls" } else { "Show the controls" }, ui.t.text_secondary, crate::menu::toggle_panel))
 }
 
@@ -80,6 +81,7 @@ fn sidebar(s: &State, ui: Ui) -> El {
         .child(col().w_full().px(space::S2).gap(space::S1).grow(1.0).shrink().min_h(0.0)
             .child(fold::part(s, ui, fold::SIMULATORS, "Simulators", side))
             .child(list.scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0)))
+        .children(crate::emulator::getting::aside(s, ui))
         .child(crate::manage::launcher(s, ui))
 }
 
@@ -144,7 +146,7 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
     // The selected one, if it has its own window.
     let out = s.selected.filter(|p| s.detached.has(*p));
     if phones.is_empty() && out.is_none() || matches!(phones[..], [Phone { on: true, shot: None, .. }]) {
-        return stage.gap(16.0).children(banner).child(waiting(s, t, room_w - 32.0)).children(note);
+        return stage.gap(16.0).children(banner).child(waiting(s, ui, room_w - 32.0)).children(note);
     }
     // Narrow, the buttons under the screens take two rows. They, the line under them and the gaps are what the screens leave free.
     let under = if room_w < NAV_W + 16.0 { 118.0 } else { 84.0 } + if banner.is_some() { 132.0 } else { 0.0 };
@@ -238,9 +240,10 @@ fn away(s: &State, ui: Ui, port: u16, w: f32) -> El {
 }
 
 /// What there is to say when there is no picture, in lines of `w` at most.
-pub(crate) fn waiting(s: &State, t: Theme, w: f32) -> El {
+pub(crate) fn waiting(s: &State, ui: Ui, w: f32) -> El {
+    let t = ui.t;
     match (s.current(), &s.trouble) {
-        (None, _) => empty(s, t),
+        (None, _) => empty(s, ui),
         (_, Some(why)) => col().key("trouble").w(w.min(360.0)).items_center().gap(8.0)
             .child(text(why.title()).font(type_::TITLE.lh(20.0)).color(t.text))
             .child(text(why.detail().to_owned()).w_full().wrap().align(rune::Align::Center).font(type_::BODY).color(t.text_secondary)),
@@ -368,7 +371,8 @@ pub(crate) fn device(s: &State, ui: Ui, p: Phone, fit: (f32, f32)) -> Option<El>
     })
 }
 
-fn empty(s: &State, t: Theme) -> El {
+fn empty(s: &State, ui: Ui) -> El {
+    let t = ui.t;
     let c = col().items_center().gap(8.0);
     if let Some(why) = &s.no_program {
         let missing = why.ends_with(crate::ctl::INSTALL);
@@ -378,8 +382,10 @@ fn empty(s: &State, t: Theme) -> El {
             .child(text(crate::ctl::INSTALL).selectable(true).font(type_::BODY.mono()).color(t.text));
     }
     c.child(text("No running simulators").font(type_::TITLE.lh(20.0)).color(t.text))
-        .child(text("Launch an APK from the sidebar or drop one here, or start one with").font(type_::BODY).color(t.text_secondary))
-        .child(text("apksim --control auto app-debug.apk").font(type_::BODY.mono()).color(t.text))
+        .child(text("Drop an APK here to start it, or choose one").font(type_::BODY).color(t.text_secondary))
+        .child(row().pt(space::S1).gap(space::S2).child(ui.button("empty-choose", "Choose an APK…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(true, tx)))
+            .children(s.sample.clone().map(|p| ui.button("empty-sample", "Open a Sample App", move |s| crate::manage::sample(s, p.clone())))))
+        .children(s.misplaced.then(|| ui.note("misplaced", "Move apksim UI to your Applications folder first. Opened from anywhere else, it has to set itself up again every time.").w(360.0).wrap().align(rune::Align::Center).pt(space::S3)))
 }
 
 // ── the right-hand panel ───────────────────────────────────────────────────

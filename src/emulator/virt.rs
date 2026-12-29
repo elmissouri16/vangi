@@ -78,9 +78,12 @@ pub fn read(home: &Path) -> Vec<Virtual> {
     all
 }
 
-/// The SDK that the emulator is started from; without an emulator, the one that is there.
-pub fn sdk() -> Option<PathBuf> {
-    program(|k| std::env::var_os(k)).map(|p| p.1).or_else(|| sdks(&|k| std::env::var_os(k)).find(|d| d.is_dir()))
+/// The SDK that the emulator is started from; without an emulator, the one that is there; without that, where Android
+/// Studio would put it, which may not be there yet.
+pub fn sdk() -> Option<PathBuf> { sdk_of(&|k| std::env::var_os(k)) }
+
+fn sdk_of(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    program(var).map(|p| p.1).or_else(|| sdks(var).find(|d| d.is_dir())).or_else(|| sdks(&|k| if k == "HOME" { var(k) } else { None }).next())
 }
 
 /// Where the lists of Google's versions are kept.
@@ -106,7 +109,7 @@ pub fn webcams() -> String {
 /// apksim's simulators are.
 pub fn start(id: &str, more: &[String], failed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let (program, sdk) = program(|k| std::env::var_os(k)).ok_or("Google’s Android Emulator is not installed. Android Studio’s SDK Manager has it.")?;
+    let (program, sdk) = program(|k| std::env::var_os(k)).ok_or("Google’s Android Emulator is not on this Mac yet. Get it under Manage….")?;
     // What it says goes into a file: a pipe would break when this app quits, and end the emulator.
     let said = std::env::temp_dir().join(format!("apksim-ui-emulator-{}-{id}.log", std::process::id()));
     let file = std::fs::File::create(&said).map_err(|e| format!("{}: {e}", said.display()))?;

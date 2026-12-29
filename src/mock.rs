@@ -36,7 +36,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -46,6 +46,14 @@ impl Default for Phone {
 }
 
 impl Mock {
+    /// A Mac with nothing of Google's on it.
+    pub fn bare() -> Self {
+        let m = Mock::new();
+        *m.bare.lock().unwrap() = true;
+        *m.deleted.lock().unwrap() = ["pixel_9", "tests", "android-36/google_apis_playstore/arm64-v8a", "android-34/aosp_atd/arm64-v8a", "android-30/google_apis/arm64-v8a"].map(String::from).into();
+        m
+    }
+
     pub fn new() -> Self {
         Mock {
             dev: Mutex::default(),
@@ -58,6 +66,7 @@ impl Mock {
             deleted: Mutex::default(),
             got: Mutex::default(),
             agreed: Mutex::default(),
+            bare: Mutex::default(),
             breaks: Mutex::default(),
             made: Mutex::default(),
             fresh: Mutex::default(),
@@ -157,21 +166,25 @@ impl Backend for Mock {
 
     fn sdk(&self) -> Option<PathBuf> { Some("/sdk".into()) }
 
+    fn sample(&self) -> Option<PathBuf> { Some("/sample/testapp.apk".into()) }
+
     fn held(&self) -> Held {
+        let got: Vec<String> = self.got.lock().unwrap().iter().map(|o| o.path.clone()).collect();
+        let lacks: Vec<String> = if *self.bare.lock().unwrap() { [store::EMULATOR, store::ADB].iter().filter(|t| !got.iter().any(|g| g == *t)).map(|t| (*t).to_owned()).collect() } else { vec![] };
         let version = |path: &str, name: &str, api: &str, kind: &str, mb: u64| Version { path: path.into(), name: name.into(), kind: kind.into(), api: api.into(), foreign: None, whole: true, revision: Some("1".into()), bytes: mb * 1_000_000 };
         let devices = self.virtuals();
         let deleted = self.deleted.lock().unwrap();
         let needs = |id: &str| if id == "tests" { ("android-34/aosp_atd/arm64-v8a", "Android 14", 2_140) } else { ("android-36/google_apis_playstore/arm64-v8a", "Android 16", 6_480) };
         Held {
-            sdk: self.sdk(),
+            sdk: self.sdk(), lacks,
             versions: [version("android-36/google_apis_playstore/arm64-v8a", "Android 16", "36", "Google Play", 9_300), version("android-34/aosp_atd/arm64-v8a", "Android 14", "34", "For tests", 8_100),
                 version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path))
-                .chain(self.got.lock().unwrap().iter().map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
+                .chain(self.got.lock().unwrap().iter().filter(|o| !o.tool()).map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
             parts: self.breaks.lock().unwrap().iter().map(|o| store::Part { path: o.path.clone(), name: o.name.clone(), kind: o.kind.clone(), api: o.api.clone(), have: o.bytes / 3, all: o.bytes }).collect(),
-            left: vec![
+            left: if *self.bare.lock().unwrap() { vec![] } else { vec![
                 Rest { what: Left::Emulator("emulator-2".into()), name: "Second Copy of the Emulator".into(), it: "the second copy of the emulator".into(), is: "In emulator-2 · the same version as the one in use, 37.3.10".into(), sure: "This deletes the folder emulator-2 in the Android SDK. The emulator in use stays, and so do the devices. Android Studio knows the emulator only by this copy, so the other one gets the file that says so first.".into(), bytes: 1_250_000_000 },
                 Rest { what: Left::Folders(vec!["android-26".into()]), name: "Empty Folders".into(), it: "the empty folders".into(), is: "For Android 8, with nothing in them".into(), sure: "This deletes only folders that have nothing in them. The versions can be downloaded at any time.".into(), bytes: 0 },
-            ].into_iter().filter(|r| !deleted.contains(&format!("{:?}", r.what))).collect(),
+            ] }.into_iter().filter(|r| !deleted.contains(&format!("{:?}", r.what))).collect(),
             devices: devices.into_iter().map(|v| { let (n, android, mb) = needs(&v.id); let n = self.made.lock().unwrap().iter().find(|m| m.0 == v.id).map_or(n.to_owned(), |m| m.1.version.clone()); Device { needs: vec![n], android: android.into(), running: false, bytes: mb * 1_000_000, id: v.id, name: v.name, dir: v.dir } }).collect(),
         }
     }
@@ -211,13 +224,14 @@ impl Backend for Mock {
         for o in &mut offers {
             // The installed Android 16 is as new as they come.
             if o.path.starts_with("android-36/") { o.revision = "1".into(); }
-            if o.path == "android-37.2/default/arm64-v8a" { o.lacks = Some("38.1.2".into()); }
+            if o.path == "android-37.2/default/arm64-v8a" { o.lacks = Some("39.0.1".into()); }
             if o.path.contains("/default/") { o.licence = "plain".into(); }
         }
         let text = "Terms and Conditions\n\nThis is a made-up licence. It stands where Google’s own stands in the real app.\n\n1. Introduction\n\n1.1 There is nothing to agree to here.".to_owned();
-        Ok(Shop { offers, licences: if *self.agreed.lock().unwrap() { vec![] } else { vec![Licence { id: "plain".into(), text }] } })
+        let tools = vec![store::made_up_tool(store::EMULATOR, 421), store::made_up_tool(store::ADB, 17), store::made_up_tool(store::GRAPHICS, 4)];
+        Ok(Shop { tools, offers, licences: [("plain", true), ("google", *self.bare.lock().unwrap()), (store::GRAPHICS, true)].into_iter().filter(|l| l.1 && !self.agreed.lock().unwrap().iter().any(|a| a == l.0)).map(|l| Licence { id: l.0.into(), text: if l.0 == "plain" { format!("{text}\n\n9.9 And this.") } else { text.clone() } }).collect() })
     }
-    fn agree(&self, l: &Licence) -> Result<(), String> { self.sent.lock().unwrap().push(format!("agree {}", l.id)); *self.agreed.lock().unwrap() = true; Ok(()) }
+    fn agree(&self, l: &Licence) -> Result<(), String> { self.sent.lock().unwrap().push(format!("agree {}", l.id)); self.agreed.lock().unwrap().push(l.id.clone()); Ok(()) }
     /// The first go at Android 5 breaks off.
     fn get(&self, o: &Offer, _: &AtomicBool, step: &dyn Fn(Getting)) -> Result<(), Ended> {
         self.sent.lock().unwrap().push(format!("get {}", o.path));

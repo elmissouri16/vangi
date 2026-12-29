@@ -1,0 +1,14 @@
+apksim UI
+
+1. Drag “apksim UI” onto the Applications folder beside it.
+2. Open it from there.
+
+This version is not signed with an Apple Developer ID yet, so the first time macOS says that it
+could not check the app, and does not open it. If you trust where you got it from:
+
+3. Click Done, open System Settings > Privacy & Security, and scroll down to Security.
+4. Beside “apksim UI” was blocked, click Open Anyway, and confirm.
+
+macOS asks this only once.
+
+It needs a Mac with Apple silicon (M1 or later) and macOS 15 or later. Nothing else has to be installed.

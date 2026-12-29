@@ -1,19 +1,20 @@
 //! The part of the Android window that gets versions: what Google has, how far a download is, and its licence. The
-//! downloads belong to the app, not to the window, and go on when that is closed.
+//! downloads belong to the app, not to the window, and go on when that is closed: the console and the menu bar show
+//! them too.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rune::tok::{radius, space};
-use rune::{El, col, el, row, text};
+use rune::tok::{radius, space, type_};
+use rune::{El, Tx, col, el, row, text};
 
 use super::disk::Version;
 use super::{editor, manager};
-use super::store::{Licence, Offer, Part, Shop, Step, numbers};
+use super::store::{ADB, EMULATOR, GRAPHICS, Licence, Offer, Part, Shop, Step, is_tool, numbers};
 use crate::manage::data::human;
 use crate::model::State;
-use crate::ui::{NOTE, TRASH, Ui};
+use crate::ui::{CLOSE, NOTE, TRASH, Ui};
 
 /// What the lists call them, what they are called here, and what is in them.
 const KINDS: [(&str, &str, &str); 4] = [
@@ -39,14 +40,20 @@ pub struct Gets {
     runs: Vec<Run>,
     /// By `Offer::path`.
     failed: BTreeMap<String, String>,
-    /// To be agreed to before this one is loaded.
-    licence: Option<(Offer, Licence)>,
+    /// To be agreed to before this is loaded: what was wanted, and the licences, each with what it is for.
+    licence: Option<(String, Vec<(Vec<Offer>, Licence)>)>,
     /// Wanted before the lists were there.
     wanted: Option<String>,
+    /// The bytes of those that have arrived since the first of these began.
+    arrived: u64,
+    /// How the last one ended, for who is not looking at the window.
+    news: Option<Result<String, String>>,
 }
 
 impl Gets {
-    pub fn closed(&mut self) { (self.open, self.licence, self.wanted) = (false, None, None); self.failed.clear(); }
+    pub fn closed(&mut self) { (self.open, self.licence, self.wanted) = (false, None, None); self.failed.clear(); self.seen(); }
+    /// The window tells it itself.
+    pub fn seen(&mut self) { self.news = None; }
     pub fn shows_licence(&self) -> bool { self.licence.is_some() }
 }
 
@@ -61,6 +68,7 @@ pub fn look(s: &mut State) {
         let g = &mut s.android.get;
         (g.asking, g.shop) = (false, Some(shop));
         if let Some(path) = g.wanted.take() { want(s, &path); }
+        editor::suggest(s);
         true
     });
 }
@@ -71,15 +79,41 @@ pub fn page(s: &mut State, open: bool) {
     if open && !matches!(g.shop, Some(Ok(_))) { look(s); }
 }
 
-fn offer<'a>(s: &'a State, path: &str) -> Option<&'a Offer> { s.android.get.shop.as_ref()?.as_ref().ok()?.offers.iter().find(|o| o.path == path) }
+fn offer<'a>(s: &'a State, path: &str) -> Option<&'a Offer> {
+    let shop = s.android.get.shop.as_ref()?.as_ref().ok()?;
+    if is_tool(path) { &shop.tools } else { &shop.offers }.iter().find(|o| o.path == path)
+}
+
+/// The newest version with the Play Store, for who has none.
+pub fn newest(s: &State) -> Option<&Offer> { s.android.get.shop.as_ref()?.as_ref().ok()?.offers.iter().find(|o| !o.special && o.kind == "Google Play" && !beyond(s, o)) }
+
+/// What is loaded for a version, with what comes along.
+pub fn size(s: &State, path: &str) -> Option<String> { let o = offer(s, path)?; Some(human(o.bytes + with(s, o).map(|t| t.bytes).sum::<u64>())) }
+
+/// Whether it needs an emulator that Google has not finished.
+fn beyond(s: &State, o: &Offer) -> bool { o.lacks.as_ref().is_some_and(|v| offer(s, EMULATOR).is_none_or(|e| numbers(&e.revision) < numbers(v))) }
+
+/// Google's programs that have to come with it: those that are missing, and an emulator that is too old for it.
+fn with<'a>(s: &'a State, o: &Offer) -> impl Iterator<Item = &'a Offer> {
+    let lacks = |t: &str| s.android.held.as_ref().is_some_and(|h| h.lacks.iter().any(|l| l == t));
+    let wants = [(EMULATOR, !o.tool() && (lacks(EMULATOR) || o.lacks.is_some())), (ADB, o.path != ADB && o.path != GRAPHICS && lacks(ADB))];
+    wants.into_iter().filter(|w| w.1).filter_map(|w| offer(s, w.0)).filter(|t| !s.android.get.runs.iter().any(|r| r.offer.path == t.path))
+}
+
+/// Asked for from another window.
+pub fn ask_for(s: &mut State, tx: &mut Tx, path: &str) {
+    manager::open(s, tx);
+    (s.android.edit, s.android.get.open) = (None, false);
+    want(s, path);
+}
 
 /// The newer images of an installed version.
 fn newer<'a>(s: &'a State, v: &Version) -> Option<&'a Offer> {
     offer(s, &v.path).filter(|o| !v.whole || v.revision.as_ref().is_some_and(|r| numbers(&o.revision) > numbers(r)))
 }
 
-/// Gets it, or goes on with it; after its licence, when that is new.
-fn want(s: &mut State, path: &str) {
+/// Gets it, or goes on with it, and what it needs of Google's programs; after their licences, when those are new.
+pub fn want(s: &mut State, path: &str) {
     s.android.get.failed.remove(path);
     let Some(o) = offer(s, path).cloned() else {
         let g = &mut s.android.get;
@@ -92,33 +126,57 @@ fn want(s: &mut State, path: &str) {
         if why.is_empty() { g.wanted = Some(path.into()); look(s); } else { if matches!(g.shop, Some(Err(_))) { g.shop = None; } g.failed.insert(path.into(), why); }
         return;
     };
+    let mut all: Vec<Offer> = with(s, &o).cloned().collect();
+    all.push(o);
     let g = &mut s.android.get;
-    let new = g.shop.iter().flatten().flat_map(|p| &p.licences).find(|l| l.id == o.licence).cloned();
-    match new { Some(l) => (g.licence, g.open) = (Some((o, l)), true), None => start(s, o) }
+    // All at once: one page after another would look as if the first had not been taken.
+    let mut new: Vec<_> = g.shop.iter().flatten().flat_map(|p| &p.licences).map(|l| (all.iter().filter(|o| o.licence == l.id).cloned().collect::<Vec<_>>(), l.clone())).filter(|n| !n.0.is_empty()).collect();
+    new.sort_by_key(|n| n.1.text.len());
+    if !new.is_empty() { s.android.done = None; return (g.licence, g.open) = (Some((path.to_owned(), new)), true); }
+    for o in all { start(s, o); }
 }
 
 fn agree(s: &mut State) {
-    let Some((o, l)) = s.android.get.licence.take() else { return };
-    s.background(move |b| { let done = b.agree(&l); (o, l, done) }, |s, (o, l, done)| {
+    let Some((path, all)) = s.android.get.licence.take() else { return };
+    let all: Vec<Licence> = all.into_iter().map(|(_, l)| l).collect();
+    // The one for the library is not Google's alone, and so not among those the SDK keeps.
+    s.background(move |b| { let done = all.iter().filter(|l| l.id != GRAPHICS).try_for_each(|l| b.agree(l)); (path, all, done) }, |s, (path, all, done)| {
         match done {
-            Ok(()) => { if let Some(Ok(p)) = &mut s.android.get.shop { p.licences.retain(|k| *k != l); } start(s, o); }
-            Err(why) => { s.android.get.failed.insert(o.path, why); }
+            Ok(()) => { if let Some(Ok(p)) = &mut s.android.get.shop { p.licences.retain(|k| !all.contains(k)); } if is_tool(&path) { s.android.get.open = false; } want(s, &path); }
+            Err(why) => { s.android.get.failed.insert(path, why); }
         }
         true
     });
 }
 
+/// Back to where it was asked for.
+fn decline(s: &mut State) { if let Some((path, ..)) = s.android.get.licence.take() { if is_tool(&path) { s.android.get.open = false; } } }
+
 fn start(s: &mut State, o: Offer) {
     let g = &mut s.android.get;
-    if g.runs.iter().any(|r| r.offer.path == o.path) { return editor::chosen(s, &o.path); }
+    if g.runs.iter().any(|r| r.offer.path == o.path) { if !o.tool() { editor::chosen(s, &o.path); } return; }
     let way = Arc::new(Way { stop: false.into(), step: Mutex::new(Step::Waiting) });
     g.runs.push(Run { offer: o.clone(), way: way.clone(), seen: Step::Waiting });
     s.android.done = None;
-    editor::chosen(s, &o.path);
+    s.android.get.seen();
+    if !o.tool() { editor::chosen(s, &o.path); }
     s.background(move |b| { let got = b.get(&o, &way.stop, &|at| *way.step.lock().unwrap() = at); (o, got) }, |s, (o, got)| {
-        s.android.get.runs.retain(|r| r.offer.path != o.path);
+        let g = &mut s.android.get;
+        g.runs.retain(|r| r.offer.path != o.path);
+        g.arrived = if g.runs.is_empty() { 0 } else { g.arrived + o.bytes };
+        match &got {
+            // One of several: the others are still to be told of.
+            Ok(()) if g.runs.is_empty() && !matches!(g.news, Some(Err(_))) => g.news = Some(Ok(format!("{} is ready", o.title()))),
+            Err(Some(_)) => g.news = Some(Err(format!("{} did not arrive", o.title()))),
+            _ => {}
+        }
         match got {
-            Ok(()) => s.android.done = Some(format!("{} ({}) is ready.", o.name, o.kind)),
+            Ok(()) => {
+                s.android.done = Some(format!("{} is ready.", o.title()));
+                // Now it is known what else is out of date.
+                if o.path == EMULATOR { look(s); }
+                if o.path == GRAPHICS { crate::manage::rescue::drawn(s); }
+            }
             Err(Some(why)) => { s.android.get.failed.insert(o.path, why); }
             Err(None) => {}
         }
@@ -142,6 +200,7 @@ fn discard(s: &mut State, path: &str) {
 }
 
 /// The versions that are loading, or whose download has stopped on the way.
+/// Also Google's programs.
 pub fn on_the_way(s: &State) -> impl Iterator<Item = String> {
     s.android.get.runs.iter().map(|r| r.offer.path.clone()).chain(s.android.held.iter().flat_map(|h| &h.parts).map(|p| p.path.clone()))
 }
@@ -164,6 +223,29 @@ pub fn tick(s: &mut State) -> (bool, bool) {
     (news, !s.android.get.runs.is_empty())
 }
 
+/// All that is loading, as one: its name, how far it is in words, and the share that is here.
+pub struct Sum { pub name: String, pub says: String, pub share: f32 }
+
+pub fn sum(s: &State) -> Option<Sum> {
+    let g = &s.android.get;
+    let first = g.runs.iter().find(|r| !r.offer.tool()).or(g.runs.first())?;
+    let name = if first.offer.tool() { first.offer.title() } else { first.offer.name.clone() };
+    let name = if g.runs.len() > 1 { format!("{name} and {} more", g.runs.len() - 1) } else { name };
+    let all = g.arrived + g.runs.iter().map(|r| r.offer.bytes).sum::<u64>();
+    let have = g.arrived + g.runs.iter().map(|r| match r.seen { Step::Waiting => 0, Step::Loading { have, .. } => have, Step::Checking | Step::Unpacking => r.offer.bytes }).sum::<u64>();
+    let rate = g.runs.iter().find_map(|r| if let Step::Loading { rate, .. } = r.seen { Some(rate) } else { None });
+    let says = match rate {
+        Some(rate) => [Some(format!("{} of {}", human(have), human(all))), left(all.saturating_sub(have), rate)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        None if g.runs.iter().any(|r| r.seen == Step::Unpacking) => "Unpacking…".into(),
+        None if g.runs.iter().any(|r| r.seen == Step::Checking) => "Checking…".into(),
+        None => "Starting…".into(),
+    };
+    Some(Sum { name, says, share: have as f32 / all.max(1) as f32 })
+}
+
+/// For a picture: how it ended.
+pub fn ended(s: &mut State, how: Result<&str, &str>) { let g = &mut s.android.get; g.runs.clear(); g.news = Some(how.map(String::from).map_err(String::from)); }
+
 /// For a picture: one that loads, and one that waits for it.
 pub fn scene(s: &mut State, licence: bool) {
     page(s, true);
@@ -176,6 +258,47 @@ pub fn scene(s: &mut State, licence: bool) {
 }
 
 // ── what it looks like ─────────────────────────────────────────────────────
+
+/// For the console's sidebar: what is loading, or how that ended. It leads to the window.
+pub fn aside(s: &State, ui: Ui) -> Option<El> {
+    let c = col().key("loading").role("button").focusable(true).w_full().padding(space::S2).gap(6.0).radius(radius::MD).hover(ui.t.hover).press(ui.t.press)
+        .on_press(|s: &mut State, tx: &mut Tx| manager::open(s, tx));
+    let inset = |c: El| el().key("aside").w_full().px(space::S2).pb(space::S1).child(c);
+    if let Some(sum) = sum(s) {
+        return Some(inset(c.label(format!("{}: {}", sum.name, sum.says))
+            .child(col().w_full().gap(1.0).child(text(sum.name).font(type_::BODY).color(ui.t.text).truncate()).child(ui.note("loading-says", sum.says)))
+            .child(bar(ui, sum.share))));
+    }
+    let (says, ink) = match s.android.get.news.as_ref()? { Ok(says) => (says, ui.t.text), Err(says) => (says, ui.warn()) };
+    Some(inset(c.label(says.clone()).child(row().w_full().gap(space::S1).center_y()
+        .child(text(says.clone()).key("loading-news").font(type_::BODY).color(ink).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(says.clone()))
+        .child(ui.glyph("loading-seen", &CLOSE, "Dismiss", ui.t.text_secondary, |s| s.android.get.seen())))))
+}
+
+/// The same in short, for the console without its sidebar.
+pub fn pill(s: &State, ui: Ui) -> Option<El> {
+    let (says, ink) = match (sum(s), &s.android.get.news) {
+        (Some(sum), _) => (format!("{} · {}%", sum.name, percent(sum.share)), ui.t.text_secondary),
+        (_, Some(Ok(says))) => (says.clone(), ui.t.text_secondary),
+        (_, Some(Err(says))) => (says.clone(), ui.warn()),
+        _ => return None,
+    };
+    Some(row().key("loading").role("button").label(says.clone()).focusable(true).h(26.0).px(10.0).center_y().radius(13.0).hover(ui.t.hover).press(ui.t.press)
+        .child(text(says).font(NOTE).color(ink).truncate()).on_press(|s: &mut State, tx: &mut Tx| manager::open(s, tx)))
+}
+
+/// For the menu bar.
+pub fn told(s: &State) -> Option<String> {
+    sum(s).map(|sum| format!("Getting {} · {}%", sum.name, percent(sum.share))).or_else(|| s.android.get.news.as_ref().map(|n| match n { Ok(says) | Err(says) => says.clone() }))
+}
+
+/// All of it is here only once it is done.
+fn percent(share: f32) -> u32 { ((share * 100.0) as u32).min(99) }
+
+/// What is worth saying under a list while something loads.
+pub fn goes_on(s: &State, ui: Ui) -> Option<El> {
+    (!s.android.get.runs.is_empty()).then(|| ui.note("goes-on", "You can close this window. Loading goes on, and the main window shows how far it is."))
+}
 
 /// `20 s left`, in steps that do not flicker.
 fn left(bytes: u64, rate: u64) -> Option<String> {
@@ -220,6 +343,7 @@ fn under(s: &State, ui: Ui, key: &str, path: &str) -> Option<Under> {
 fn line(s: &State, ui: Ui, key: &str, name: &str, facts: &str, path: &str, idle: El) -> El {
     let u = under(s, ui, key, path);
     let (sub, side, bar) = match u { Some(u) => (if facts.is_empty() { u.sub } else { format!("{facts} · {}", u.sub) }, u.side, u.bar), None => (facts.to_owned(), idle, None) };
+    let sub = sub.trim_start_matches(" · ").to_owned();
     col().key(key.to_owned()).w_full().child(ui.row(name, Some(ui.note(&format!("{key}-sub"), sub)), side))
         .children(bar.map(|b| col().w_full().px(space::S2).pb(space::S2).child(b)))
         .children(trouble(s, ui, key, path))
@@ -247,9 +371,24 @@ pub fn update(s: &State, ui: Ui, key: &str, v: &Version) -> (Option<El>, Option<
     (newer(s, v).map(|o| ui.button(format!("{key}-update"), if v.whole { "Update" } else { "Get Again" }, move |s| want(s, &path)).help(format!("{} to load", human(o.bytes)))), trouble(s, ui, key, &v.path))
 }
 
+/// Over the devices, while the emulator is not here.
+pub fn no_emulator(s: &State, ui: Ui) -> Option<El> {
+    if !s.android.held.as_ref()?.lacks.iter().any(|l| l == EMULATOR) || on_the_way(s).any(|p| p == EMULATOR) { return None; }
+    let g = &s.android.get;
+    let size = offer(s, EMULATOR).map(|o| format!(" ({})", human(o.bytes))).unwrap_or_default();
+    let (why, does) = match &g.shop {
+        Some(Err(why)) if !g.asking => (Some(ui.error("emulator-why", why.clone()).px(space::S2).pb(space::S2)), ui.button("emulator-again", "Try Again", look)),
+        _ if g.wanted.is_some() => (None, ui.note("emulator-looking", "Asking Google…").pr(6.0)),
+        _ => (None, ui.button("emulator-get", "Get It Now", |s| want(s, EMULATOR))),
+    };
+    let says = ui.note("emulator-says", format!("It comes along with your first device or Android version{size}"));
+    let rows = std::iter::once(ui.row("Not on this Mac yet", Some(says), does)).chain(why).chain(trouble(s, ui, "emulator", EMULATOR)).collect();
+    Some(ui.section("Google’s Android Emulator", rows, Some(ui.note("emulator-foot", "Apps also run without it, in apksim’s own simulator."))).key("no-emulator"))
+}
+
 pub fn view(s: &State, ui: Ui) -> El {
     let g = &s.android.get;
-    if let Some((o, l)) = &g.licence { return licence(ui, o, l); }
+    if let Some((_, all)) = &g.licence { return licences(ui, all); }
     let choices: Vec<(String, &str)> = KINDS.iter().map(|k| (format!("kind-{}", k.0), k.1)).collect();
     let (tag, title, says) = KINDS[g.kind];
     let top = col().key("kinds").w_full().gap(space::S2)
@@ -264,7 +403,7 @@ pub fn view(s: &State, ui: Ui) -> El {
     let of = |o: &&Offer| { let t = o.path.split('/').nth(1).unwrap_or_default(); let t = t.strip_suffix("_ps16k").unwrap_or(t); t == tag || tag == "atd" && t.ends_with("_atd") };
     let rows: Vec<El> = shop.offers.iter().filter(of).filter(|o| g.special || !o.special).map(|o| one(s, ui, o, title)).collect();
     let some = shop.offers.iter().filter(of).any(|o| o.special);
-    page.child(ui.section("Android Versions", rows, Some(ui.note("shop-foot", "The sizes are what is loaded. Unpacked, a version takes about twice as much."))).key("shop-list"))
+    page.child(ui.section("Android Versions", rows, ui.foot(goes_on(s, ui).into_iter().chain([ui.note("shop-foot", "The sizes are what is loaded. Unpacked, a version takes about twice as much.")]).collect())).key("shop-list"))
         .children(some.then(|| ui.section("More", vec![ui.switch_with("special", "Betas and special builds", Some(ui.note("special-sub", "Also 16 KB pages, and older versions with newer extensions")), g.special, |s| s.android.get.special ^= true)], None).key("shop-more")))
 }
 
@@ -275,29 +414,51 @@ fn one(s: &State, ui: Ui, o: &Offer, kind: &str) -> El {
     let facts = [Some(format!("API {}", o.api)), Some(more.to_owned()).filter(|m| !m.is_empty()), Some(human(o.bytes))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let idle = match here {
         Some(v) if newer(s, v).is_none() => text("Installed").key(format!("{key}-here")).font(NOTE).color(ui.t.text_secondary).pr(6.0),
-        _ if o.lacks.is_some() => el(),
+        _ if beyond(s, o) => el(),
         Some(_) => ui.button(key.clone() + "-go", "Update", move |s| want(s, &path)),
         None => ui.button(key.clone() + "-go", "Get", move |s| want(s, &path)).help(format!("Get {} ({})", o.name, o.kind)),
     };
-    let lacks = o.lacks.as_ref().filter(|_| here.is_none()).map(|v| ui.error(&format!("{key}-lacks"), format!("Needs Android Emulator {v}. Android Studio’s SDK Manager updates it.")).px(space::S2).pb(space::S2));
+    let lacks = o.lacks.as_ref().filter(|_| here.is_none() && beyond(s, o)).map(|v| ui.error(&format!("{key}-lacks"), format!("Needs Android Emulator {v}, which Google has not finished yet.")).px(space::S2).pb(space::S2));
     // While it loads the line has the size already.
     let loads = s.android.get.runs.iter().any(|r| r.offer.path == o.path) || s.android.held.as_ref().is_some_and(|h| h.parts.iter().any(|p| p.path == o.path));
     let facts = if loads { format!("API {}", o.api) } else { facts };
     line(s, ui, &key, &o.name, &facts, &o.path, idle).children(lacks)
 }
 
-fn licence(ui: Ui, o: &Offer, l: &Licence) -> El {
+fn licences(ui: Ui, all: &[(Vec<Offer>, Licence)]) -> El {
+    let library = all.iter().any(|(_, l)| l.id == GRAPHICS);
+    let of = all.iter().flat_map(|(o, _)| o).map(Offer::title).collect::<Vec<_>>();
+    let why = if library { "Apps made with Flutter draw with a library called ANGLE. apksim takes it from Google’s Android Emulator, under these terms.".to_owned() }
+        else { format!("{} come{} from Google, under these terms. This Mac has not agreed to them yet.", manager::list(&of.iter().map(String::as_str).collect::<Vec<_>>()), if of.len() == 1 { "s" } else { "" }) };
+    let title = if library { "Two licences" } else if all.len() == 1 { "Google’s licence" } else { "Google’s two licences" };
+    let card = |i: usize, l: &Licence| col().w_full().padding(space::S3).radius(radius::LG).fill(ui.t.card).border(1.0, ui.t.card_border)
+        .child(text(l.text.clone()).key(if i == 0 { "licence-text".to_owned() } else { format!("licence-text-{i}") }).w_full().wrap().font(NOTE).color(ui.t.text));
     col().key("licence").w_full().gap(space::S2)
-        .child(ui.title("Google’s licence", None))
-        .child(ui.note("licence-why", format!("{} ({}) comes from Google, under these terms. This Mac has not agreed to them yet.", o.name, o.kind)).px(space::S3))
-        .child(col().w_full().padding(space::S3).radius(radius::LG).fill(ui.t.card).border(1.0, ui.t.card_border)
-            .child(text(l.text.clone()).key("licence-text").w_full().wrap().font(NOTE).color(ui.t.text)))
+        .child(ui.title(title, None)).child(ui.note("licence-why", why).px(space::S3))
+        .children(all.iter().enumerate().flat_map(|(i, (o, l))| {
+            // What each is for matters only when there are several.
+            let names: Vec<String> = o.iter().map(Offer::title).collect();
+            let head = (all.len() > 1).then(|| format!("For {}{}", manager::list(&names.iter().map(String::as_str).collect::<Vec<_>>()), all[..i].iter().find_map(|(_, k)| added(&k.text, &l.text)).unwrap_or_default()));
+            [head.map(|h| ui.note(&format!("licence-for-{i}"), h).px(space::S3).pt(space::S2)), Some(card(i, l))]
+        }.into_iter().flatten()))
+}
+
+/// What a licence has over one with the same words, by the numbers of the clauses. Google's differ in one.
+fn added(one: &str, other: &str) -> Option<String> {
+    let parts = |t: &str| t.split("\n\n").map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let (one, other) = (parts(one), parts(other));
+    let new: Vec<&String> = other.iter().filter(|p| !one.contains(p)).collect();
+    if new.is_empty() || !one.iter().all(|p| other.contains(p)) { return None; }
+    let numbers: Option<Vec<&str>> = new.iter().map(|p| p.split_whitespace().next().filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))).collect();
+    let numbers = numbers?;
+    Some(format!(". It adds clause{} {} to the one above.", if numbers.len() == 1 { "" } else { "s" }, manager::list(&numbers)))
 }
 
 /// Stands under the licence, however far that is scrolled.
-pub fn licence_buttons(ui: Ui) -> El {
+pub fn licence_buttons(s: &State, ui: Ui) -> El {
+    let several = s.android.get.licence.as_ref().is_some_and(|(_, all)| all.len() > 1);
     row().key("licence-buttons").w_full().padding(space::S3).gap(space::S2).child(el().grow(1.0))
-        .child(ui.button("licence-cancel", "Cancel", |s| s.android.get.licence = None)).child(ui.button("licence-agree", "Agree and Get It", agree))
+        .child(ui.button("licence-cancel", "Cancel", decline)).child(ui.button("licence-agree", if several { "Agree to Both and Get It" } else { "Agree and Get It" }, agree))
 }
 
 #[cfg(test)]

@@ -65,7 +65,7 @@ impl Backend for Fleet {
     fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
     fn virtuals(&self) -> Vec<Virtual> { virt::list() }
     fn sdk(&self) -> Option<PathBuf> { virt::sdk() }
-    fn held(&self) -> Held { disk::read(virt::sdk().as_deref(), virt::home().as_deref()) }
+    fn held(&self) -> Held { let sdk = virt::sdk(); Held { lacks: store::missing(sdk.as_deref()), ..disk::read(sdk.as_deref(), virt::home().as_deref()) } }
     fn delete(&self, what: &What) -> Result<u64, String> {
         let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect();
         disk::delete(virt::sdk().as_deref(), virt::home().as_deref(), what, &open)
@@ -76,6 +76,10 @@ impl Backend for Fleet {
     }
     fn agree(&self, l: &Licence) -> Result<(), String> { store::agree(&virt::sdk().ok_or(NO_SDK)?, l) }
     fn get(&self, o: &Offer, stop: &AtomicBool, step: &dyn Fn(store::Step)) -> Result<(), Ended> {
+        if o.path == store::GRAPHICS {
+            step(store::Step::Loading { have: 0, rate: 0 });
+            return self.apksim(&["gles", "install", "--accept-licence"]).map(drop).map_err(Some);
+        }
         let sdk = virt::sdk().ok_or_else(|| Some(NO_SDK.to_owned()))?;
         let busy = || { let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect(); disk::busy(&sdk, virt::home().as_deref(), &o.path, &open) };
         store::get(&sdk, o, &busy, stop, step)
@@ -106,6 +110,8 @@ impl Backend for Fleet {
     fn open(&self, port: u16) -> Result<TcpStream, String> { self.sims.open(port) }
     fn apksim(&self, args: &[&str]) -> Result<String, String> { self.sims.apksim(args) }
     fn spawn(&self, args: &[&str]) -> Result<Child, String> { self.sims.spawn(args) }
+    fn compat(&self, apk: &str) -> Result<String, String> { self.sims.compat(apk) }
+    fn sample(&self) -> Option<PathBuf> { self.sims.sample() }
     fn state(&self) -> Option<PathBuf> { self.sims.state() }
     fn skins(&self) -> Result<Vec<SkinInfo>, String> { self.sims.skins() }
     fn skin_picture(&self, s: &SkinInfo) -> Result<Shot, String> { self.sims.skin_picture(s) }

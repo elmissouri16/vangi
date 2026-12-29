@@ -16,7 +16,22 @@ shows the live screen, and drives the instance over its `--control` channel:
 
 Google's Android Emulator can stand beside them, with its screen, apps, settings and log: see [below](#googles-android-emulator).
 
-## Run
+## Install
+
+Open the disk image, drag the app onto Applications, and open it from there. It needs a Mac with Apple silicon and macOS 15 or later, and nothing
+else: apksim and its Java are inside. If a newer apksim is installed on the Mac, that one is used. **Open a Sample App** shows how it looks
+without an APK at hand.
+
+What Google does not let others pass on is loaded from Google when it is first needed, after its licence has been shown:
+
+- the Android Emulator and `adb` (440 MB) with your first Android version or virtual device;
+- a small library (4 MB) for apps made with Flutter, unless the emulator is there already.
+
+Until the app is signed with an Apple Developer ID, macOS blocks it the first time; "How to Open" on the disk image says what to do. macOS may also ask
+whether the app may find devices on the local network. That is for the virtual devices, which use your network as a phone does.
+**Help > Licences** shows the licences of all that is inside. To make the disk image, see [packaging/README.md](packaging/README.md).
+
+## Run from source
 
 ```sh
 cargo run --release             # the real thing: needs apksim installed and an instance with --control
@@ -24,7 +39,7 @@ APKSIM_UI_MOCK=1 cargo run      # a window against a built-in fake simulator
 ```
 
 `APKSIM_HOME` overrides apksim's state folder. The `apksim` program is `APKSIM_BIN_PATH` if set, else looked for on `PATH`, in
-Homebrew's folders and in `~/.local/bin`. To make a Mac app, see [packaging/README.md](packaging/README.md).
+Homebrew's folders and in `~/.local/bin`.
 
 The screen is apksim's own frames, shared as IOSurfaces (`surfacewatch`) and drawn with no copy in this app; if an
 instance refuses, it polls screenshots instead and says so in the Log tab. `APKSIM_UI_STATS=1` prints frame rates.
@@ -106,8 +121,8 @@ ones, or with **Open With** in Finder. They run in apksim and in Google's Androi
 
 The virtual devices made with Android Studio or `avdmanager` are listed under **Android Emulator** in the sidebar. A click starts one
 without a window of its own, and it joins the simulators here: live screen, taps, drags, pinch, wheel, typing, Back, Home and Recents,
-several at once, a window of its own, and Quit. It needs the SDK's `emulator`, looked for where Android Studio puts it and in
-`ANDROID_HOME`.
+several at once, a window of its own, and Quit. The SDK's `emulator` is looked for where Android Studio puts it and in
+`ANDROID_HOME`; without one, it is loaded with the first version or device.
 
 **What it keeps on the Mac:** **Manage…** beside "Android Emulator" (or ⌥⌘A) opens a window with the virtual devices and the Android versions,
 each with what it takes of the disk. Start or show a device there, and delete either for good after one question. A device that runs has to be
@@ -115,8 +130,8 @@ quit first. A version that devices need goes only together with them, and says w
 
 **Get a Version…** there has the Android versions that Google offers, from Android 5 on: with Google Play, with Google's services only, plain, or
 for automated tests; betas and special builds when switched on. Google's licence is shown first if this Mac has not agreed to it yet. A download
-can be paused, and goes on where it was, also after a lost connection or a restart of this app; it goes on when the window is closed, but not when the app
-is quit. An installed version that Google has newer images of offers **Update**; the devices keep their data. Images are unpacked
+can be paused, and goes on where it was, also after a lost connection or a restart of this app; it goes on when the window is closed, and the main window's
+sidebar and the menu bar show how far it is. Quitting the app pauses it. An installed version that Google has newer images of offers **Update**; the devices keep their data. Images are unpacked
 without their zeros, so some take a fraction of what Android Studio makes of them. For all this, `dl.google.com` is asked for its lists when the window
 is opened, at most once a day.
 

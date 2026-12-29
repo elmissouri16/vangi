@@ -44,7 +44,7 @@ pub struct Device {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Held { pub sdk: Option<PathBuf>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part>, pub left: Vec<Rest> }
+pub struct Held { pub sdk: Option<PathBuf>, /** Google's programs that are not on this Mac, as `Offer::path`. */ pub lacks: Vec<String>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part>, pub left: Vec<Rest> }
 
 /// What to delete. A version that devices need goes only with them: those the user was told of.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,7 +98,7 @@ pub fn read(sdk: Option<&Path>, home: Option<&Path>) -> Held {
     let versions = sdk.map(|s| versions(&s.join("system-images"))).unwrap_or_default();
     let devices = home.map(|h| devices(h, sdk)).unwrap_or_default();
     let parts = sdk.map(|s| store::parts(&s.join("system-images"))).unwrap_or_default();
-    Held { sdk: sdk.map(Path::to_owned), versions, devices, parts, left: left::read(sdk, home) }
+    Held { sdk: sdk.map(Path::to_owned), lacks: vec![], versions, devices, parts, left: left::read(sdk, home) }
 }
 
 fn versions(images: &Path) -> Vec<Version> {
@@ -260,9 +260,9 @@ pub(super) fn place(images: &Path, new: &Path, path: &str) -> Result<(), String>
     fs::remove_dir_all(&old).map_err(|e| format!("The new one is in place, but the old one could not be deleted: {e}. What is left is in {}.", old.display()))
 }
 
-/// Whether a running device starts from this version: its name.
+/// Whether a running device starts from this version, or at all from this emulator: its name.
 pub(super) fn busy(sdk: &Path, home: Option<&Path>, path: &str, open: &[PathBuf]) -> Option<String> {
-    devices(home?, Some(sdk)).into_iter().find(|d| d.needs.iter().any(|n| n == path) && (d.running || open.contains(&d.dir))).map(|d| d.name)
+    devices(home?, Some(sdk)).into_iter().find(|d| (path == store::EMULATOR || d.needs.iter().any(|n| n == path)) && (d.running || open.contains(&d.dir))).map(|d| d.name)
 }
 
 /// What an earlier run of this app was deleting when it ended.

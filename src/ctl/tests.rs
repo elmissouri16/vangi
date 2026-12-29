@@ -277,3 +277,30 @@ fn one_between_two_processes_keeps_its_place() {
     assert!(list().is_empty());
     for c in &mut runs { c.kill().ok(); c.wait().ok(); }
 }
+
+#[test]
+fn the_newer_apksim_is_used() {
+    let home = crate::tests::scratch("newer");
+    let put = |name: &str, release: Option<&str>| {
+        let dir = home.join(name);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        std::fs::write(dir.join("apksim"), "").unwrap();
+        if let Some(r) = release { std::fs::write(dir.join("work/release"), format!("{r}\n")).unwrap(); }
+        dir.join("apksim")
+    };
+    let (own, old, same, new, built) = (put("own", Some("0.109.0")), put("old", Some("0.99.4")), put("same", Some("0.109.0")), put("new", Some("0.110.0")), put("built", None));
+    // Homebrew has a link to it.
+    let link = home.join("link");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    for (installed, used) in [(None, &own), (Some(&old), &own), (Some(&link), &own), (Some(&same), &same), (Some(&new), &new), (Some(&built), &built)] {
+        assert_eq!(newer(Some(own.clone()), installed.cloned()).as_ref(), Some(used), "{installed:?}");
+    }
+    assert_eq!((newer(None, Some(old.clone())), newer(None, None)), (Some(old), None));
+}
+
+#[test]
+fn apksim_is_told_where_the_sdk_is() {
+    let told = |told, sdk: Option<&str>| super::sdk_for(&mut std::process::Command::new("x"), told, sdk.map(Into::into)).get_envs().map(|(k, v)| (k.to_owned(), v.unwrap().to_owned())).collect::<Vec<_>>();
+    assert_eq!(told(false, Some("/my/sdk")), [("ANDROID_HOME".into(), "/my/sdk".into())]);
+    assert!(told(true, Some("/my/sdk")).is_empty() && told(false, None).is_empty());
+}

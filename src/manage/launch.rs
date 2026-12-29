@@ -89,15 +89,24 @@ pub struct Failure {
     pub crashed: bool,
     /// It may be apksim that cannot run it, so that another simulator could.
     pub elsewhere: bool,
+    /// It lacks the library that it draws with, which can be had.
+    pub graphics: bool,
     pub soon: bool,
 }
 
+/// Without it, no app made with Flutter starts.
+pub const NO_GRAPHICS: &str = "it draws with a library from Google that is not on this Mac yet. It is small: 4 MB.";
+/// What apksim says to do about it, whether it looks at the file or runs it.
+pub const GET_GRAPHICS: &str = "apksim gles install";
+
 /// Reads the last lines apksim printed and its `status N`. `None`: it did not fail.
 pub fn failure(output: &str, soon: bool) -> Option<Failure> {
-    let why = why(output)?;
+    let mut why = why(output)?;
+    let graphics = output.lines().any(|l| l.starts_with("[apksim] exit ") && l.contains(GET_GRAPHICS));
+    if graphics { why = NO_GRAPHICS.into(); }
     let native = output.trim_end().rsplit_once("status ").is_some_and(|x| matches!(x.1.trim(), "132" | "133" | "134" | "138" | "139"));
     let elsewhere = native || output.contains("another engine may run this app");
-    Some(Failure { why, fix: Fix::of(output), crashed: native || output.contains("\n[apksim] exit 10: "), elsewhere, soon })
+    Some(Failure { why, fix: Fix::of(output), crashed: !graphics && (native || output.contains("\n[apksim] exit 10: ")), elsewhere: elsewhere && !graphics, graphics, soon })
 }
 
 /// Runs `apksim ARGS` and calls `failed` with apksim's own words if it ends in failure, whenever that is: apksim lives
@@ -108,7 +117,7 @@ pub fn failure(output: &str, soon: bool) -> Option<Failure> {
 /// running; a file would grow without limit.
 pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<(), String> {
     let begun = Instant::now();
-    let child = Command::new("/bin/sh").args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
+    let child = crate::ctl::in_sdk(&mut Command::new("/bin/sh")).args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     std::thread::spawn(move || {

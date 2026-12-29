@@ -57,6 +57,13 @@ pub fn new(s: &mut State) {
     now.name = free(s, &now.name);
     let given = now.name.clone();
     put(s, None, true, now, given);
+    suggest(s);
+}
+
+/// With no Android here, the newest that Google has. It is loaded once the device is made.
+pub fn suggest(s: &mut State) {
+    let Some(path) = getting::newest(s).map(|o| o.path.clone()) else { return };
+    if let Some(e) = s.android.edit.as_mut().filter(|e| e.of.is_none() && e.now.version.is_empty()) { e.now.version = path; }
 }
 
 /// One that is there.
@@ -124,6 +131,8 @@ fn save(s: &mut State) {
             Ok(id) => {
                 let runs = s.android.held.iter().flat_map(|h| &h.devices).any(|d| d.id == id && manager::runs(s, d));
                 close(s);
+                let here = s.android.held.iter().flat_map(|h| &h.versions).any(|v| v.path == now.version && v.whole);
+                if !here && !now.version.is_empty() && !getting::on_the_way(s).any(|p| p == now.version) { getting::want(s, &now.version); }
                 s.android.done = Some(if new { format!("Made {}.", now.name) } else if runs { format!("Saved. {} takes it over at its next start.", now.name) } else { format!("Saved {}.", now.name) });
             }
             Err(why) => if let Some(e) = &mut s.android.edit { (e.saving, e.error) = (false, Some(why)); },
@@ -154,7 +163,7 @@ fn version_name(path: &str) -> String {
 fn versions(s: &State) -> PopupMenu {
     let now = s.android.edit.as_ref().map(|e| e.now.version.clone()).unwrap_or_default();
     let mut all: Vec<String> = s.android.held.iter().flat_map(|h| &h.versions).filter(|v| v.whole && v.foreign.is_none()).map(|v| v.path.clone()).collect();
-    for p in getting::on_the_way(s).chain((!now.is_empty()).then(|| now.clone())) { if !all.contains(&p) { all.push(p); } }
+    for p in getting::on_the_way(s).filter(|p| !super::store::is_tool(p)).chain((!now.is_empty()).then(|| now.clone())) { if !all.contains(&p) { all.push(p); } }
     let api = |p: &str| virt::version(p.split('/').next().unwrap_or_default()).1;
     let twice = |p: &String| all.iter().filter(|o| version_name(o) == version_name(p)).count() > 1;
     let items = all.iter().map(|p| PopupItem::new(p.clone(), if twice(p) { format!("{} · API {}", version_name(p), api(p)) } else { version_name(p) }).checked(*p == now));
@@ -232,7 +241,7 @@ pub fn view(s: &State, e: &Editor, ui: Ui) -> El {
     let here = s.android.held.iter().flat_map(|h| &h.versions).any(|v| v.path == n.version && v.whole);
     let android = if !e.fresh { ui.row("Android", Some(ui.note("android-fixed", "Fixed until its data is erased")), fixed(version_name(&n.version))) } else {
         let sub = if n.version.is_empty() { None } else if here { Some(ui.note("android-api", format!("API {}", virt::version(n.version.split('/').next().unwrap_or_default()).1))) } else {
-            Some(match getting::state(s, &n.version) { Some(how) => ui.note("android-way", how), None => ui.error("android-gone", "It is not on this Mac.") }) };
+            Some(match getting::state(s, &n.version) { Some(how) => ui.note("android-way", how), None if e.of.is_none() && getting::size(s, &n.version).is_some() => ui.note("android-comes", format!("Loaded once you make the device: {}", getting::size(s, &n.version).unwrap_or_default())), None => ui.error("android-gone", "It is not on this Mac.") }) };
         ui.row("Android", sub, ui.menu("pick-android", "Android", &version_name(&n.version), versions, |s, id| if id == GET { getting::page(s, true) } else { let id = id.to_owned(); set(s, |n| n.version = id) }))
     };
     let known = MODELS.iter().find(|m| n.model.as_deref() == Some(m.id));

@@ -19,13 +19,22 @@ use super::virt::{self, value};
 pub const GOOGLE: &str = "https://dl.google.com/android/repository/";
 /// Each kind has a list of its own.
 const LISTS: [&str; 5] = ["google_apis_playstore", "google_apis", "android", "google_atd", "aosp_atd"];
+/// The list with Google's programs, kept under this name.
+const TOOLS: &str = "tools";
+
+/// Google's programs, by their folder in the SDK. As `Offer::path` they are told from versions by having no `/`.
+pub const EMULATOR: &str = "emulator";
+pub const ADB: &str = "platform-tools";
+/// The library that apps draw with which use OpenGL ES themselves, as Flutter's do. apksim gets it, and keeps it for itself.
+pub const GRAPHICS: &str = "graphics";
+const ANGLE: &str = include_str!("angle.txt");
 /// The lists change every few weeks.
 const FRESH: Duration = Duration::from_secs(24 * 3600);
 /// In `system-images`. Hidden, so it is not taken for a version.
 const WAY: &str = ".apksim-ui-get";
 const ABI: &str = if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" };
 
-/// A version that Google has.
+/// A version that Google has, or a program.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     /// As `Version::path`: where it goes.
@@ -48,6 +57,22 @@ pub struct Offer {
     about: String,
 }
 
+impl Offer {
+    pub fn tool(&self) -> bool { is_tool(&self.path) }
+    /// `Android 14 (Plain)`.
+    pub fn title(&self) -> String { if self.kind.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.kind) } }
+}
+
+pub fn is_tool(path: &str) -> bool { !path.contains('/') }
+
+fn tool_name(path: &str) -> &'static str { match path { EMULATOR => "Google’s Android Emulator", ADB => "Google’s adb", _ => "Google’s graphics library" } }
+
+/// Which of the programs that virtual devices need are not on this Mac.
+pub fn missing(sdk: Option<&Path>) -> Vec<String> {
+    let emulator = sdk.is_some_and(|s| s.join("emulator/emulator").is_file());
+    [(EMULATOR, emulator), (ADB, crate::manage::adb::here())].into_iter().filter(|t| !t.1).map(|t| t.0.to_owned()).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Licence { pub id: String, pub text: String }
 
@@ -55,6 +80,8 @@ pub struct Licence { pub id: String, pub text: String }
 pub struct Shop {
     /// The newest first.
     pub offers: Vec<Offer>,
+    /// The programs.
+    pub tools: Vec<Offer>,
     /// Those not agreed to on this Mac yet.
     pub licences: Vec<Licence>,
 }
@@ -80,17 +107,21 @@ fn says(what: &str) -> impl Fn(std::io::Error) -> Ended + '_ {
 pub fn shop(sdk: &Path, cache: &Path, base: &str) -> Result<Shop, String> {
     let emulator = fs::read_to_string(sdk.join("emulator/source.properties")).ok().and_then(|p| value(&p, "Pkg.Revision")).unwrap_or_default();
     let known = |dir: &Path| -> Result<Shop, String> {
-        let raw = LISTS.iter().map(|l| fs::read_to_string(dir.join(format!("{l}.xml"))).map_err(|e| format!("{l}: {e}"))).collect::<Result<Vec<_>, _>>()?;
-        read(raw.iter().zip(LISTS).map(|(r, l)| (l, r.as_str())), base, &emulator)
+        let raw = lists().map(|l| fs::read_to_string(dir.join(format!("{l}.xml"))).map_err(|e| format!("{l}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+        read(raw.iter().zip(lists()).map(|(r, l)| (l, r.as_str())), base, &emulator)
     };
     let mut shop = match known(cache) {
-        Ok(s) if LISTS.iter().all(|l| fresh(&cache.join(format!("{l}.xml")))) => s,
+        Ok(s) if lists().all(|l| fresh(&cache.join(format!("{l}.xml")))) => s,
         // Better the lists of last week than none.
         old => fetch(cache, base, &known).or_else(|why| old.map_err(|_| why))?,
     };
     shop.licences.retain(|l| !agreed(sdk, l));
     Ok(shop)
 }
+
+fn lists() -> impl Iterator<Item = &'static str> { LISTS.into_iter().chain([TOOLS]) }
+
+fn url(list: &str) -> String { if list == TOOLS { "repository2-3.xml".into() } else { format!("sys-img/{list}/sys-img2-3.xml") } }
 
 fn fresh(list: &Path) -> bool { fs::metadata(list).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < FRESH)) }
 
@@ -100,9 +131,9 @@ fn fetch(cache: &Path, base: &str, known: &dyn Fn(&Path) -> Result<Shop, String>
     fs::create_dir_all(&new).map_err(|e| format!("{}: {e}", new.display()))?;
     let mut c = curl(base);
     c.args(["--compressed", "--max-time", "60", "--parallel"]);
-    for l in LISTS { c.arg("-o").arg(new.join(format!("{l}.xml"))).arg(format!("{base}sys-img/{l}/sys-img2-3.xml")); }
+    for l in lists() { c.arg("-o").arg(new.join(format!("{l}.xml"))).arg(format!("{base}{}", url(l))); }
     let got = c.output().map_err(|e| format!("curl: {e}")).and_then(|o| if o.status.success() { known(&new) } else { Err(format!("Google’s list did not come: {}", said(&o.stderr))) });
-    if got.is_ok() { for l in LISTS { fs::rename(new.join(format!("{l}.xml")), cache.join(format!("{l}.xml"))).ok(); } }
+    if got.is_ok() { for l in lists() { fs::rename(new.join(format!("{l}.xml")), cache.join(format!("{l}.xml"))).ok(); } }
     fs::remove_dir_all(&new).ok();
     got
 }
@@ -129,51 +160,79 @@ fn read<'a>(lists: impl Iterator<Item = (&'a str, &'a str)>, base: &str, emulato
     for (list, raw) in lists {
         let doc = roxmltree::Document::parse(raw).map_err(|e| format!("Google’s list cannot be read: {e}"))?;
         let root = doc.root_element();
-        if root.tag_name().name() != "sdk-sys-img" { return Err("What came is not Google’s list.".into()); }
+        if root.tag_name().name() != if list == TOOLS { "sdk-repository" } else { "sdk-sys-img" } { return Err("What came is not Google’s list.".into()); }
         for l in root.children().filter(|n| n.has_tag_name("license")) {
             let id = l.attribute("id").unwrap_or_default();
             if !shop.licences.iter().any(|o| o.id == id) { shop.licences.push(Licence { id: id.into(), text: plain(l.text().unwrap_or_default()) }); }
         }
         for p in root.children().filter(|n| n.has_tag_name("remotePackage")) {
-            let Some(o) = offer(p, raw, &format!("{base}sys-img/{list}/"), emulator) else { continue };
+            let o = if list == TOOLS { tool(p, raw, base) } else { offer(p, raw, &format!("{base}sys-img/{list}/"), emulator) };
+            let Some(o) = o else { continue };
             // Some are listed once for each revision.
-            match shop.offers.iter_mut().find(|k| k.path == o.path) {
+            let all = if o.tool() { &mut shop.tools } else { &mut shop.offers };
+            match all.iter_mut().find(|k| k.path == o.path) {
                 Some(k) => if numbers(&k.revision) < numbers(&o.revision) { *k = o },
-                None => shop.offers.push(o),
+                None => all.push(o),
             }
         }
     }
-    shop.licences.retain(|l| shop.offers.iter().any(|o| o.licence == l.id));
+    // apksim wants both licences agreed to before it loads the library.
+    if let Some(l) = shop.tools.iter().find(|o| o.path == EMULATOR).and_then(|e| shop.licences.iter().find(|l| l.id == e.licence)) {
+        let text = format!("ANGLE\n\n{}\n\n\nAndroid SDK\n\n{}", ANGLE.trim(), l.text);
+        shop.licences.push(Licence { id: GRAPHICS.into(), text });
+        shop.tools.push(Offer { path: GRAPHICS.into(), name: tool_name(GRAPHICS).into(), kind: String::new(), api: String::new(), special: false, revision: String::new(), bytes: 4_200_000, lacks: None,
+            licence: GRAPHICS.into(), sha1: String::new(), url: String::new(), about: String::new() });
+    }
+    shop.licences.retain(|l| shop.offers.iter().chain(&shop.tools).any(|o| o.licence == l.id));
     shop.offers.sort_by(|a, b| numbers(&b.api).cmp(&numbers(&a.api)).then_with(|| b.path.cmp(&a.path)));
     Ok(shop)
 }
 
-fn offer(p: roxmltree::Node, raw: &str, base: &str, emulator: &str) -> Option<Offer> {
-    let child = |n: roxmltree::Node<'_, '_>, name: &str| n.children().find(|c| c.has_tag_name(name)).map(|c| c.id());
-    let at = |n: roxmltree::Node, name: &str| child(n, name).and_then(|id| p.document().get_node(id));
-    let dots = |n: roxmltree::Node| n.children().filter(|c| c.is_element()).filter_map(|c| c.text()).map(str::trim).collect::<Vec<_>>().join(".");
+type Node<'a> = roxmltree::Node<'a, 'a>;
+
+fn at<'a>(n: Node<'a>, name: &str) -> Option<Node<'a>> { n.children().find(|c| c.has_tag_name(name)) }
+
+fn dots(n: Node) -> String { n.children().filter(|c| c.is_element()).filter_map(|c| c.text()).map(str::trim).collect::<Vec<_>>().join(".") }
+
+/// The file for this Mac: its address, length and hash.
+fn file(p: Node, base: &str) -> Option<(String, u64, String)> {
+    let is = |a: Node, what: &str, this: &str| at(a, what).is_none_or(|h| h.text() == Some(this));
+    let archive = at(p, "archives")?.children().filter(|a| a.has_tag_name("archive"))
+        .find(|a| is(*a, "host-os", if cfg!(target_os = "macos") { "macosx" } else { "linux" }) && is(*a, "host-arch", if cfg!(target_arch = "aarch64") { "aarch64" } else { "x64" }))?;
+    let whole = at(archive, "complete")?;
+    let url = at(whole, "url")?.text()?.trim();
+    let sha1 = at(whole, "checksum")?.text().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some((if url.contains("://") { url.into() } else { format!("{base}{url}") }, at(whole, "size")?.text()?.trim().parse().ok()?, sha1))
+}
+
+/// The words of the list that `package.xml` repeats.
+fn about(p: Node, raw: &str) -> String { ["type-details", "revision", "display-name", "uses-license", "dependencies"].iter().filter_map(|n| at(p, n)).map(|n| &raw[n.range()]).collect() }
+
+fn offer(p: Node, raw: &str, base: &str, emulator: &str) -> Option<Offer> {
     let path = p.attribute("path")?.strip_prefix("system-images;")?.replace(';', "/");
     let parts: Vec<&str> = path.split('/').collect();
     let &[platform, tag, ABI] = parts.as_slice() else { return None };
     if p.attribute("obsolete") == Some("true") || parts.iter().any(|p| p.starts_with('.') || p.is_empty()) { return None; }
     let details = at(p, "type-details")?;
-    let archive = at(p, "archives")?.children().filter(|a| a.has_tag_name("archive"))
-        .find(|a| at(*a, "host-os").is_none_or(|h| h.text() == Some(if cfg!(target_os = "macos") { "macosx" } else { "linux" })))?;
-    let whole = at(archive, "complete")?;
-    let url = at(whole, "url")?.text()?.trim();
+    let (url, bytes, sha1) = file(p, base)?;
     let needs = at(p, "dependencies").into_iter().flat_map(|d| d.children()).find(|d| d.attribute("path") == Some("emulator")).and_then(|d| at(d, "min-revision")).map(dots);
     let (name, api) = virt::version(platform);
     Some(Offer {
         special: at(details, "codename").is_some() || at(details, "base-extension").is_some_and(|b| b.text() == Some("false")) || tag.ends_with("_ps16k"),
         revision: dots(at(p, "revision")?),
-        bytes: at(whole, "size")?.text()?.trim().parse().ok()?,
         lacks: needs.filter(|n| numbers(n) > numbers(emulator)),
         licence: at(p, "uses-license")?.attribute("ref")?.into(),
-        sha1: at(whole, "checksum")?.text().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))?,
-        url: if url.contains("://") { url.into() } else { format!("{base}{url}") },
-        about: ["type-details", "revision", "display-name", "uses-license", "dependencies"].iter().filter_map(|n| at(p, n)).map(|n| &raw[n.range()]).collect(),
-        kind: disk::kind(tag), name, api, path,
+        about: about(p, raw), kind: disk::kind(tag), name, api, path, url, bytes, sha1,
     })
+}
+
+/// One of Google's programs. Only finished ones: betas are listed beside them, in channels of their own.
+fn tool(p: Node, raw: &str, base: &str) -> Option<Offer> {
+    let path = p.attribute("path").filter(|p| [EMULATOR, ADB].contains(p))?;
+    if p.attribute("obsolete") == Some("true") || at(p, "channelRef").is_some_and(|c| c.attribute("ref") != Some("channel-0")) { return None; }
+    let (url, bytes, sha1) = file(p, base)?;
+    Some(Offer { path: path.into(), name: tool_name(path).into(), kind: String::new(), api: String::new(), special: false, lacks: None, revision: dots(at(p, "revision")?),
+        licence: at(p, "uses-license")?.attribute("ref")?.into(), about: about(p, raw), url, bytes, sha1 })
 }
 
 // ── licences ───────────────────────────────────────────────────────────────
@@ -223,9 +282,12 @@ fn sha1(of: &[u8]) -> std::io::Result<String> {
 fn part_name(o: &Offer) -> String { format!("{}+{}+{}.part", o.path.replace('/', "+"), o.bytes, o.sha1) }
 
 fn part(name: &str, have: u64) -> Option<Part> {
-    let [platform, tag, abi, all, _] = name.strip_suffix(".part")?.split('+').collect::<Vec<_>>().try_into().ok()?;
-    let (name, api) = virt::version(platform);
-    Some(Part { path: format!("{platform}/{tag}/{abi}"), name, kind: disk::kind(tag), api, have, all: all.parse().ok()? })
+    let parts: Vec<&str> = name.strip_suffix(".part")?.split('+').collect();
+    match parts[..] {
+        [platform, tag, abi, all, _] => { let (name, api) = virt::version(platform); Some(Part { path: format!("{platform}/{tag}/{abi}"), name, kind: disk::kind(tag), api, have, all: all.parse().ok()? }) }
+        [tool @ (EMULATOR | ADB), all, _] => Some(Part { path: tool.into(), name: tool_name(tool).into(), kind: String::new(), api: String::new(), have, all: all.parse().ok()? }),
+        _ => None,
+    }
 }
 
 fn arrived(images: &Path) -> impl Iterator<Item = (PathBuf, Part)> {
@@ -270,7 +332,7 @@ pub fn get(sdk: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &Atom
         if is_real_dir(&new) { fs::remove_dir_all(&new).map_err(says("could not tidy up"))?; }
         let file = way.join(part_name(o));
         for (old, _) in arrived(&images).filter(|p| p.1.path == o.path && p.0 != file) { fs::remove_file(old).ok(); }
-        let done = one(&images, &file, &new, o, busy, stop, step);
+        let done = one(sdk, &file, &new, o, busy, stop, step);
         fs::remove_dir_all(&new).ok();
         // Before it is unlocked. Whoever waits for it notices.
         if fs::read_dir(&way).is_ok_and(|l| l.count() == 1) { fs::remove_file(way.join("lock")).ok(); }
@@ -297,13 +359,14 @@ fn turn(way: &Path, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<File, Ende
     }
 }
 
-fn one(images: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
+fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
+    let images = sdk.join("system-images");
     let in_use = || busy().map_or(Ok(()), |d| Err(Some(format!("{d} is running with it. Quit it first."))));
     in_use()?;
     let have = fs::metadata(file).map_or(0, |m| m.len());
-    // Unpacked it is about twice as long, for a while beside the file; and a Mac wants some room for itself.
-    let needs = o.bytes.saturating_sub(have) + o.bytes * 5 / 2 + 500_000_000;
-    if let Some(free) = free(images).filter(|f| *f < needs) {
+    // Unpacked it is about twice as long, the emulator three times, for a while beside the file; and a Mac wants some room for itself.
+    let needs = o.bytes.saturating_sub(have) + if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 } + 500_000_000;
+    if let Some(free) = free(&images).filter(|f| *f < needs) {
         let human = crate::manage::data::human;
         return Err(Some(format!("There is not enough room: it needs {} for a moment, and {} are free.", human(needs), human(free))));
     }
@@ -318,13 +381,14 @@ fn one(images: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Opt
     fs::create_dir(new).map_err(says("could not unpack it"))?;
     // -S: zeros become holes. The image of a test device is 8 GB long, and nearly all zeros.
     run(Command::new("/usr/bin/tar").arg("-xSf").arg(file).arg("-C").arg(new), stop)?;
-    let made = new.join(ABI);
-    if folders(new) != [ABI] || !made.join("system.img").is_file() { return Err(Some("What arrived holds no Android version.".into())); }
+    let (name, main, place) = match o.path.as_str() { EMULATOR => (EMULATOR, "emulator", sdk), ADB => (ADB, "adb", sdk), _ => (ABI, "system.img", images.as_path()) };
+    let made = new.join(name);
+    if folders(new) != [name] || !made.join(main).is_file() { return Err(Some(format!("What arrived holds no {}.", if o.tool() { &o.name } else { "Android version" }))); }
     // The last thing to be written: with it, it is a version.
     fs::write(made.join("package.xml"), package(o)).map_err(says("could not unpack it"))?;
     in_use()?;
     if stop.load(Ordering::Relaxed) { return Err(None); }
-    disk::place(images, &made, &o.path).map_err(Some)?;
+    disk::place(place, &made, &o.path).map_err(Some)?;
     fs::remove_file(file).ok();
     Ok(())
 }
@@ -332,8 +396,8 @@ fn one(images: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Opt
 /// What Google's tools know an installed version by.
 fn package(o: &Offer) -> String {
     format!(concat!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><common:repository xmlns:common="http://schemas.android.com/repository/android/common/02""#,
-        r#" xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#,
-        r#"<license id="{}" type="text"/><localPackage path="system-images;{}" obsolete="false">{}</localPackage></common:repository>"#), o.licence, o.path.replace('/', ";"), o.about)
+        r#" xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/03" xmlns:generic="http://schemas.android.com/repository/android/generic/02" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#,
+        r#"<license id="{}" type="text"/><localPackage path="{}{}" obsolete="false">{}</localPackage></common:repository>"#), o.licence, if o.tool() { "" } else { "system-images;" }, o.path.replace('/', ";"), o.about)
 }
 
 /// The revision of an installed version, by its `package.xml`.
@@ -449,6 +513,10 @@ pub fn made_up(path: &str, mb: u64, special: bool) -> Offer {
     let (platform, tag) = (path.split('/').next().unwrap_or_default(), path.split('/').nth(1).unwrap_or_default());
     let (name, api) = virt::version(platform);
     Offer { path: path.into(), name, kind: disk::kind(tag), api, special, revision: "2".into(), bytes: mb * 1_000_000, lacks: None, licence: "google".into(), sha1: "0".repeat(40), url: String::new(), about: String::new() }
+}
+
+pub fn made_up_tool(path: &str, mb: u64) -> Offer {
+    Offer { path: path.into(), name: tool_name(path).into(), kind: String::new(), api: String::new(), licence: if path == GRAPHICS { GRAPHICS } else { "google" }.into(), revision: "38.1.2".into(), ..made_up("android-1/x/y", mb, false) }
 }
 
 #[cfg(test)]

@@ -32,9 +32,11 @@ impl Google {
     fn has(&self, path: &str, body: Vec<u8>) { let mut f = self.files.lock().unwrap(); f.retain(|f| f.0 != path); f.push((path.into(), body)); }
     fn is(&self, m: Moods) { *self.moods.lock().unwrap() = m; }
     fn asked(&self) -> Vec<String> { std::mem::take(&mut *self.asked.lock().unwrap()) }
-    /// All five lists, with these packages in the one of plain versions.
+    fn tools(&self, packages: &str) { self.has(&url(TOOLS), list(packages).replace("sys-img:sdk-sys-img", "sdk:sdk-repository").replace("xmlns:sys-img=", "xmlns:sdk=").into_bytes()); }
+    /// All the lists, with these packages in the one of plain versions.
     fn lists(&self, packages: &str) {
-        for l in LISTS { self.has(&format!("sys-img/{l}/sys-img2-3.xml"), list(if l == "android" { packages } else { "" }).into_bytes()); }
+        for l in LISTS { self.has(&url(l), list(if l == "android" { packages } else { "" }).into_bytes()); }
+        self.tools("");
     }
 }
 
@@ -300,15 +302,15 @@ fn the_list_is_read_as_google_means_it() {
 fn the_lists_are_asked_for_once_a_day() {
     let m = Mac::new("store-day");
     m.shop();
-    assert_eq!(m.google.asked().len(), LISTS.len());
+    assert_eq!(m.google.asked().len(), lists().count());
     m.shop();
     assert!(m.google.asked().is_empty());
-    let age = |days: u64| for l in LISTS { File::options().write(true).open(m.cache.join(format!("{l}.xml"))).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap(); };
+    let age = |days: u64| for l in lists() { File::options().write(true).open(m.cache.join(format!("{l}.xml"))).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap(); };
     age(2);
     // A page that asks for a login instead: the old lists still serve, and are not lost.
-    for l in LISTS { m.google.has(&format!("sys-img/{l}/sys-img2-3.xml"), b"<html><body>Welcome to the hotel</body></html>".to_vec()); }
+    for l in lists() { m.google.has(&url(l), b"<html><body>Welcome to the hotel</body></html>".to_vec()); }
     assert_eq!(m.shop().offers.len(), 1);
-    assert_eq!(m.google.asked().len(), LISTS.len());
+    assert_eq!(m.google.asked().len(), lists().count());
     fs::remove_dir_all(&m.cache).unwrap();
     assert!(shop(&m.sdk, &m.cache, &m.google.base).unwrap_err().contains("not Google’s list"));
     m.google.files.lock().unwrap().clear();
@@ -331,6 +333,70 @@ fn a_licence_is_agreed_to_once() {
     assert!(m.shop().licences.is_empty());
     assert_eq!(fs::read_to_string(m.sdk.join("licenses/terms")).unwrap(), format!("\n{}\n{}", "a".repeat(40), sha1(l.text.as_bytes()).unwrap()));
     assert!(agree(&m.sdk, &Licence { id: "../x".into(), text: String::new() }).is_err());
+}
+
+/// A program as in Google's list: for every kind of computer, and with betas beside it.
+fn program(path: &str, revision: &str, channel: u32, zip: &[u8]) -> String {
+    let file = |os: &str, arch: &str, url: &str| format!(r#"<archive><complete><size>{}</size><checksum type="sha1">{}</checksum><url>{url}</url></complete><host-os>{os}</host-os>{arch}</archive>"#, zip.len(), sha1(zip).unwrap());
+    let numbers: String = revision.split('.').zip(["major", "minor", "micro"]).map(|(n, t)| format!("<{t}>{n}</{t}>")).collect();
+    let (here, other) = if cfg!(target_arch = "aarch64") { ("aarch64", "x64") } else { ("x64", "aarch64") };
+    let arch = |a: &str| if path == EMULATOR { format!("<host-arch>{a}</host-arch>") } else { String::new() };
+    let os = if cfg!(target_os = "macos") { "macosx" } else { "linux" };
+    format!(r#"<remotePackage path="{path}"><type-details xsi:type="generic:genericDetailsType"/><revision>{numbers}</revision><display-name>It</display-name><uses-license ref="terms"/><channelRef ref="channel-{channel}"/><archives>{}{}{}</archives></remotePackage>"#,
+        file("windows", &arch(here), "wrong.zip"), if path == EMULATOR { file(os, &arch(other), "wrong.zip") } else { String::new() }, file(os, &arch(here), &format!("{path}-{revision}.zip")))
+}
+
+#[test]
+fn googles_programs_arrive_where_its_tools_expect_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Mac::new("store-tools");
+    let zip = |v: &str| zipped(&format!("emulator-{v}"), &[("emulator/emulator", b"program" as &[u8]), ("emulator/lib/x", v.as_bytes()), ("emulator/source.properties", format!("Pkg.Revision={v}\nPkg.Path=emulator\n").as_bytes())]);
+    let adb = zipped("adb", &[("platform-tools/adb", b"adb"), ("platform-tools/source.properties", b"Pkg.Revision=37.0.3\n")]);
+    m.google.tools(&[program(EMULATOR, "38.0.1", 2, &zip("38.0.1")), program(EMULATOR, "37.3.10", 0, &zip("37.3.10")), program(EMULATOR, "37.3.9", 0, &zip("37.3.10")), program(ADB, "37.0.3", 0, &adb), program("cmdline-tools;latest", "1.0", 0, b"")].concat());
+    m.google.has("emulator-37.3.10.zip", zip("37.3.10"));
+    m.google.has("platform-tools-37.0.3.zip", adb);
+    let s = m.shop();
+    assert_eq!(s.tools.iter().map(|o| (o.path.as_str(), o.revision.as_str())).collect::<Vec<_>>(), [(EMULATOR, "37.3.10"), (ADB, "37.0.3"), (GRAPHICS, "")]);
+    let l = s.licences.iter().find(|l| l.id == GRAPHICS).unwrap();
+    assert!(l.text.contains("The ANGLE Project") && l.text.contains("first line"), "both");
+    // On a Mac with no SDK at all.
+    fs::remove_dir_all(&m.sdk).unwrap();
+    assert!(missing(Some(&m.sdk)).contains(&EMULATOR.to_owned()));
+    let stop = AtomicBool::new(false);
+    for o in &s.tools[..2] { get(&m.sdk, o, &|| None, &stop, &|_| {}).unwrap(); }
+    let main = m.sdk.join("emulator/emulator");
+    assert!(main.metadata().unwrap().permissions().mode() & 0o400 != 0 && m.sdk.join("platform-tools/adb").is_file() && m.tidy());
+    assert_eq!(revision(&m.sdk.join("emulator")).as_deref(), Some("37.3.10"));
+    let raw = fs::read_to_string(m.sdk.join("emulator/package.xml")).unwrap();
+    assert!(raw.contains(r#"localPackage path="emulator""#) && raw.contains("generic:genericDetailsType"));
+    // A newer one takes its place, but not under a running device.
+    let new = zip("37.4.0");
+    m.google.tools(&program(EMULATOR, "37.4.0", 0, &new));
+    m.google.has("emulator-37.4.0.zip", new);
+    fs::remove_dir_all(&m.cache).unwrap();
+    let o = m.shop().tools.remove(0);
+    assert!(why(get(&m.sdk, &o, &|| Some("Pixel".into()), &stop, &|_| {})).contains("Pixel is running"));
+    get(&m.sdk, &o, &|| None, &stop, &|_| {}).unwrap();
+    assert_eq!((fs::read_to_string(m.sdk.join("emulator/lib/x")).unwrap().as_str(), folders(&m.sdk)), ("37.4.0", vec!["emulator".into(), "platform-tools".into(), "system-images".into()]));
+    // What broke off is told by its name.
+    fs::create_dir_all(m.images().join(WAY)).unwrap();
+    fs::write(m.images().join(WAY).join(part_name(&o)), "half").unwrap();
+    assert_eq!(m.held().parts.iter().map(|p| (p.path.as_str(), p.have)).collect::<Vec<_>>(), [(EMULATOR, 4)]);
+    discard(&m.sdk, EMULATOR).unwrap();
+    assert!(m.held().parts.is_empty());
+}
+
+/// Gets Google's emulator and `adb` into `APKSIM_UI_REAL_GET`.
+#[test]
+#[ignore = "loads 440 MB from Google"]
+fn real_tools() {
+    let sdk = PathBuf::from(std::env::var_os("APKSIM_UI_REAL_GET").expect("a folder"));
+    let s = shop(&sdk, &sdk.join("cache"), GOOGLE).unwrap();
+    for o in s.tools.iter().filter(|o| o.path != GRAPHICS) {
+        let begun = Instant::now();
+        get(&sdk, o, &|| None, &AtomicBool::new(false), &|_| {}).unwrap();
+        println!("{} {} after {:?}", o.path, o.revision, begun.elapsed());
+    }
 }
 
 /// Gets a version from Google into `APKSIM_UI_REAL_GET`, a folder for an SDK. `APKSIM_UI_REAL_WHICH` names another

@@ -110,6 +110,9 @@ pub fn tick(s: &mut State) {
     adb::tick(s);
 }
 
+/// Starts the app that came with apksim, there and with nothing set.
+pub fn sample(s: &mut State, apk: PathBuf) { rescue::run(s, apk, vec![], None); }
+
 /// Another simulator is selected, or none.
 pub fn switched(s: &mut State) {
     let m = &mut s.manage;

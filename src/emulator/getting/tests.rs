@@ -4,8 +4,10 @@ use super::*;
 use crate::mock::Mock;
 use crate::tests::tap;
 
-fn own() -> (Runtime<State>, Arc<Mock>) {
-    let mock = Arc::new(Mock::new());
+fn own() -> (Runtime<State>, Arc<Mock>) { on(Mock::new()) }
+
+fn on(mock: Mock) -> (Runtime<State>, Arc<Mock>) {
+    let mock = Arc::new(mock);
     let mut s = State { backend: mock.clone(), sync: true, auto: false, ..State::default() };
     s.refresh_instances();
     manager::look(&mut s);
@@ -98,4 +100,99 @@ fn installed_versions_are_updated_in_their_row() {
 #[test]
 fn the_time_left_is_said_roughly() {
     assert_eq!([left(10, 0), left(100, 100), left(4_200, 100), left(9_000, 100), left(900_000, 100)], [None, Some("5 s left".into()), Some("45 s left".into()), Some("2 min left".into()), Some("3 h left".into())]);
+}
+
+#[test]
+fn the_first_device_brings_all_it_needs() {
+    let (mut rt, mock) = on(Mock::bare());
+    assert!(has(&rt, "no-emulator") && has(&rt, "device-new"));
+    click(&mut rt, "device-new");
+    // The newest with the Play Store, and what it all comes to.
+    assert_eq!(rt.state.android.edit.as_ref().unwrap().now.version, "android-37.2/google_apis_playstore/arm64-v8a");
+    assert!(has(&rt, "android-comes"));
+    assert_eq!(size(&rt.state, "android-37.2/google_apis_playstore/arm64-v8a").as_deref(), Some("2.8 GB"));
+    click(&mut rt, "editor-save");
+    assert!(has(&rt, "licence-text") && sent(&mock).is_empty(), "nothing before the licence");
+    click(&mut rt, "licence-agree");
+    assert_eq!(sent(&mock), ["agree google", "get emulator", "get platform-tools", "get android-37.2/google_apis_playstore/arm64-v8a"]);
+    click(&mut rt, "get-back");
+    assert!(!has(&rt, "no-emulator") && rt.state.android.held.as_ref().unwrap().devices.len() == 1);
+}
+
+#[test]
+fn the_emulator_alone() {
+    let (mut rt, mock) = on(Mock::bare());
+    click(&mut rt, "emulator-get");
+    click(&mut rt, "licence-cancel");
+    assert!(has(&rt, "no-emulator") && sent(&mock).is_empty());
+    click(&mut rt, "emulator-get");
+    click(&mut rt, "licence-agree");
+    assert_eq!(sent(&mock), ["agree google", "get platform-tools", "get emulator"]);
+    assert!(!has(&rt, "no-emulator") && !has(&rt, "licence-text") && has(&rt, "device-new"));
+}
+
+#[test]
+fn two_licences_are_agreed_to_at_once() {
+    let (mut rt, mock) = on(Mock::bare());
+    want(&mut rt.state, "android-35/default/arm64-v8a");
+    settle(&mut rt);
+    assert!(has(&rt, "licence-text") && has(&rt, "licence-text-1") && sent(&mock).is_empty());
+    click(&mut rt, "licence-agree");
+    assert!(!has(&rt, "licence-text"));
+    assert_eq!(sent(&mock), ["agree google", "agree plain", "get emulator", "get platform-tools", "get android-35/default/arm64-v8a"]);
+    let one = "1. A\n\n4.6 B\n\n5. C";
+    assert_eq!(added(one, "1. A\n\n4.6 B\n\n4.7 D\n\n5. C").as_deref(), Some(". It adds clause 4.7 to the one above."));
+    assert!(added(one, one).is_none() && added(one, "1. A\n\n4.7 D").is_none());
+}
+
+#[test]
+fn an_emulator_that_is_too_old_is_updated_with_the_version() {
+    let (mut rt, mock) = own();
+    if let Some(Ok(p)) = &mut rt.state.android.get.shop { p.offers.iter_mut().find(|o| o.path.starts_with("android-33/")).unwrap().lacks = Some("38.0.0".into()); }
+    click(&mut rt, "get-open");
+    click(&mut rt, "get-android-33-google_apis_playstore-arm64-v8a-go");
+    assert_eq!(sent(&mock), ["get emulator", "get android-33/google_apis_playstore/arm64-v8a"]);
+}
+
+#[test]
+fn the_library_comes_only_after_both_licences() {
+    let (mut rt, mock) = own();
+    want(&mut rt.state, GRAPHICS);
+    settle(&mut rt);
+    assert!(has(&rt, "licence-text") && sent(&mock).is_empty());
+    click(&mut rt, "licence-agree");
+    assert_eq!(sent(&mock), ["get graphics"]);
+    assert_eq!(rt.state.android.done.as_deref(), Some("Google’s graphics library is ready."));
+}
+
+#[test]
+fn the_console_and_the_menu_bar_show_what_loads() {
+    let (mut rt, _) = own();
+    let s = &mut rt.state;
+    assert!(sum(s).is_none() && told(s).is_none());
+    let some = s.android.get.shop.as_ref().unwrap().as_ref().unwrap().offers[0].clone();
+    let mut run = |path: &str, name: &str, bytes: u64, seen: Step| {
+        let mut offer = some.clone();
+        (offer.path, offer.name, offer.bytes) = (path.into(), name.into(), bytes);
+        s.android.get.runs.push(Run { offer, way: Arc::new(Way { stop: false.into(), step: Mutex::new(seen) }), seen });
+    };
+    run(EMULATOR, "Google’s Android Emulator", 400_000_000, Step::Unpacking);
+    run("android-37.0/google_apis_playstore/arm64-v8a", "Android 17", 1_600_000_000, Step::Loading { have: 600_000_000, rate: 50_000_000 });
+    let at = sum(s).unwrap();
+    assert_eq!((at.name.as_str(), at.says.as_str()), ("Android 17 and 1 more", "1.0 GB of 2.0 GB · 25 s left"));
+    assert_eq!(told(s).unwrap(), "Getting Android 17 and 1 more · 50%");
+    // One that has arrived still counts, so the bar does not go back.
+    s.android.get.runs.remove(0);
+    s.android.get.arrived = 400_000_000;
+    assert_eq!(told(s).unwrap(), "Getting Android 17 · 50%");
+    assert!(crate::tray::menu(s).iter().any(|i| format!("{i:?}").contains("Getting Android 17")));
+}
+
+#[test]
+fn how_it_ended_is_said_until_it_is_seen() {
+    let (mut rt, _) = own();
+    rt.update(|s, _| { want(s, "android-36.1/google_apis_playstore/arm64-v8a"); s.drain(); });
+    rt.update(|s, _| assert!(told(s).is_some_and(|t| t.ends_with("is ready")), "{:?}", told(s)));
+    rt.update(|s, _| s.android.get.closed());
+    rt.update(|s, _| assert!(told(s).is_none()));
 }

@@ -60,7 +60,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let now = now + ahead;
     detach::seen(s, own, tx.window_visible());
     s.tick(now); // sets the clock, and on the slow timer looks for instances
-    let changed = s.drain();
+    // The console shows what is loading.
+    let (step, busy) = if own.is_none() { emulator::getting::tick(s) } else { (false, false) };
+    if busy && tx.window_visible() { tx.wake_at(now - ahead + 0.5); }
+    let changed = s.drain() || step;
     if let Some(text) = s.virtuals.copied.take() { tx.copy(text); }
     if changed { tray::sync(s); }
     if let Some(port) = own { detach::name(s, port, tx); }
@@ -229,7 +232,17 @@ fn main() {
             ("android-get", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); }),
             ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
             ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
+            // In the console, while the window with the versions is closed.
+            ("loading", |s| { emulated(s, false); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
+            ("loading-alone", |s| { emulated(s, false); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); s.sidebar = false; }),
+            ("loaded", |s| { emulated(s, false); emulator::getting::ended(s, Ok("Android 17 (Google Play) is ready")); }),
+            ("loading-failed", |s| { emulated(s, false); emulator::getting::ended(s, Err("Android 17 (Google Play) did not arrive")); }),
             ("android-new", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); }),
+            // A Mac with nothing of Google's on it, and nothing running.
+            ("first", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; s.auto = false; s.sample = s.backend.sample(); s.misplaced = true; emulator::view::look(s); }),
+            ("android-first", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); }),
+            ("android-first-new", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); s.drain(); emulator::editor::new(s); }),
+            ("android-first-licences", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); s.drain(); emulator::getting::want(s, "android-35/default/arm64-v8a"); }),
             ("android-left", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::manager::ask(s, emulator::disk::What::Left(emulator::left::Left::Emulator("emulator-2".into()))); }),
             ("android-edit", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, true); }),
             ("android-camera", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); emulator::editor::refused(s); }),
@@ -253,6 +266,7 @@ fn main() {
             if std::env::var_os("APKSIM_UI_MOCK").is_some() {
                 s.backend = Arc::new(mock::Mock::new());
             } else {
+                s.misplaced = ctl::misplaced();
                 s.manage.folder = manage::recent::folder(); // read with the first tick, so never for a scene
             }
             s

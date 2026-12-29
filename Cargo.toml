@@ -23,9 +23,10 @@ id = "dev.rune.apksim-ui" # for a release: one of your own
 icon = "packaging/apksim-ui.icns"
 category = "public.app-category.developer-tools"
 copyright = "Apache-2.0"
-min_macos = "13.0"
+min_macos = "15.0" # as apksim, which goes into it
 file_types = ["apk:application/vnd.android.package-archive", "apks:application/octet-stream", "xapk:application/octet-stream", "apkm:application/octet-stream"]
 formats = ["app"]
 
 [package.metadata.rune.bundle.usage]
 NSCameraUsageDescription = "Virtual Android devices that you set to this Mac’s camera see what it sees."
+NSLocalNetworkUsageDescription = "Virtual Android devices use your network the way a phone on your Wi-Fi does."

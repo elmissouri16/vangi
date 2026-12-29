@@ -24,6 +24,8 @@ recorded under "Findings" below, not assumed.
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
 | Android versions and devices, folding sidebar | done |
 | Rooted emulators | planned for later, not started |
+| One app to install, with all it needs | done; final name and signing left for later |
+| A small download, apksim on first start | planned |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -306,6 +308,61 @@ Measured before planning:
 - The installed Android 14 (ATD) takes 8.1 GB, but 87 % of its `system.img` is zeros: about 1.1 GB is real. `tar -xS` leaves such holes out
   (tried with a made-up file: 3 MB instead of 477 MB), `ditto` does not. That the emulator starts from such an image: finding 69.
 - `sdkmanager` 19 runs with the Java inside apksim, but warns that it is too old for the present format.
+
+## One app to install
+
+Asked for on 2026-12-28: one download that works on a Mac with nothing on it. No Homebrew, Terminal, Android Studio, Java, Python or Xcode.
+Signing with an Apple Developer ID comes later.
+
+- [x] A. **apksim is in the app** (`Contents/Resources/apksim`, with its Java and its test app). A newer one the user installed is used instead.
+      The test app doubles as a sample to open when there is no APK at hand.
+- [x] B. **Google's part comes by itself.** Its licence does not let others pass on the emulator and `adb`, so the app loads them from Google, after showing
+      the licence: with the first Android version or device, or alone. An emulator too old for a version is updated with it.
+- [x] C. **Flutter apps.** They draw with a library that apksim takes from Google (4 MB). When it is missing, the app offers to get it, then starts the app again.
+- [x] D. **No dead ends.** Nothing says "install with brew" or "Android Studio has it". Python, which only a Mac with developer tools has, is never asked for.
+- [x] E. **A disk image to give away** (`packaging/make.sh`), with all licences inside, macOS 15 as its least, and signatures of apksim's own programs kept.
+- [x] F. **Tried on a bare Mac**, or as near to one as this Mac comes: an empty home folder, and no access to Homebrew, SDK, developer tools or Python.
+
+Tried on 2026-12-29 through the packed app's own window: sample app; both licences, emulator, `adb` and Android 9 loaded with the window closed; a new Pixel 9
+started to its home screen; a Flutter app that got its library and started by itself. **Not tried:** a second Mac, a downloaded copy with macOS's warning,
+apksim's own sandbox from inside the app (the check needed one of its own, and they do not nest), Relaunch with adb there.
+Open: the final name and an `id` in place of `dev.rune.apksim-ui`, and signing.
+
+83. **Google has two nearly equal SDK licences.** Versions with Google's services are under `android-sdk-arm-dbt-license`, which is
+    `android-sdk-license` plus clause 4.7. One after the other they looked as if "Agree" had not worked, so what is new is now shown and agreed to at once.
+84. **Downloads always went on with the window closed, but nothing said so.** The sidebar, the top of the window without it, and the menu bar's menu show them now,
+    and how they ended.
+85. **apksim looks for ANGLE in `ANDROID_HOME` and in `user.home`/Library/Android/sdk.** Java takes `user.home` from the account, not from `$HOME`. The app now sets
+    `ANDROID_HOME` for apksim to the SDK it uses itself, so an SDK elsewhere works too.
+86. **macOS asks for the local network when a virtual device starts**, in the name of the app that started it. `NSLocalNetworkUsageDescription` says why.
+87. **Rune's bundler refuses symlinks in resources**, and apksim's notarised programs must keep their signatures, so `make.sh` moves apksim in afterwards and signs only the app.
+
+## A small download (planned, not started)
+
+Asked for on 2026-12-29: 341 MB is too much for an app. Measured that day, as each part takes in a strongly compressed download:
+
+| | On the disk | In the download |
+|---|---|---|
+| apksim with its Java | 488 MB | 283 MB |
+| Its test app (sample, and what the startup cache is trained on) | 31 MB | about 31 MB |
+| This app itself | 60 MB (49 without its symbols) | 15 MB |
+
+So only leaving apksim out makes a real difference. Packing its jars anew would take it to 198 MB, but changes its files and needs a server of ours: not now.
+
+- [ ] A. **The app alone, about 15 MB.** `make.sh` leaves apksim out and strips the symbols. The app names one apksim release, with its size and SHA-256.
+- [ ] B. **The first start gets it.** Straight from apksim's own GitHub release (320 MB), by itself, with the line in the sidebar that downloads have now: how
+      far, how long, pause, go on after a lost connection. The empty stage says what is happening. An APK dropped meanwhile starts when it is there.
+      Google's emulators and versions work without waiting. A Mac that has the same apksim or a newer one loads nothing.
+- [ ] C. **Safe to use.** Checked against the SHA-256 before it is unpacked, unpacked beside, and only then put in place, in `~/Library/Application Support`, a folder
+      for each version. A broken or foreign file is never run. No space, no network and GitHub being down each say so, with Try Again.
+- [ ] D. **Updates.** A new version of the app is 15 MB. Only when it names a newer apksim is that loaded, while the old one goes on working; the old one is
+      deleted once nothing runs from it. The Android window's list of what is on the disk gets a line for apksim.
+- [ ] E. **The sample app on demand** (31 MB): loaded by a click on Open a Sample App. To check first: whether the startup cache can be trained without it.
+- [ ] F. **A second file with all in it**, for Macs without a network: today's disk image, `make.sh full`. The app already prefers what is inside it.
+- [ ] G. **Tried again as on an empty Mac**, with the line cut halfway, a full disk and a wrong file.
+
+Costs: the first start needs the network and some 30 seconds to a few minutes, the space on the disk stays as it is, and a release that its author deletes
+would break new installs. Against that: a copy of the pinned file beside our own release, which Apache-2.0 allows.
 
 ## Rooted emulators (planned for later)
 

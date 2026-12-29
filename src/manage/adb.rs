@@ -164,9 +164,15 @@ fn program(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> 
         .map(|d| d.join("adb")).find(|p| p.is_file())
 }
 
+/// Whether there is one on this Mac.
+pub fn here() -> bool { program(|k| std::env::var_os(k)).is_some() }
+
+/// Where that could be mended, a button stands under it.
+const NONE: &str = "Google’s adb is not on this Mac yet.";
+
 /// Starts a server where there is none.
 fn serve(server: u16) -> Result<(), String> {
-    let adb = program(|k| std::env::var_os(k)).ok_or("adb is not installed. Install it with: brew install --cask android-platform-tools")?;
+    let adb = program(|k| std::env::var_os(k)).ok_or(NONE)?;
     // Its server lives on, so it gets none of our pipes.
     Command::new(&adb).args(["-P", &server.to_string(), "start-server"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .status().map(drop).map_err(|e| format!("could not run {}: {e}", adb.display()))
@@ -332,7 +338,10 @@ pub fn view(s: &State, ui: Ui) -> El {
             ]
         }
     };
-    if let Some(e) = &a.error { foot.push(ui.error("adb-error", e.clone())); }
+    if let Some(e) = &a.error {
+        foot.push(ui.error("adb-error", e.clone()));
+        if e == NONE { foot.push(rune::row().child(ui.button("adb-get", "Get It…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| { s.manage.adb.error = None; crate::emulator::getting::ask_for(s, tx, crate::emulator::store::ADB); }))); }
+    }
     ui.section("adb", rows, ui.foot(foot))
 }
 

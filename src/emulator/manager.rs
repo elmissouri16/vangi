@@ -12,6 +12,7 @@ use super::disk::{Device, Held, Version, What};
 use super::editor::{self, Editor};
 use super::getting::{self, Gets};
 use super::left::Left;
+use super::store::EMULATOR;
 use crate::manage::data::human;
 use crate::model::State;
 use crate::ui::{NOTE, SET, TRASH, Ui};
@@ -48,6 +49,7 @@ impl Manager {
 
 /// Opens the window, or brings it forward.
 pub fn open(s: &mut State, tx: &mut Tx) {
+    s.android.get.seen();
     if s.android.window.is_some() { return tx.focus_window(KEY); }
     s.android.window = Some(tx.open_shared_window(window()));
     look(s);
@@ -154,14 +156,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(_) if m.edit.is_some() && !m.get.open => page.children(m.edit.as_ref().map(|e| editor::view(s, e, ui))),
         Some(_) if m.get.open => page.child(getting::view(s, ui)),
         None => page.child(ui.note("android-looking", "Looking…").px(space::S3)),
-        Some(h) => page.child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")).children((!h.left.is_empty()).then(|| left(s, h, ui).key("left"))),
+        Some(h) => page.children(getting::no_emulator(s, ui)).child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")).children((!h.left.is_empty()).then(|| left(s, h, ui).key("left"))),
     };
     let (title, back) = if let Some(e) = m.edit.as_ref().filter(|_| !m.get.open) { (e.of.as_ref().map_or("New Device", |o| o.1.name.as_str()), Some(ui.step("editor-back", "Back", true, editor::close))) } else if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
     let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).gap(space::S2).center_y().window_drag().children(back)
         .child(text(title.to_owned()).font(type_::LABEL).color(ui.t.text_secondary).grow(1.0).shrink().min_w(0.0).truncate());
     let done = m.done.as_ref().map(|d| ui.note("android-done", d.clone()).px(EDGE + space::S3).pb(space::S3));
     col().w_full().h_full().fill(ui.t.bg).child(band)
-        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done).children(m.edit.as_ref().filter(|_| !m.get.open).map(|e| editor::buttons(e, ui))).children(m.get.shows_licence().then(|| getting::licence_buttons(ui)))
+        .child(page.scroll(ScrollSpec { stick_bottom: false }).grow(1.0).shrink().min_h(0.0)).children(done).children(m.edit.as_ref().filter(|_| !m.get.open).map(|e| editor::buttons(e, ui))).children(m.get.shows_licence().then(|| getting::licence_buttons(s, ui)))
 }
 
 fn sum(ui: Ui, key: &str, bytes: impl Iterator<Item = u64>) -> Option<El> {
@@ -188,7 +190,7 @@ fn device(s: &State, h: &Held, d: &Device, ui: Ui) -> El {
     let id = d.id.clone();
     let does = match port {
         Some(p) => Some(ui.button(format!("device-show-{id}"), "Show", |_| {}).on_press(move |s: &mut State, tx: &mut Tx| { s.select(p); crate::tray::console(s, tx); })),
-        None if runs(s, d) || lost => None,
+        None if runs(s, d) || lost || h.lacks.iter().any(|l| l == EMULATOR) => None,
         None => { let id = id.clone(); Some(ui.button(format!("device-start-{id}"), "Start", move |s| super::view::start(s, id.clone()))) }
     };
     let error = if lost { Some(d.needs.iter().find_map(|n| getting::state(s, n)).unwrap_or_else(|| "Its Android version is not on this Mac, so it cannot start.".to_owned())) } else { s.virtuals.starting.get(&d.id).cloned().flatten() };
@@ -202,10 +204,10 @@ fn versions(s: &State, h: &Held, ui: Ui) -> El {
     let mut rows = getting::coming(s, ui);
     rows.extend(h.versions.iter().map(|v| version(s, v, ui)));
     let foot = match &h.sdk {
-        None => { rows.push(ui.note("no-sdk", "There is no Android SDK on this Mac. Android Studio brings one.").px(space::S2).py(10.0)); None }
+        None => { rows.push(ui.note("no-sdk", "There is no home folder for them.").px(space::S2).py(10.0)); None }
         Some(sdk) => {
             if rows.is_empty() { rows.push(ui.note("no-versions", "No Android versions yet.").px(space::S2).py(10.0)); }
-            Some(ui.note("android-where", format!("Shared with Android Studio, in {}", home_short(sdk))))
+            ui.foot(getting::goes_on(s, ui).into_iter().chain([ui.note("android-where", format!("Shared with Android Studio, in {}", home_short(sdk)))]).collect())
         }
     };
     let side = row().gap(space::S1).center_y().children(sum(ui, "versions-size", h.versions.iter().map(|v| v.bytes)))

@@ -16,6 +16,7 @@ use super::recent::Change;
 use crate::emulator::view as emulator;
 use super::{Leaving, Starting, adb, change_recent, not_started};
 use crate::ctl::Backend;
+use crate::emulator::store::GRAPHICS;
 use crate::model::{Instance, Msg, State};
 use crate::ui::Ui;
 
@@ -84,6 +85,8 @@ pub struct Offer {
     google: bool,
     /// Another Android may run it: one of the virtual devices.
     emulator: bool,
+    /// It can start once a library is here.
+    graphics: bool,
     sure: Option<Sure>,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -96,7 +99,7 @@ enum Stop { Blocked(Blocked), Failed(String) }
 
 /// Why a file is not started, and whether that is for apksim alone and not for every Mac.
 #[derive(Debug, PartialEq)]
-struct Blocked { why: String, here: bool }
+struct Blocked { why: String, here: bool, graphics: bool }
 
 /// Starts an APK, once `after`, if any, has quit.
 pub fn run(s: &mut State, apk: PathBuf, args: Vec<String>, after: Option<Instance>) {
@@ -143,7 +146,7 @@ fn go(s: &mut State, mut t: Try, after: Option<Instance>) {
             }
             Err((Stop::Blocked(b), t)) => {
                 not_started(s, &name, b.why);
-                offer(s, Offer { of: t, blocked: true, erase: false, google: false, emulator: b.here, sure: None });
+                offer(s, Offer { of: t, blocked: !b.graphics, erase: false, google: false, emulator: b.here && !b.graphics, graphics: b.graphics, sure: None });
             }
             Err((Stop::Failed(e), _)) => {
                 if let Some(r) = s.manage.recent.iter_mut().find(|r| r.path == apk) { r.missing = !apk.is_file(); }
@@ -159,13 +162,15 @@ fn name(apk: &Path) -> String { apk.file_name().unwrap_or_default().to_string_lo
 
 /// Why this file cannot run here, if apksim is sure enough. It takes well under a second.
 fn blocked(b: &dyn Backend, apk: &str) -> Option<Blocked> {
-    let said: Value = serde_json::from_str(&b.apksim(&["compat", "--json", apk]).ok()?).ok()?;
+    let said: Value = serde_json::from_str(&b.compat(apk).ok()?).ok()?;
     let f = said["findings"].as_array()?.iter().find(|f| f["status"] == "likely blocker" && f["check"] != "pages")?; // for that there is a fix
     if f["check"] == "abi" {
         let has: Vec<&str> = said["abis"].as_array()?.iter().filter_map(Value::as_str).collect();
-        if !has.is_empty() { return Some(Blocked { why: super::launch::other_processor(&has.join(" and ")), here: false }); }
+        if !has.is_empty() { return Some(Blocked { why: super::launch::other_processor(&has.join(" and ")), here: false, graphics: false }); }
     }
-    Some(Blocked { why: f["message"].as_str()?.to_owned(), here: true })
+    let why = f["message"].as_str()?;
+    if why.contains(super::launch::GET_GRAPHICS) { return Some(Blocked { why: super::launch::NO_GRAPHICS.into(), here: true, graphics: true }); }
+    Some(Blocked { why: why.to_owned(), here: true, graphics: false })
 }
 
 /// It has ended in failure, now or long after it came up.
@@ -189,8 +194,8 @@ fn fell(s: &mut State, t: Try, f: Failure) {
     let fresh = t.args.iter().any(|a| a == "--fresh");
     let devices = emulator::places(s);
     let o = Offer { blocked: false, erase: f.crashed && f.soon && t.stored && !fresh && !t.google, google: f.elsewhere && f.soon && !t.google && (google() || devices.is_empty()),
-        emulator: f.soon && (f.elsewhere || f.crashed) && !devices.is_empty(), sure: None, of: t };
-    if o.erase || o.google || o.emulator { offer(s, o); }
+        emulator: f.soon && (f.elsewhere || f.crashed) && !devices.is_empty(), graphics: f.graphics, sure: None, of: t };
+    if o.erase || o.google || o.emulator || o.graphics { offer(s, o); }
 }
 
 fn offer(s: &mut State, o: Offer) {
@@ -295,6 +300,7 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
                 [(dir, name)] => { let dir = dir.clone(); Some(ui.button("rescue-emulator", &format!("Open in {}", emulator::label(name)), move |s| elsewhere(s, dir.clone()))) }
                 _ => Some(ui.menu("rescue-emulator", "Open in", "Open in Emulator…", emulator::choices, |s, id| elsewhere(s, id.into()))),
             }).flatten())
+            .children(o.graphics.then(|| ui.button("rescue-graphics", "Get It…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| crate::emulator::getting::ask_for(s, tx, GRAPHICS))))
             .children(o.blocked.then(|| ui.button("rescue-anyway", "Launch Anyway", |s| take(s, |_| {}))))
             .children(o.erase.then(|| ui.button("rescue-erase", "Erase Data and Retry…", |s| ask(s, Some(Sure::Erase)))))
             .children(o.google.then(|| ui.button("rescue-google", "Try Google’s Simulator…", |s| ask(s, Some(Sure::Google { installed: google() })))))),
@@ -303,8 +309,11 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
 
 /// For the scenes.
 pub fn scene(s: &mut State, blocked: bool) {
-    s.manage.offer = Some(Offer { of: Try::default(), blocked, erase: !blocked, google: !blocked, emulator: true, sure: None });
+    s.manage.offer = Some(Offer { of: Try::default(), blocked, erase: !blocked, google: !blocked, emulator: true, graphics: false, sure: None });
 }
+
+/// The library is here: the app that waited for it starts.
+pub fn drawn(s: &mut State) { if s.manage.offer.as_ref().is_some_and(|o| o.graphics) { take(s, |_| {}); } }
 
 #[cfg(test)]
 mod tests;

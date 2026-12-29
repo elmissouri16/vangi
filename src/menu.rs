@@ -63,6 +63,10 @@ fn items() -> Vec<MenuItem<State>> {
         item("Inspector", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Inspect)),
         item("Debug", "View", "tab-4", "mod+4", |s, _| show(s, Tab::Debug)),
         item("Log", "View", "tab-5", "mod+5", |s, _| show(s, Tab::Log)),
+        item("Licences", "Help", "licences", "", |s, _| match crate::ctl::licences() {
+            Some(dir) => { std::process::Command::new("/usr/bin/open").arg(dir).status().ok(); }
+            None => s.note = Some(Err("Only the packed app has the licences with it.".into())),
+        }),
     ]
 }
 

@@ -20,7 +20,7 @@ pub fn install(app: &App<State>) {
         .menu_on_primary_click(true).accept_file_drops(true);
     let made = Tray::new(spec, move |event| match event {
         // The open menu is brought up to date in place.
-        TrayEvent::MenuOpened => to.update(|s, _| { s.refresh_instances(); sync(s); }),
+        TrayEvent::MenuOpened => to.update(|s, _| { s.refresh_instances(); s.drain(); crate::emulator::getting::tick(s); sync(s); }),
         TrayEvent::Menu(id) => to.update(move |s, tx| act(s, &id, tx)),
         TrayEvent::FilesDropped(files) => to.update(move |s, tx| { s.open_apks(&files); console(s, tx); }),
         _ => {}
@@ -58,6 +58,7 @@ pub fn menu(s: &State) -> Vec<TrayItem> {
         ])
     }).collect();
     if items.is_empty() { items.push(TrayItem::action("", "No Running Simulators").enabled(false)); }
+    if let Some(says) = crate::emulator::getting::told(s) { items.extend([TrayItem::Separator, TrayItem::action("loading", says)]); }
     let recent = s.manage.recent.iter().filter(|r| !r.missing)
         .map(|r| TrayItem::action(format!("launch:{}", r.path.display()), r.path.file_name().unwrap_or_default().to_string_lossy()));
     let mut launch: Vec<TrayItem> = recent.collect();
@@ -88,6 +89,7 @@ fn act(s: &mut State, id: &str, tx: &mut Tx) {
         // What becomes of it is told in the console.
         ("launch", _) => { s.open_apks(&[of.into()]); console(s, tx); }
         ("choose", _) => { console(s, tx); s.choose_apk(true, tx); }
+        ("loading", _) => crate::emulator::manager::open(s, tx),
         ("console", _) => console(s, tx),
         ("quit", _) if of.is_empty() => tx.quit(),
         _ => {}

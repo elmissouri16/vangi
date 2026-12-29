@@ -216,7 +216,7 @@ pub fn replace(s: &State, ui: Ui) -> Option<El> {
 /// The devices that could be started, under the running simulators, and the way to the window with all of them.
 pub fn sidebar(s: &State, ui: Ui) -> Option<El> {
     let idle: Vec<&Virtual> = s.virtuals.list.iter().filter(|v| !s.instances.iter().any(|i| i.emulated && i.dir == v.dir)).collect();
-    if s.virtuals.list.is_empty() && !s.virtuals.sdk { return None; }
+    if !s.virtuals.sdk { return None; }
     let t = ui.t;
     let open = !s.folded.contains(fold::EMULATOR);
     let all = ui.button("android-open", "Manage…", |_| {}).on_press(super::manager::open);
