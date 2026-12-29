@@ -65,6 +65,7 @@ impl Backend for Fleet {
     fn screenshot(&self, i: &Instance) -> Result<Shot, String> { if i.emulated { self.emulators.screenshot(i.port) } else { self.sims.screenshot(i) } }
     fn watch(&self, i: &Instance, feed: &Feed) -> Result<(), String> { if i.emulated { self.emulators.watch(i.port, feed) } else { self.sims.watch(i, feed) } }
     fn trouble(&self, port: u16) -> Option<Trouble> { if self.emulators.has(port) { self.emulators.trouble(port) } else { self.sims.trouble(port) } }
+    fn foreign(&self, port: u16) -> bool { self.emulators.foreign(port) }
     fn front(&self, port: u16) -> Result<Option<App>, String> { self.emulators.front(port) }
     fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
     fn shell(&self, port: u16, line: &str) -> Result<String, String> {
@@ -131,6 +132,7 @@ impl Backend for Fleet {
     fn open(&self, port: u16) -> Result<TcpStream, String> { self.sims.open(port) }
     fn apksim(&self, args: &[&str]) -> Result<String, String> { self.sims.apksim(args) }
     fn spawn(&self, args: &[&str]) -> Result<Child, String> { self.sims.spawn(args) }
+    fn cool(&self) { self.sims.cool(); }
     fn compat(&self, apk: &str) -> Result<String, String> { self.sims.compat(apk) }
     fn wants(&self) -> bool { self.sims.wants() }
     fn tidy(&self) { self.sims.tidy(); }

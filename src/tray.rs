@@ -93,7 +93,7 @@ fn act(s: &mut State, id: &str, tx: &mut Tx) {
         ("loading", _) => crate::emulator::manager::open(s, tx),
         ("console", _) => console(s, tx),
         ("settings", _) => crate::prefs::open(s, tx),
-        ("quit", _) if of.is_empty() => tx.quit(),
+        ("quit", _) if of.is_empty() => tx.request_quit(),
         _ => {}
     }
     sync(s);

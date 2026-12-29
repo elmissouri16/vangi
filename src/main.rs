@@ -23,6 +23,7 @@ mod mock;
 mod model;
 mod prefs;
 mod queue;
+mod quit;
 mod settings;
 mod skin;
 mod token;
@@ -249,6 +250,9 @@ fn main() {
             // What the emulator keeps, with `--window android`: as it is, and one version about to be deleted.
             ("android", |s| { emulated(s, true); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); }),
             ("settings-window", |_| rune::scene_window(prefs::window())),
+            ("quit-ask", |s| { emulated(s, true); quit::scene(s, "ask"); }),
+            ("quit-going", |s| { emulated(s, true); quit::scene(s, "going"); }),
+            ("quit-stayed", |s| { mocked(s); quit::scene(s, "stayed"); }),
             ("android-get", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); }),
             ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
             ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),
@@ -301,7 +305,7 @@ fn main() {
     };
     // Without the console the app goes on: simulators have windows of their own, and there is the menu bar.
     let app = menu::install(rune::App::new(spec).titlebar(rune::Titlebar::new(view::BAND))).keep_running()
-        .on_close(|s, _| { s.virtuals.map.put_away(); detach::console_closed(s) }).on_quit(|s, _| manage::closing(s));
+        .on_close(|s, _| { s.virtuals.map.put_away(); detach::console_closed(s) }).on_quit_request_with_reason(quit::asked).on_quit(|s, _| manage::closing(s));
     tray::install(&app);
     app.run();
 }

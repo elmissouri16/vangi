@@ -1,5 +1,5 @@
-//! Vangi's own settings, in a window of their own as on any Mac: what is not about one phone. For now that is how an AI
-//! assistant gets to use Vangi.
+//! Vangi's own settings, in a window of their own as on any Mac: what is not about one phone. What becomes of
+//! the phones when it quits, and how an AI assistant gets to use Vangi.
 
 use rune::tok::{self, space, type_};
 use rune::{Cx, El, SharedWindowSpec, Tx, WindowHandle, col, row, text};
@@ -11,7 +11,7 @@ use crate::view::BAND;
 
 pub const KEY: &str = "settings";
 const EDGE: f32 = 16.0;
-const SIZE: (f32, f32) = (480.0, 248.0);
+const SIZE: (f32, f32) = (480.0, 344.0);
 
 #[derive(Default)]
 pub struct Prefs {
@@ -35,7 +35,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let ui = Ui { t: tok::theme(dark), dark };
     let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).center_y().window_drag()
         .child(text("Settings").font(type_::LABEL).color(ui.t.text_secondary));
-    col().w_full().h_full().fill(ui.t.bg).child(band).child(col().key(KEY).w_full().px(EDGE).pt(space::S1).pb(EDGE).child(assistants(s, ui, mcp::for_claude(), mcp::for_others())))
+    col().w_full().h_full().fill(ui.t.bg).child(band).child(col().key(KEY).w_full().px(EDGE).pt(space::S1).pb(EDGE).gap(16.0).child(crate::quit::setting(s, ui)).child(assistants(s, ui, mcp::for_claude(), mcp::for_others())))
 }
 
 /// What each assistant is to be told, and where. The setup names the place where Vangi is, so there is none until it has one.

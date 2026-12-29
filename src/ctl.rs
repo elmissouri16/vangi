@@ -59,6 +59,8 @@ pub trait Backend: Send + Sync {
     fn apksim(&self, _args: &[&str]) -> Result<String, String> { Err("no apksim program".into()) }
     /// Starts the `apksim` program and hands it over, its output in pipes: for what takes long.
     fn spawn(&self, _args: &[&str]) -> Result<Child, String> { Err("no apksim program".into()) }
+    /// Lets go of the simulator that apksim keeps warm for the next launch, some 360 MB for up to an hour. Nobody waits for it.
+    fn cool(&self) {}
     /// apksim's state folder.
     fn state(&self) -> Option<PathBuf> { None }
     /// The skins apksim has.
@@ -67,6 +69,8 @@ pub trait Backend: Send + Sync {
     fn skin_picture(&self, _: &SkinInfo) -> Result<Shot, String> { Err("no skins".into()) }
     /// What was wrong the last time the instance on this port was asked something. `None`: it answered.
     fn trouble(&self, _port: u16) -> Option<Trouble> { None }
+    /// Whether another program started this one and keeps control of it.
+    fn foreign(&self, _port: u16) -> bool { false }
     /// The `apksim` program, or why there is none. Quick: a few looks at the disk, until it is found.
     fn program(&self) -> Result<PathBuf, String> { Ok("apksim".into()) }
     /// Whether the instance's process still runs.
@@ -544,6 +548,12 @@ impl Backend for Live {
         let program = self.program()?;
         apart(&mut Command::new(&program)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))
+    }
+
+    fn cool(&self) {
+        // It takes some seconds, in which this app may end: no pipe may break under it.
+        let Ok(program) = self.program() else { return };
+        apart(&mut Command::new(program)).arg("--stop-standbys").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
     }
 
     fn trouble(&self, port: u16) -> Option<Trouble> {

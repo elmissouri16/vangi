@@ -96,6 +96,15 @@ pub fn tick(s: &mut State) {
         Some(last) if now - last > AWAY => look_again(s),
         Some(_) => {}
     }
+    if overdue(s) { redraw(s); }
+    if std::mem::take(&mut s.manage.settle) { shown(s); }
+    rescue::tick(s);
+    adb::tick(s);
+}
+
+/// Gives up on what takes too long to quit, and forgets a `Quit?` that nobody answered. True when there was any.
+pub fn overdue(s: &mut State) -> bool {
+    let now = Instant::now();
     let mut changed = false;
     s.manage.leaving.retain(|_, l| match l {
         Leaving::Asked(at) if now - *at > ARMED => { changed = true; false }
@@ -106,11 +115,11 @@ pub fn tick(s: &mut State) {
         }
         _ => true,
     });
-    if changed { redraw(s); }
-    if std::mem::take(&mut s.manage.settle) { shown(s); }
-    rescue::tick(s);
-    adb::tick(s);
+    changed
 }
+
+/// Whether something was launched that has not shown up yet.
+pub fn coming(s: &State) -> bool { !s.manage.starting.is_empty() || s.virtuals.starting.values().any(Option::is_none) }
 
 /// Another simulator is selected, or none.
 pub fn switched(s: &mut State) {
@@ -212,7 +221,7 @@ pub fn row_note(s: &State, i: &Instance, ui: Ui) -> Option<El> {
 fn restore(s: &mut State) {
     let Some(folder) = s.manage.folder.clone() else { return };
     if s.auto { crate::emulator::getting::first(s); }
-    s.background(move |_| (recent::look(recent::read(&folder)), fold::read(&folder)), |s, (list, folded)| { (s.manage.recent, s.folded) = (list, folded); true });
+    s.background(move |_| (recent::look(recent::read(&folder)), fold::read(&folder), crate::quit::read(&folder)), |s, (list, folded, choice)| { (s.manage.recent, s.folded, s.quit.choice) = (list, folded, choice); true });
 }
 
 /// Looks whether the recent files are still there.

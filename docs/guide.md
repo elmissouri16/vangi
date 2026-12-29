@@ -55,8 +55,12 @@ Two of the same app are numbered, `app.apk (1)` and `(2)`.
 
 **In the menu bar** a small phone lists what is running: show one, give it its own window, or quit it. It also launches a recent APK or
 one you choose, and takes an APK dropped on it. Closing the console leaves the app there, doing next to nothing; **Show the Console** or
-a click in the Dock brings it back, and Cmd+Q quits. The simulators go on either way. If the icon is missing, the menu bar is full: macOS
-hides what does not fit beside the notch, so remove another icon or quit its app.
+a click in the Dock brings it back. If the icon is missing, the menu bar is full: macOS hides what does not fit beside the notch, so
+remove another icon or quit its app.
+
+**Cmd+Q quits Vangi.** While phones run it asks: **Keep Running** leaves them as they are, and they are here again when you open Vangi;
+**Quit All** quits them first and frees their memory. **Don't ask again** remembers the answer, and **Vangi > Settings…** changes it. An
+emulator that another program started is left alone, and shutting down the Mac is never held up by the question.
 
 Pinch on the trackpad for two fingers, or drag with Option held: the second finger mirrors the first through the middle of the screen.
 

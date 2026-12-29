@@ -408,6 +408,8 @@ impl Backend for Mock {
 
     fn spawn(&self, args: &[&str]) -> Result<std::process::Child, String> { crate::debug::mock_spawn(args) }
 
+    fn cool(&self) { self.sent.lock().unwrap().push("cool".into()); }
+
     fn skins(&self) -> Result<Vec<SkinInfo>, String> {
         Ok(SKINS.iter().map(|&(name, title, kind)| SkinInfo { name: name.into(), title: title.into(), kind: kind.into(), file: "frame.png".into() }).collect())
     }

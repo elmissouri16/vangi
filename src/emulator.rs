@@ -285,6 +285,7 @@ impl Emulators {
     fn get(&self, port: u16) -> Option<Arc<Emulator>> { held(&self.known).get(&port).cloned() }
     pub fn has(&self, port: u16) -> bool { held(&self.known).contains_key(&port) }
     pub fn trouble(&self, port: u16) -> Option<Trouble> { held(&self.get(port)?.trouble).clone() }
+    pub fn foreign(&self, port: u16) -> bool { self.get(port).is_some_and(|e| e.of.token.is_empty()) }
 
     fn reach(&self, port: u16) -> Result<Arc<Emulator>, String> { self.get(port).ok_or_else(|| "the emulator has quit".into()) }
 

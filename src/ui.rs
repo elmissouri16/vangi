@@ -78,7 +78,7 @@ impl Ui {
         r.child(text(title.to_owned()).font(type_::TITLE).color(self.t.text).grow(1.0).shrink().truncate()).children(side)
     }
 
-    fn card(self) -> El { col().w_full().padding(space::S1).radius(radius::LG).fill(self.t.card).border(1.0, self.t.card_border) }
+    pub fn card(self) -> El { col().w_full().padding(space::S1).radius(radius::LG).fill(self.t.card).border(1.0, self.t.card_border) }
     pub fn hairline(self) -> El { el().h(1.0).ml(space::S2).mr(space::S2).fill(self.t.separator).a11y_hidden() }
 
     /// A card that takes the height that is left. What is in it scrolls itself.
