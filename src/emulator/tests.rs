@@ -225,6 +225,49 @@ fn the_wheel_is_a_finger_that_lifts_when_it_rests() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_wheels_finger_is_lifted_later_if_that_was_not_heard() {
+    let (seen, deaf) = (Arc::new(Mutex::new(vec![])), Arc::new(AtomicBool::new(false)));
+    let (notes, off) = (seen.clone(), deaf.clone());
+    let port = serve(move |n, path, req| {
+        let entry = |k: &str, v: &str| Out::default().text(1, k).text(2, v);
+        let body = if path == "getStatus" { Out::default().message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340")).message(1, entry("hw.lcd.density", "440"))).0 } else {
+            if off.load(Ordering::Relaxed) { return vec![]; } // it hangs up
+            let t = In::bytes(req, 1);
+            notes.lock().unwrap().push((In::int(t, 3), In::int(t, 2), In::int(t, 4) > 0));
+            vec![]
+        };
+        [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
+    });
+    let (e, dir) = announced("deaf", &format!("grpc.port={port}\ngrpc.token=secret\n"));
+    e.instances();
+    e.command(6554, "wheel 500 1000 -0.5").unwrap();
+    deaf.store(true, Ordering::Relaxed);
+    std::thread::sleep(STILL * 3);
+    deaf.store(false, Ordering::Relaxed);
+    assert_eq!(seen.lock().unwrap().last(), Some(&(2, 911, true)), "it is down still");
+    // Before a real finger comes down, and before the wheel goes on somewhere else.
+    e.command(6554, "touch down 1 2").unwrap();
+    assert_eq!(seen.lock().unwrap()[3..], [(2, 911, false), (0, 2, true)]);
+    e.command(6554, "wheel 500 1000 -0.5").unwrap();
+    deaf.store(true, Ordering::Relaxed);
+    std::thread::sleep(STILL * 3);
+    deaf.store(false, Ordering::Relaxed);
+    seen.lock().unwrap().clear();
+    e.command(6554, "wheel 500 500 -0.5").unwrap();
+    assert_eq!(seen.lock().unwrap()[..2], [(2, 911, false), (2, 500, true)]);
+    // One whose coming down was not heard may be down as well.
+    e.command(6554, "touch down 1 2").unwrap();
+    deaf.store(true, Ordering::Relaxed);
+    assert!(e.command(6554, "wheel 500 700 -0.5").is_err());
+    std::thread::sleep(STILL * 3);
+    deaf.store(false, Ordering::Relaxed);
+    seen.lock().unwrap().clear();
+    e.command(6554, "touch down 1 2").unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(2, 700, false), (0, 2, true)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A service that keeps what it is set to, and notes keys and fingers. An app in it copies `selected` on Control and C.
 #[derive(Default)]
 struct Kept { set: std::collections::HashMap<String, Vec<u8>>, turn: i64, selected: String, seen: Vec<String>, control: bool }

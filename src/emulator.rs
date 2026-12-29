@@ -188,25 +188,27 @@ impl Emulator {
         let turned = self.turned.load(Ordering::Relaxed) % 2 == 1;
         let (h, slop) = (if turned { facts.px.0 } else { facts.px.1 } as i32, SLOP_DP * facts.dpi as f32 / 160.0);
         let mut scroll = held(&self.scroll);
-        // At the edge it starts again from the pointer.
-        if let Some(s) = scroll.as_ref().filter(|s| !(1..h - 1).contains(&(s.at.1 + dy as i32))) {
+        // At the edge it starts again from the pointer, and so it does if it could not be lifted when it had rested.
+        if let Some(s) = scroll.as_ref().filter(|s| s.last.elapsed() >= STILL || !(1..h - 1).contains(&(s.at.1 + dy as i32))) {
             self.fingers(&[(input::WHEEL, s.at)], false)?;
             *scroll = None;
         }
         let fresh = scroll.is_none();
         let from = scroll.as_ref().map_or(at, |s| s.at);
-        if fresh { self.fingers(&[(input::WHEEL, from)], true)?; }
+        if fresh {
+            // Noted before it is known to be down: without an answer it may be, and has to be lifted then.
+            *scroll = Some(Scroll { at: from, last: Instant::now() });
+            let me = self.clone();
+            // One that does not answer now may do so later, with the finger still on its screen.
+            std::thread::spawn(move || while let Ok(false) | Err(Fail::TimedOut) = me.still(false) { std::thread::sleep(STILL / 3); });
+            self.fingers(&[(input::WHEEL, from)], true)?;
+        }
         let dy = if fresh { dy + slop.copysign(dy) } else { dy };
         let to = (from.0, (from.1 as f32 + dy).round().clamp(1.0, h as f32 - 2.0) as i32);
         // The first step out of the slop, then the way: one jump would be lost in it.
         if fresh { self.fingers(&[(input::WHEEL, (from.0, (from.1 as f32 + slop.copysign(dy)).round() as i32))], true)?; }
         self.fingers(&[(input::WHEEL, to)], true)?;
         *scroll = Some(Scroll { at: to, last: Instant::now() });
-        drop(scroll);
-        if fresh {
-            let me = self.clone();
-            std::thread::spawn(move || while let Ok(false) = me.still(false) { std::thread::sleep(STILL / 3); });
-        }
         Ok(())
     }
 
@@ -216,7 +218,12 @@ impl Emulator {
         match scroll.as_ref() {
             None => Ok(true),
             Some(s) if !now && s.last.elapsed() < STILL => Ok(false),
-            Some(s) => { let at = s.at; *scroll = None; self.fingers(&[(input::WHEEL, at)], false)?; Ok(true) }
+            Some(s) => {
+                let lifted = self.fingers(&[(input::WHEEL, s.at)], false);
+                // Not heard, it is there still.
+                if !matches!(lifted, Err(Fail::TimedOut | Fail::Gone(_))) { *scroll = None; }
+                lifted.map(|()| true)
+            }
         }
     }
 }
