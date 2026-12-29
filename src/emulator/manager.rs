@@ -156,7 +156,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(_) if m.edit.is_some() && !m.get.open => page.children(m.edit.as_ref().map(|e| editor::view(s, e, ui))),
         Some(_) if m.get.open => page.child(getting::view(s, ui)),
         None => page.child(ui.note("android-looking", "Looking…").px(space::S3)),
-        Some(h) => page.children(getting::no_emulator(s, ui)).child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")).children((!h.left.is_empty()).then(|| left(s, h, ui).key("left"))),
+        Some(h) => { let (own, busy) = getting::own(s, h, ui); let (above, below) = if busy { (Some(own), None) } else { (None, Some(own)) }; page.children(above).children(getting::no_emulator(s, ui)).child(devices(s, h, ui).key("devices")).child(versions(s, h, ui).key("versions")).children((!h.left.is_empty()).then(|| left(s, h, ui).key("left"))).children(below) }
     };
     let (title, back) = if let Some(e) = m.edit.as_ref().filter(|_| !m.get.open) { (e.of.as_ref().map_or("New Device", |o| o.1.name.as_str()), Some(ui.step("editor-back", "Back", true, editor::close))) } else if m.get.open { ("Get an Android Version", Some(ui.step("get-back", "Back", true, |s| getting::page(s, false)))) } else { ("Android Versions and Devices", None) };
     let band = row().key("band").w_full().h(BAND).pl(cx.chrome_insets().leading.max(2.0) + 12.0).pr(12.0).gap(space::S2).center_y().window_drag().children(back)
@@ -207,7 +207,7 @@ fn versions(s: &State, h: &Held, ui: Ui) -> El {
         None => { rows.push(ui.note("no-sdk", "There is no home folder for them.").px(space::S2).py(10.0)); None }
         Some(sdk) => {
             if rows.is_empty() { rows.push(ui.note("no-versions", "No Android versions yet.").px(space::S2).py(10.0)); }
-            ui.foot(getting::goes_on(s, ui).into_iter().chain([ui.note("android-where", format!("Shared with Android Studio, in {}", home_short(sdk)))]).collect())
+            ui.foot(getting::goes_on(s, ui, false).into_iter().chain([ui.note("android-where", format!("Shared with Android Studio, in {}", home_short(sdk)))]).collect())
         }
     };
     let side = row().gap(space::S1).center_y().children(sum(ui, "versions-size", h.versions.iter().map(|v| v.bytes)))

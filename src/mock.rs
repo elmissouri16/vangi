@@ -1,7 +1,7 @@
 //! A stand-in for apksim: two canned instances that accept the same commands, keep the device
 //! settings they are given, and draw a small "Trips" screen from them. It lets the UI be driven
 //! and snapshotted headlessly on a machine with no simulator. It is not used unless a scene or
-//! `APKSIM_UI_MOCK=1` asks for it.
+//! `VANGI_MOCK=1` asks for it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, without: Mutex<bool>, cut: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -54,6 +54,9 @@ impl Mock {
         m
     }
 
+    /// The same without apksim, and with nothing running.
+    pub fn without() -> Self { let m = Mock::bare(); *m.without.lock().unwrap() = true; *m.gone.lock().unwrap() = vec![7400, 7401, 7402]; m }
+
     pub fn new() -> Self {
         Mock {
             dev: Mutex::default(),
@@ -67,12 +70,17 @@ impl Mock {
             got: Mutex::default(),
             agreed: Mutex::default(),
             bare: Mutex::default(),
+            without: Mutex::default(),
+            cut: Mutex::default(),
             breaks: Mutex::default(),
             made: Mutex::default(),
             fresh: Mutex::default(),
             camera: Mutex::new(Access::NotAsked),
         }
     }
+
+    /// The first go at apksim breaks off.
+    pub fn cut(&self) { *self.cut.lock().unwrap() = true; }
 
     /// What macOS says to the camera, or once it has asked would.
     pub fn eye(&self, a: Access) { *self.camera.lock().unwrap() = a; }
@@ -166,7 +174,8 @@ impl Backend for Mock {
 
     fn sdk(&self) -> Option<PathBuf> { Some("/sdk".into()) }
 
-    fn sample(&self) -> Option<PathBuf> { Some("/sample/testapp.apk".into()) }
+    fn program(&self) -> Result<PathBuf, String> { if self.wants() { Err(crate::ctl::MISSING.into()) } else { Ok("apksim".into()) } }
+    fn wants(&self) -> bool { *self.without.lock().unwrap() && !self.got.lock().unwrap().iter().any(|o| o.path == store::APKSIM) }
 
     fn held(&self) -> Held {
         let got: Vec<String> = self.got.lock().unwrap().iter().map(|o| o.path.clone()).collect();
@@ -176,7 +185,7 @@ impl Backend for Mock {
         let deleted = self.deleted.lock().unwrap();
         let needs = |id: &str| if id == "tests" { ("android-34/aosp_atd/arm64-v8a", "Android 14", 2_140) } else { ("android-36/google_apis_playstore/arm64-v8a", "Android 16", 6_480) };
         Held {
-            sdk: self.sdk(), lacks,
+            sdk: self.sdk(), lacks, apksim: (!self.wants()).then(|| store::own::Here { release: store::own::offer().revision.clone(), from: "Loaded by this app", bytes: 488_000_000 }),
             versions: [version("android-36/google_apis_playstore/arm64-v8a", "Android 16", "36", "Google Play", 9_300), version("android-34/aosp_atd/arm64-v8a", "Android 14", "34", "For tests", 8_100),
                 version("android-30/google_apis/arm64-v8a", "Android 11", "30", "Google APIs", 3_020)].into_iter().filter(|v| !deleted.contains(&v.path))
                 .chain(self.got.lock().unwrap().iter().filter(|o| !o.tool()).map(|o| Version { revision: Some(o.revision.clone()), ..version(&o.path, &o.name, &o.api, &o.kind, o.bytes / 500_000) })).collect(),
@@ -232,11 +241,11 @@ impl Backend for Mock {
         Ok(Shop { tools, offers, licences: [("plain", true), ("google", *self.bare.lock().unwrap()), (store::GRAPHICS, true)].into_iter().filter(|l| l.1 && !self.agreed.lock().unwrap().iter().any(|a| a == l.0)).map(|l| Licence { id: l.0.into(), text: if l.0 == "plain" { format!("{text}\n\n9.9 And this.") } else { text.clone() } }).collect() })
     }
     fn agree(&self, l: &Licence) -> Result<(), String> { self.sent.lock().unwrap().push(format!("agree {}", l.id)); self.agreed.lock().unwrap().push(l.id.clone()); Ok(()) }
-    /// The first go at Android 5 breaks off.
+    /// The first go at Android 5 breaks off, and that at apksim when it is to.
     fn get(&self, o: &Offer, _: &AtomicBool, step: &dyn Fn(Getting)) -> Result<(), Ended> {
         self.sent.lock().unwrap().push(format!("get {}", o.path));
         step(Getting::Loading { have: o.bytes / 3, rate: 40_000_000 });
-        if o.api == "21" && self.breaks.lock().unwrap().take().is_none() { *self.breaks.lock().unwrap() = Some(o.clone()); return Err(Some("The download broke off: no network. What has arrived is kept.".into())); }
+        if (o.api == "21" || o.path == store::APKSIM && *self.cut.lock().unwrap()) && self.breaks.lock().unwrap().take().is_none() { *self.breaks.lock().unwrap() = Some(o.clone()); return Err(Some("The download broke off: no network. What has arrived is kept.".into())); }
         self.deleted.lock().unwrap().push(o.path.clone());
         self.got.lock().unwrap().push(o.clone());
         Ok(())
@@ -251,7 +260,7 @@ impl Backend for Mock {
         if id != "pixel_9" { return Err("Running multiple emulators with the same AVD is an experimental feature".into()); }
         self.emulator(false);
         let mac = self.setup(id).is_some_and(|s| s.0.sees());
-        Ok((mac && self.camera(true) != Access::Yes).then_some("macOS does not let apksim UI use the camera."))
+        Ok((mac && self.camera(true) != Access::Yes).then_some("macOS does not let Vangi use the camera."))
     }
 
     fn open_app(&self, dir: &Path, apk: &Path, replace: Option<&str>, _: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Refusal> {

@@ -240,7 +240,7 @@ fn png_screenshots_decode_to_rgba() {
 }
 
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("apksim-ui-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("vangi-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -374,13 +374,13 @@ fn a_real_ui_tree_parses_and_every_row_has_a_useful_label() {
     assert!(cb.detail == "on" || cb.detail == "off", "toggle state is shown: {:?}", cb.detail);
 }
 
-/// Phase 0 against a real apksim: `APKSIM_UI_REAL_APK=/path/app.apk cargo test -- --ignored --test-threads=1 real_apksim`
+/// Phase 0 against a real apksim: `VANGI_REAL_APK=/path/app.apk cargo test -- --ignored --test-threads=1 real_apksim`
 /// (one at a time: each test finds "the new instance" by what appeared after its own launch).
 /// Launches its own instance through `Live::launch`, drives it, and quits it.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_launch_discover_screenshot_tree_command_quit() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -689,9 +689,9 @@ fn after_input_the_screen_is_followed_for_a_while_then_left_alone() {
 /// Phase 1 against a real apksim, through the same `State` methods the screen's handlers call:
 /// a swipe and the wheel move the real list, a key is accepted, and picking selects the real node.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_swipe_wheel_key_and_pick() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1011,9 +1011,9 @@ fn process_death_says_what_it_rebuilt_on_the_simulator_it_was_done_to() {
 /// The new controls against a real instance of apksim's test app, whose PermissionsActivity asks for
 /// the camera and then the microphone.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_network_permissions_and_process_death() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1267,9 +1267,9 @@ fn questions_go_out_together_and_a_refusal_among_them_spoils_only_itself() {
 
 /// Skins, zones and memory warnings on a real instance: the skin's picture must fit the frames.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_skins_time_zone_and_memory() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1421,9 +1421,9 @@ fn typing_a_custom_size_and_enter_sets_it_and_a_bad_one_is_explained_and_not_sen
 /// Every device in the list on a real instance: it becomes what the menu says, frames of its size
 /// arrive, and the largest custom display let through does not hurt it.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_every_device() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1638,9 +1638,9 @@ fn a_refused_stream_falls_back_to_screenshots_says_so_once_and_is_tried_again() 
 
 /// The settings a real instance reports, after changes this window did not make.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_settings_follow_changes_made_elsewhere() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1693,9 +1693,9 @@ fn real_apksim_settings_follow_changes_made_elsewhere() {
 /// Frames from a real instance through shared surfaces: they arrive at the instance's own rate with
 /// no screenshot taken, every buffer goes back (or the feed would stall after four), and stopping is prompt.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_apksim_streams_frames() {
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let live = Live::new();
     let before: Vec<u16> = live.instances().iter().map(|i| i.port).collect();
     live.launch(&apk).expect("apksim starts");
@@ -1744,7 +1744,7 @@ fn real_apksim_streams_frames() {
     if let Err(e) = result { std::panic::resume_unwind(e); }
 }
 
-/// A real instance of the APK in `APKSIM_UI_REAL_APK`, for the ignored tests; it quits when dropped. Runs
+/// A real instance of the APK in `VANGI_REAL_APK`, for the ignored tests; it quits when dropped. Runs
 /// at the same time are told apart by their APK's file name, so give each its own copy.
 pub(crate) struct Real { pub live: Arc<Live>, pub inst: Instance }
 
@@ -1752,7 +1752,7 @@ impl Real {
     pub fn launch() -> Real { Self::launch_with(&[]) }
 
     pub fn launch_with(more: &[&str]) -> Real {
-        let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+        let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
         let live = Arc::new(Live::new());
         let before: Vec<u32> = live.instances().iter().map(|i| i.pid).collect();
         let args: Vec<String> = ["--control", "auto"].iter().chain(more).map(|a| a.to_string()).chain([apk.clone()]).collect();

@@ -237,7 +237,7 @@ fn a_launch_that_fails_is_seen_with_the_sidebar_closed() {
 /// Two simulators streaming at once: both keep their rate, a choice between them costs no stream, and one that
 /// is put away is let go of while the other goes on.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_beside_two_at_once() {
     use crate::model::Picture;
     use std::time::{Duration, Instant};

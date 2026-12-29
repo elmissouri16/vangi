@@ -186,13 +186,13 @@ fn googles_downloads_only_when_they_have_stopped() {
 #[test]
 fn what_this_app_did_not_finish() {
     let m = Mac::new("left-broken");
-    let way = m.images().join(".apksim-ui-get");
+    let way = m.images().join(".vangi-get");
     fs::create_dir_all(way.join("new/data")).unwrap();
     fs::write(way.join("new/system.img"), vec![1; 9_000]).unwrap();
     fs::write(way.join("android-30+default+arm64-v8a+900+x.part"), "part").unwrap();
     let mut gone = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     gone.wait().unwrap();
-    let going = |pid: u32| { let d = m.home.join(format!(".apksim-ui-deleting-{pid}-x.avd")); fs::create_dir_all(&d).unwrap(); fs::write(d.join("x"), "x").unwrap(); d };
+    let going = |pid: u32| { let d = m.home.join(format!(".vangi-deleting-{pid}-x.avd")); fs::create_dir_all(&d).unwrap(); fs::write(d.join("x"), "x").unwrap(); d };
     let (dead, alive) = (going(gone.id()), going(std::process::id()));
     // Someone is unpacking: only the deletion is left over.
     let lock = fs::File::create(way.join("lock")).unwrap();

@@ -57,7 +57,7 @@ impl Shared {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         // At most 31 characters on a Mac.
-        let name = std::ffi::CString::new(format!("/apksim-ui-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))?;
+        let name = std::ffi::CString::new(format!("/vangi-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))?;
         let (create, excl) = if cfg!(target_os = "macos") { (0x200, 0x800) } else { (0o100, 0o200) };
         // SAFETY: a NUL-terminated name; with O_CREAT the mode is read, as an int.
         let fd = unsafe { shm_open(name.as_ptr(), 2 | create | excl, 0o600i32) }; // O_RDWR
@@ -105,28 +105,28 @@ impl Drop for Shared {
 #[cfg(target_os = "macos")]
 mod camera {
     unsafe extern "C" {
-        pub safe fn apksim_ui_camera_status() -> i32;
-        pub safe fn apksim_ui_camera_can_ask() -> i32;
-        pub safe fn apksim_ui_camera_ask();
-        pub fn apksim_ui_camera_own(out: *mut std::ffi::c_char, len: usize) -> i32;
+        pub safe fn vangi_camera_status() -> i32;
+        pub safe fn vangi_camera_can_ask() -> i32;
+        pub safe fn vangi_camera_ask();
+        pub fn vangi_camera_own(out: *mut std::ffi::c_char, len: usize) -> i32;
     }
 }
 
 /// What macOS says to this app using the camera. 0: not asked yet, 3: allowed, others: refused.
 #[cfg(target_os = "macos")]
-pub fn camera_status() -> i32 { camera::apksim_ui_camera_status() }
+pub fn camera_status() -> i32 { camera::vangi_camera_status() }
 /// Whether this process may ask at all.
 #[cfg(target_os = "macos")]
-pub fn camera_can_ask() -> bool { camera::apksim_ui_camera_can_ask() != 0 }
+pub fn camera_can_ask() -> bool { camera::vangi_camera_can_ask() != 0 }
 /// Asks the user, and waits for the answer.
 #[cfg(target_os = "macos")]
-pub fn camera_ask() { camera::apksim_ui_camera_ask() }
+pub fn camera_ask() { camera::vangi_camera_ask() }
 /// The unique ID of the camera built into this Mac.
 #[cfg(target_os = "macos")]
 pub fn camera_own() -> Option<String> {
     let mut id = [0u8; 256];
     // SAFETY: the buffer is valid for its length, and is filled with a NUL-terminated string when this answers yes.
-    (unsafe { camera::apksim_ui_camera_own(id.as_mut_ptr().cast(), id.len()) } != 0).then_some(())?;
+    (unsafe { camera::vangi_camera_own(id.as_mut_ptr().cast(), id.len()) } != 0).then_some(())?;
     Some(std::ffi::CStr::from_bytes_until_nul(&id).ok()?.to_str().ok()?.to_owned())
 }
 
@@ -289,12 +289,12 @@ mod mac {
         Ok(buffer.on_release(move || { if let Some(c) = client.upgrade() { c.release(seq) } }))
     }
 
-    /// `APKSIM_UI_STATS=1`: a line a second on stderr while frames come.
+    /// `VANGI_STATS=1`: a line a second on stderr while frames come.
     struct Stats { port: u16, since: Instant, frames: u32, lag_us: i64, draws: u64, dropped: i64 }
 
     impl Stats {
         fn from_env(port: u16) -> Option<Stats> {
-            std::env::var_os("APKSIM_UI_STATS")?;
+            std::env::var_os("VANGI_STATS")?;
             Some(Stats { port, since: Instant::now(), frames: 0, lag_us: 0, draws: 0, dropped: 0 })
         }
         fn frame(&mut self, f: &Frame, s: &NativeSurface) {

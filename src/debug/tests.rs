@@ -462,11 +462,11 @@ fn real_debug_events_failures_recordings_log_and_crash() {
     }
 }
 
-/// With `APKSIM_UI_REAL_TESTS=TEST.apk` and that one's app in `APKSIM_UI_REAL_APP`: no simulator is needed.
+/// With `VANGI_REAL_TESTS=TEST.apk` and that one's app in `VANGI_REAL_APP`: no simulator is needed.
 #[test]
 #[ignore = "needs a real apksim"]
 fn real_debug_instrumented_tests_run_stop_and_explain() {
-    let (Ok(tests), Ok(app)) = (std::env::var("APKSIM_UI_REAL_TESTS"), std::env::var("APKSIM_UI_REAL_APP")) else { return println!("skipped: no test APK given") };
+    let (Ok(tests), Ok(app)) = (std::env::var("VANGI_REAL_TESTS"), std::env::var("VANGI_REAL_APP")) else { return println!("skipped: no test APK given") };
     let dir = crate::tests::scratch("a3-tests");
     std::fs::write(dir.join("launch.info"), format!("apk={app}\ndevice=phone\n")).unwrap();
     let mut s = State { backend: Arc::new(crate::ctl::Live::new()), auto: false, ..State::default() };

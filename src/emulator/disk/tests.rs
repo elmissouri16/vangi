@@ -180,7 +180,7 @@ fn what_a_crash_left_half_deleted_goes_the_next_time() {
     m.version(A14);
     let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     child.wait().unwrap();
-    let (old, own, not_ours) = (m.images().join(format!("{GOING}{}-x", child.id())), m.images().join(format!("{GOING}{}-y", std::process::id())), m.images().join(".apksim-ui-deleting-notes"));
+    let (old, own, not_ours) = (m.images().join(format!("{GOING}{}-x", child.id())), m.images().join(format!("{GOING}{}-y", std::process::id())), m.images().join(".vangi-deleting-notes"));
     for d in [&old, &own, &not_ours] { fs::create_dir_all(d.join("part")).unwrap(); }
     assert_eq!(m.paths(), [A14], "they never look like versions");
     m.delete(&version(A14, &[]), &[]).unwrap();

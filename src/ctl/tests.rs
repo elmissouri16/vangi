@@ -295,7 +295,11 @@ fn the_newer_apksim_is_used() {
     for (installed, used) in [(None, &own), (Some(&old), &own), (Some(&link), &own), (Some(&same), &same), (Some(&new), &new), (Some(&built), &built)] {
         assert_eq!(newer(Some(own.clone()), installed.cloned()).as_ref(), Some(used), "{installed:?}");
     }
-    assert_eq!((newer(None, Some(old.clone())), newer(None, None)), (Some(old), None));
+    assert_eq!((newer(None, Some(old.clone())), newer(None, None)), (Some(old.clone()), None));
+    // Only a release that is older than the one this app was made for is to be replaced.
+    let live = |p: &std::path::Path| { let l = Live::at(home.clone()); *l.program.lock().unwrap() = Some(p.to_owned()); l };
+    let run = |p: &std::path::Path| std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for (p, wants) in [(&old, true), (&same, own::offer().revision != "0.109.0"), (&built, false)] { run(p); assert_eq!(live(p).wants(), wants, "{p:?}"); }
 }
 
 #[test]

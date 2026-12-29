@@ -64,11 +64,11 @@ fn screenshots_are_dated_and_never_overwrite() {
 
 /// Behind a control token: found, given, streamed with, and the screen saved.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_shipping_token_stream_and_screenshot() {
     use crate::ctl::{Backend, Live};
     use std::io::{BufRead, BufReader, Write};
-    let apk = std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK");
+    let apk = std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK");
     let dir = scratch("real-token");
     let file = dir.join("token");
     std::fs::write(&file, format!("test-{}-0123456789abcdef\n", std::process::id())).unwrap();

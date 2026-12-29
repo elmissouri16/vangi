@@ -1,5 +1,5 @@
 [package]
-name = "apksim-ui"
+name = "vangi"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -18,9 +18,9 @@ cc = "1"
 
 # `rune bundle`: see packaging/README.md
 [package.metadata.rune.bundle]
-name = "apksim UI"
-id = "dev.rune.apksim-ui" # for a release: one of your own
-icon = "packaging/apksim-ui.icns"
+name = "Vangi"
+id = "app.vangi" # for a release: one of your own
+icon = "packaging/vangi.icns"
 category = "public.app-category.developer-tools"
 copyright = "Apache-2.0"
 min_macos = "15.0" # as apksim, which goes into it

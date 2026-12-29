@@ -142,7 +142,7 @@ fn phone(seen: Arc<Mutex<Vec<(u64, u64, bool)>>>) -> u16 {
 
 /// Not at a port that a real one could have: what goes through adb must reach nobody.
 fn announced(name: &str, more: &str) -> (Emulators, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("apksim-ui-emus-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vangi-emus-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("pid_{}.ini", std::process::id())), format!("port.serial=6554\nport.adb=6555\navd.name=Pixel 9\navd.dir=/avd/p.avd\n{more}")).unwrap();
     // One that has gone without taking its file along.
@@ -529,9 +529,9 @@ fn quitting_one_closes_its_window_and_offers_the_device_again() {
 
 // ── against a running emulator ─────────────────────────────────────────────
 
-/// The one named in `APKSIM_UI_REAL_AVD`, and never another: someone may be using that.
+/// The one named in `VANGI_REAL_AVD`, and never another: someone may be using that.
 fn real() -> (Emulators, u16) {
-    let name = std::env::var("APKSIM_UI_REAL_AVD").expect("set APKSIM_UI_REAL_AVD to the name of a virtual device to test with");
+    let name = std::env::var("VANGI_REAL_AVD").expect("set VANGI_REAL_AVD to the name of a virtual device to test with");
     let e = Emulators::default();
     let port = e.instances().iter().find(|i| i.apk == name).expect("start it with -grpc-use-token first").port;
     let end = Instant::now() + Duration::from_secs(60);
@@ -617,13 +617,13 @@ fn real_emulator_slow_wheel_is_no_tap() {
     assert_ne!(before.1, after.1, "it did not scroll");
 }
 
-/// `APKSIM_UI_REAL_APK` is an app that runs; `APKSIM_UI_REAL_OTHER_KEY` the same one signed with another key.
+/// `VANGI_REAL_APK` is an app that runs; `VANGI_REAL_OTHER_KEY` the same one signed with another key.
 #[test]
 #[ignore = "needs a running Android Emulator"]
 fn real_emulator_opens_apps() {
     use apps::Step;
     let var = |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("set {k}")));
-    let (apk, other) = (var("APKSIM_UI_REAL_APK"), var("APKSIM_UI_REAL_OTHER_KEY"));
+    let (apk, other) = (var("VANGI_REAL_APK"), var("VANGI_REAL_OTHER_KEY"));
     let (e, port) = real();
     let adb = crate::manage::adb::server();
     crate::manage::adb::reach(adb, port).unwrap();
@@ -647,7 +647,7 @@ fn real_emulator_opens_apps() {
     assert!(first.contains(&package), "{first}");
     open(&other, Some(&package)).unwrap();
     // Not an app at all.
-    let text = std::env::temp_dir().join(format!("apksim-ui-not-{}.apk", std::process::id()));
+    let text = std::env::temp_dir().join(format!("vangi-not-{}.apk", std::process::id()));
     std::fs::write(&text, "hello").unwrap();
     let r = open(&text, None).unwrap_err();
     assert!(r.why.starts_with("this file is not an Android app") && r.replace.is_none(), "{r:?}");
@@ -656,12 +656,12 @@ fn real_emulator_opens_apps() {
     assert!(e.look(port).is_some());
 }
 
-/// `APKSIM_UI_REAL_PARTS` is a folder with one app as `parts.apks`, `parts.xapk` with a data file of 3 MB, `parts.apkm` and
+/// `VANGI_REAL_PARTS` is a folder with one app as `parts.apks`, `parts.xapk` with a data file of 3 MB, `parts.apkm` and
 /// `universal.apks`, without its main part as `half.apkm`, signed with another key as `other-key.apks`, and for another processor as `arm7.apkm`. The app shows what it was installed from.
 #[test]
 #[ignore = "needs a running Android Emulator"]
 fn real_emulator_opens_apps_in_parts() {
-    let dir = PathBuf::from(std::env::var("APKSIM_UI_REAL_PARTS").expect("set APKSIM_UI_REAL_PARTS"));
+    let dir = PathBuf::from(std::env::var("VANGI_REAL_PARTS").expect("set VANGI_REAL_PARTS"));
     let (_, port) = real();
     let adb = crate::manage::adb::server();
     crate::manage::adb::reach(adb, port).unwrap();
@@ -797,7 +797,7 @@ fn real_emulator_turns_copies_and_is_set() {
 }
 
 /// Types into the search field of Android's settings, as the window does. A device
-/// without a keyboard (`APKSIM_UI_REAL_KEYS=no`) must not get any of it: that is what the editor says of the switch.
+/// without a keyboard (`VANGI_REAL_KEYS=no`) must not get any of it: that is what the editor says of the switch.
 #[test]
 #[ignore = "needs a running Android Emulator"]
 fn real_emulator_types() {
@@ -811,5 +811,5 @@ fn real_emulator_types() {
     e.command(port, "type Hello").unwrap();
     std::thread::sleep(Duration::from_millis(1500));
     let x = sh("uiautomator dump /sdcard/u.xml >/dev/null; cat /sdcard/u.xml");
-    assert_eq!(x.contains("Hello"), std::env::var("APKSIM_UI_REAL_KEYS").as_deref() != Ok("no"), "{x}");
+    assert_eq!(x.contains("Hello"), std::env::var("VANGI_REAL_KEYS").as_deref() != Ok("no"), "{x}");
 }

@@ -103,7 +103,7 @@ fn both_fingers_go_down_in_the_smallest_box_that_holds_them_and_stay_on_the_scre
 
 /// The test app's Settings tab has a box that says how far it was zoomed.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_shipping_pinches_zoom() {
     let real = Real::launch();
     let port = real.inst.port;

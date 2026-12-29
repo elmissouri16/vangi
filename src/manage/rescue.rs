@@ -16,7 +16,8 @@ use super::recent::Change;
 use crate::emulator::view as emulator;
 use super::{Leaving, Starting, adb, change_recent, not_started};
 use crate::ctl::Backend;
-use crate::emulator::store::GRAPHICS;
+use crate::emulator::getting;
+use crate::emulator::store::{APKSIM, GRAPHICS};
 use crate::model::{Instance, Msg, State};
 use crate::ui::Ui;
 
@@ -111,6 +112,12 @@ pub fn run(s: &mut State, apk: PathBuf, args: Vec<String>, after: Option<Instanc
 fn go(s: &mut State, mut t: Try, after: Option<Instance>) {
     s.manage.offer = None;
     let Some(path) = t.apk.to_str().map(str::to_owned) else { s.note = Some(Err("apksim cannot take this file's name".into())); return };
+    if after.is_none() && s.backend.program().is_err() && s.backend.wants() {
+        s.manage.waits.retain(|w| w.apk != t.apk);
+        s.manage.waits.push(t);
+        s.note = Some(Ok("It starts as soon as apksim is here.".into()));
+        return getting::want(s, APKSIM);
+    }
     s.note = Some(Ok(match (&t.first, t.fixes.last()) {
         (Some(_), Some(Fix::Skip(l))) => format!("lib{l}.so crashed. Starting the app again without it…"),
         (Some(_), Some(f)) => format!("It did not start. Trying again {}…", f.how()),
@@ -300,7 +307,7 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
                 [(dir, name)] => { let dir = dir.clone(); Some(ui.button("rescue-emulator", &format!("Open in {}", emulator::label(name)), move |s| elsewhere(s, dir.clone()))) }
                 _ => Some(ui.menu("rescue-emulator", "Open in", "Open in Emulator…", emulator::choices, |s, id| elsewhere(s, id.into()))),
             }).flatten())
-            .children(o.graphics.then(|| ui.button("rescue-graphics", "Get It…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| crate::emulator::getting::ask_for(s, tx, GRAPHICS))))
+            .children(o.graphics.then(|| ui.button("rescue-graphics", "Get It…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| getting::ask_for(s, tx, GRAPHICS))))
             .children(o.blocked.then(|| ui.button("rescue-anyway", "Launch Anyway", |s| take(s, |_| {}))))
             .children(o.erase.then(|| ui.button("rescue-erase", "Erase Data and Retry…", |s| ask(s, Some(Sure::Erase)))))
             .children(o.google.then(|| ui.button("rescue-google", "Try Google’s Simulator…", |s| ask(s, Some(Sure::Google { installed: google() })))))),
@@ -311,6 +318,12 @@ pub fn view(s: &State, ui: Ui) -> Option<El> {
 pub fn scene(s: &mut State, blocked: bool) {
     s.manage.offer = Some(Offer { of: Try::default(), blocked, erase: !blocked, google: !blocked, emulator: true, graphics: false, sure: None });
 }
+
+/// Those that wait for apksim, by name.
+pub fn waiting(s: &State) -> Vec<String> { s.manage.waits.iter().map(|t| name(&t.apk)).collect() }
+
+/// apksim is here: they start.
+pub fn begin(s: &mut State) { for t in std::mem::take(&mut s.manage.waits) { go(s, t, None); } }
 
 /// The library is here: the app that waited for it starts.
 pub fn drawn(s: &mut State) { if s.manage.offer.as_ref().is_some_and(|o| o.graphics) { take(s, |_| {}); } }

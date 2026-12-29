@@ -106,7 +106,7 @@ impl Conn {
         (self.got, self.ended, self.taken.1) = (vec![], None, 0);
         let mut head = vec![];
         for (k, v) in [(":method", "POST"), (":scheme", "http"), (":path", &format!("{SERVICE}{method}")), (":authority", "localhost"),
-            ("te", "trailers"), ("content-type", "application/grpc"), ("user-agent", "apksim-ui"), ("authorization", &format!("Bearer {}", self.token))] {
+            ("te", "trailers"), ("content-type", "application/grpc"), ("user-agent", "vangi"), ("authorization", &format!("Bearer {}", self.token))] {
             if k == "authorization" && self.token.is_empty() { continue; }
             // A literal that nobody on the way may keep.
             head.push(0x10);

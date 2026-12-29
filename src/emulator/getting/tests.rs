@@ -196,3 +196,91 @@ fn how_it_ended_is_said_until_it_is_seen() {
     rt.update(|s, _| s.android.get.closed());
     rt.update(|s, _| assert!(told(s).is_none()));
 }
+
+/// The console of a Mac without apksim.
+fn console(cut: bool) -> (Runtime<State>, Arc<Mock>) {
+    let mock = Mock::without();
+    if cut { mock.cut(); }
+    let mock = Arc::new(mock);
+    let mut s = State { backend: mock.clone(), sync: true, auto: false, ..State::default() };
+    s.refresh_instances();
+    let mut rt = Runtime::new(s, crate::view::view, (1160.0, 720.0), Env { system_dark: true, scale: 1.0 });
+    settle(&mut rt);
+    (rt, mock)
+}
+
+fn started(mock: &Mock) -> Vec<String> { mock.sent().into_iter().filter(|c| c.starts_with("apksim ")).collect() }
+
+#[test]
+fn apksim_comes_by_itself_with_no_licence_and_nothing_of_googles() {
+    let (mut rt, mock) = console(false);
+    assert!(has(&rt, "own-stage") && has(&rt, "empty-choose"));
+    rt.update(|s, _| first(s));
+    settle(&mut rt);
+    assert_eq!(sent(&mock), ["get apksim"]);
+    assert!(!has(&rt, "own-stage") && has(&rt, "empty-choose") && rt.state.no_program.is_none());
+    assert!(!has(&rt, "loading"), "the stage has told it");
+    // Not again with the next start.
+    rt.update(|s, _| first(s));
+    assert_eq!(sent(&mock).len(), 1);
+}
+
+#[test]
+fn an_app_waits_for_apksim_and_starts() {
+    let (mut rt, mock) = console(true);
+    // Opened from the Finder before anything else has happened.
+    rt.update(|s, _| s.open_apks(&["/apks/one.apk".into()]));
+    settle(&mut rt);
+    assert!(started(&mock).is_empty() && has(&rt, "own-failed") && has(&rt, "own-again"));
+    assert_eq!(crate::manage::rescue::waiting(&rt.state), ["one.apk"]);
+    assert!(matches!(&rt.state.note, Some(Ok(n)) if n == "It starts as soon as apksim is here."), "{:?}", rt.state.note);
+    // Closing the other window forgets what went wrong there, but not this.
+    rt.update(|s, _| s.android.get.closed());
+    settle(&mut rt);
+    assert!(has(&rt, "own-failed"));
+    click(&mut rt, "own-again");
+    assert_eq!(sent(&mock), ["get apksim", "get apksim"]);
+    assert_eq!(started(&mock), ["apksim --control auto --adb auto /apks/one.apk"]);
+    assert!(crate::manage::rescue::waiting(&rt.state).is_empty() && !has(&rt, "own-stage"));
+}
+
+#[test]
+fn several_wait_each_once() {
+    let (mut rt, mock) = console(true);
+    for a in ["/apks/one.apk", "/apks/two.apk"] { rt.update(|s, _| { s.apk = Some(a.into()); s.android.get.failed.clear(); s.manage.options.dark = Some(true); }); }
+    rt.update(|s, _| first(s));
+    settle(&mut rt);
+    assert!(has(&rt, "own-failed"));
+    // It is on its way for the whole time that these are opened.
+    rt.update(|s, _| own_scene(s, Own::Loads));
+    for a in ["/apks/one.apk", "/apks/two.apk", "/apks/one.apk"] { rt.update(|s, _| { s.apk = Some(a.into()); s.launch(); }); }
+    settle(&mut rt);
+    assert_eq!(crate::manage::rescue::waiting(&rt.state), ["two.apk", "one.apk"]);
+    assert_eq!(sent(&mock), ["get apksim"]);
+    assert!(has(&rt, "own-pause") && !has(&rt, "own-failed") && !has(&rt, "loading"), "it is said in one place");
+    // As if installed by other means: the next look finds it.
+    rt.update(|s, _| { s.android.get.runs.clear(); s.backend.get(store::own::offer(), &AtomicBool::new(false), &|_| {}).unwrap(); s.refresh_instances(); });
+    settle(&mut rt);
+    // With what was chosen for each.
+    assert_eq!(started(&mock), ["apksim --control auto --appearance dark --adb auto /apks/two.apk", "apksim --control auto --appearance dark --adb auto /apks/one.apk"]);
+}
+
+#[test]
+fn the_window_has_apksim_too() {
+    let (mut rt, mock) = on(Mock::without());
+    assert!(has(&rt, "own-get") && !has(&rt, "own-from"));
+    rt.update(|s, _| own_scene(s, Own::Paused));
+    settle(&mut rt);
+    assert!(has(&rt, "own-on") && !has(&rt, "coming-apksim"), "it is no Android version");
+    click(&mut rt, "own-discard");
+    assert_eq!(sent(&mock), ["discard apksim"]);
+    click(&mut rt, "own-get");
+    assert_eq!(sent(&mock), ["discard apksim", "get apksim"]);
+    assert!(has(&rt, "own-from") && has(&rt, "own-size") && !has(&rt, "own-get"));
+    // An old one is used while the new one comes; and that is told in the sidebar.
+    rt.update(|s, _| { s.no_program = None; own_scene(s, Own::Loads); });
+    settle(&mut rt);
+    assert!(has(&rt, "own-from") && has(&rt, "own-pause"));
+    assert_eq!(told(&rt.state).as_deref(), Some("Getting apksim · 36%"));
+    assert!(!alone(&rt.state));
+}

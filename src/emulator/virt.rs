@@ -52,7 +52,7 @@ pub fn version(platform: &str) -> (String, String) {
 }
 
 /// In the `config.ini` of a device that got its name here: it is one even when it is the same as the id.
-pub const NAMED: &str = "apksim-ui.named";
+pub const NAMED: &str = "vangi.named";
 
 /// What to call a device, and whether someone named it. Android Studio asks for a name; `avdmanager` only for an id.
 pub fn title(id: &str, config: &str) -> (String, bool) {
@@ -87,7 +87,7 @@ fn sdk_of(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 }
 
 /// Where the lists of Google's versions are kept.
-pub fn cache() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("HOME")?).join(if cfg!(target_os = "macos") { "Library/Caches/apksim-ui/android" } else { ".cache/apksim-ui/android" })) }
+pub fn cache() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("HOME")?).join(if cfg!(target_os = "macos") { "Library/Caches/vangi/android" } else { ".cache/vangi/android" })) }
 
 fn sdks(var: &impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = PathBuf> {
     let home = var("HOME").map(|h| PathBuf::from(h).join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
@@ -111,7 +111,7 @@ pub fn start(id: &str, more: &[String], failed: Box<dyn FnOnce(String) + Send>) 
     use std::os::unix::process::CommandExt;
     let (program, sdk) = program(|k| std::env::var_os(k)).ok_or("Google’s Android Emulator is not on this Mac yet. Get it under Manage….")?;
     // What it says goes into a file: a pipe would break when this app quits, and end the emulator.
-    let said = std::env::temp_dir().join(format!("apksim-ui-emulator-{}-{id}.log", std::process::id()));
+    let said = std::env::temp_dir().join(format!("vangi-emulator-{}-{id}.log", std::process::id()));
     let file = std::fs::File::create(&said).map_err(|e| format!("{}: {e}", said.display()))?;
     // Without a window it would draw on the processor: a third of the frames, for seven times the work.
     let mut child = Command::new(&program).args(["-avd", id, "-no-window", "-no-boot-anim", "-no-metrics", "-grpc-use-token", "-gpu", "host"]).args(more)
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn devices_are_read_from_their_files() {
-        let home = std::env::temp_dir().join(format!("apksim-ui-avd-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("vangi-avd-{}", std::process::id()));
         for (id, config) in [("Pixel_9", "avd.ini.displayname = Pixel 9 (work)\n"), ("a_tablet", "avd.ini.displayname=a_tablet\ntarget=android-34\ntag.id = google_atd\n"), ("b", "target = android-36.1\n"), ("c", "target=android-36\n"), ("d", "")] {
             std::fs::create_dir_all(home.join(format!("{id}.avd"))).unwrap();
             std::fs::write(home.join(format!("{id}.avd/config.ini")), config).unwrap();

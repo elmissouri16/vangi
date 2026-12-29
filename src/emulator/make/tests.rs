@@ -156,7 +156,7 @@ fn lengths_are_read_as_they_are_written() {
 }
 
 /// Makes a device, starts it, changes it, erases it and deletes it. `ANDROID_HOME` is an SDK with the version
-/// `APKSIM_UI_REAL_WHICH`, `ANDROID_AVD_HOME` a folder for this alone.
+/// `VANGI_REAL_WHICH`, `ANDROID_AVD_HOME` a folder for this alone.
 #[test]
 #[ignore = "starts Google's emulator four times"]
 fn real_make() {
@@ -164,7 +164,7 @@ fn real_make() {
     use crate::ctl::Backend;
     use std::time::{Duration, Instant};
     let h = PathBuf::from(std::env::var_os("ANDROID_AVD_HOME").expect("set ANDROID_AVD_HOME: the user's own devices are not for this"));
-    let which = std::env::var("APKSIM_UI_REAL_WHICH").expect("set APKSIM_UI_REAL_WHICH");
+    let which = std::env::var("VANGI_REAL_WHICH").expect("set VANGI_REAL_WHICH");
     let (f, adb, e) = (Fleet::new(), crate::manage::adb::server(), Emulators::default());
     let name = format!("Real {}", which.split('/').next().unwrap());
     let set = Setup { name: name.clone(), sound: false, ram: 5120, ..Setup::new(which.clone()) };
@@ -230,7 +230,7 @@ fn real_start_without_the_camera() {
     let h = PathBuf::from(std::env::var_os("ANDROID_AVD_HOME").expect("a folder"));
     assert!(super::super::camera::access(false) != super::super::camera::Access::Yes, "this one may use it");
     let f = crate::emulator::fleet::Fleet::new();
-    let set = Setup { name: "Camera Test".into(), sound: false, front: Eye::Mac, back: Eye::Mac, ..Setup::new(std::env::var("APKSIM_UI_REAL_WHICH").expect("set APKSIM_UI_REAL_WHICH")) };
+    let set = Setup { name: "Camera Test".into(), sound: false, front: Eye::Mac, back: Eye::Mac, ..Setup::new(std::env::var("VANGI_REAL_WHICH").expect("set VANGI_REAL_WHICH")) };
     let id = f.make(&set).unwrap();
     let why = f.start_virtual(&id, Box::new(|why| println!("ended: {why}"))).unwrap();
     println!("{why:?}");

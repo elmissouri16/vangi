@@ -77,6 +77,8 @@ pub struct Manage {
     /// What can be done about the last failure.
     offer: Option<rescue::Offer>,
     trials: Vec<rescue::Trial>,
+    /// To be started as soon as apksim is on this Mac.
+    waits: Vec<rescue::Try>,
     pub adb: adb::Adb,
     seen: Option<Instant>,
     /// Read the stored data once more with the next tick.
@@ -109,9 +111,6 @@ pub fn tick(s: &mut State) {
     rescue::tick(s);
     adb::tick(s);
 }
-
-/// Starts the app that came with apksim, there and with nothing set.
-pub fn sample(s: &mut State, apk: PathBuf) { rescue::run(s, apk, vec![], None); }
 
 /// Another simulator is selected, or none.
 pub fn switched(s: &mut State) {
@@ -212,6 +211,7 @@ pub fn row_note(s: &State, i: &Instance, ui: Ui) -> Option<El> {
 
 fn restore(s: &mut State) {
     let Some(folder) = s.manage.folder.clone() else { return };
+    if s.auto { crate::emulator::getting::first(s); }
     s.background(move |_| (recent::look(recent::read(&folder)), fold::read(&folder)), |s, (list, folded)| { (s.manage.recent, s.folded) = (list, folded); true });
 }
 

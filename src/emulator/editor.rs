@@ -216,8 +216,8 @@ fn cameras(s: &State, n: &Setup, ui: Ui) -> Vec<El> {
     let now = |s: &State, f: fn(&Setup) -> Eye| s.android.edit.as_ref().map(|e| f(&e.now));
     // What is wrong stands once, below the first that has it.
     let wrong = |mac: bool| match s.android.camera.filter(|_| mac)? {
-        Access::No => Some(ui.error("cameras-refused", "macOS does not let apksim UI use the camera")),
-        Access::CannotAsk => Some(ui.error("cameras-finder", "Open apksim UI from Finder or the Dock: only then can it ask for the camera")),
+        Access::No => Some(ui.error("cameras-refused", "macOS does not let Vangi use the camera")),
+        Access::CannotAsk => Some(ui.error("cameras-finder", "Open Vangi from Finder or the Dock: only then can it ask for the camera")),
         _ => None,
     };
     let refused = s.android.camera == Some(Access::No);

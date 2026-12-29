@@ -342,7 +342,7 @@ fn speed(cells: usize) {
 
 /// Names, counts, details and picking on apksim's own inspection screen, driven through the window's view.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_inspect_names_counts_and_details() {
     let real = Real::launch();
     let port = real.inst.port;

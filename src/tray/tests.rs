@@ -21,7 +21,7 @@ fn it_lists_what_runs_what_was_launched_and_the_way_out() {
     let (mut rt, mock) = app();
     rt.state.manage.recent = vec![Recent { path: "/a/One.apk".into(), missing: false }, Recent { path: "/a/Gone.apk".into(), missing: true }];
     for line in ["> ComposeApp-debug.apk", "show:7400|Show", "own:7400|In Its Own Window|false", "> flutter-gallery.apk", "launch:/a/One.apk|One.apk", "choose|Choose an APK…",
-        "console|Show the Console", "quit|Quit apksim UI"] { assert!(has(&rt, line), "{line} in {:#?}", said(&menu(&rt.state))); }
+        "console|Show the Console", "quit|Quit Vangi"] { assert!(has(&rt, line), "{line} in {:#?}", said(&menu(&rt.state))); }
     assert!(!said(&menu(&rt.state)).iter().any(|l| l.contains("Gone.apk")), "a file that is gone cannot be launched");
     for p in [7400, 7401, 7402] { let _ = crate::ctl::Backend::command(&*mock, p, "quit"); }
     rt.state.refresh_instances();

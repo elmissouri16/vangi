@@ -149,7 +149,7 @@ fn remains(sdk: Option<&Path>, home: Option<&Path>) -> (Vec<PathBuf>, Vec<fs::Fi
 fn broken(sdk: Option<&Path>, home: Option<&Path>) -> Option<Rest> {
     let (all, _locks) = remains(sdk, home);
     (!all.is_empty()).then(|| Rest { what: Left::Broken, name: "What Broke Off".into(), it: "what broke off".into(), bytes: all.iter().map(|d| size(d)).sum(),
-        is: "apksim UI was ended while it was unpacking or deleting this".into(),
+        is: "Vangi was ended while it was unpacking or deleting this".into(),
         sure: "This deletes what is left of it. None of it can be used any more. A download that has stopped is kept.".into() })
 }
 

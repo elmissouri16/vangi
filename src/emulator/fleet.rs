@@ -12,7 +12,7 @@ use super::camera::{self, Access};
 use super::disk::{self, Held, What};
 use super::logcat::App;
 use super::make::{self, Setup};
-use super::store::{self, Ended, Licence, Offer, Shop};
+use super::store::{self, own, Ended, Licence, Offer, Shop};
 use super::virt::{self, Virtual};
 use crate::ctl::{Backend, Live, Trouble};
 use crate::feed::Feed;
@@ -65,7 +65,12 @@ impl Backend for Fleet {
     fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
     fn virtuals(&self) -> Vec<Virtual> { virt::list() }
     fn sdk(&self) -> Option<PathBuf> { virt::sdk() }
-    fn held(&self) -> Held { let sdk = virt::sdk(); Held { lacks: store::missing(sdk.as_deref()), ..disk::read(sdk.as_deref(), virt::home().as_deref()) } }
+    fn held(&self) -> Held {
+        let (sdk, own) = (virt::sdk(), own::dir());
+        let mut h = Held { lacks: store::missing(sdk.as_deref()), apksim: self.program().ok().and_then(|p| own::here(own.as_deref(), &p)), ..disk::read(sdk.as_deref(), virt::home().as_deref()) };
+        h.parts.extend(own.iter().flat_map(|d| store::parts(d)));
+        h
+    }
     fn delete(&self, what: &What) -> Result<u64, String> {
         let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect();
         disk::delete(virt::sdk().as_deref(), virt::home().as_deref(), what, &open)
@@ -80,11 +85,17 @@ impl Backend for Fleet {
             step(store::Step::Loading { have: 0, rate: 0 });
             return self.apksim(&["gles", "install", "--accept-licence"]).map(drop).map_err(Some);
         }
+        if o.path == store::APKSIM {
+            let got = own::get(&own::dir().ok_or_else(|| Some(NO_HOME.to_owned()))?, o, stop, step);
+            self.sims.again();
+            if got.is_ok() { self.tidy(); }
+            return got;
+        }
         let sdk = virt::sdk().ok_or_else(|| Some(NO_SDK.to_owned()))?;
         let busy = || { let open: Vec<PathBuf> = self.emulators.instances().into_iter().map(|i| i.dir).collect(); disk::busy(&sdk, virt::home().as_deref(), &o.path, &open) };
         store::get(&sdk, o, &busy, stop, step)
     }
-    fn discard(&self, path: &str) -> Result<(), String> { store::discard(&virt::sdk().ok_or(NO_SDK)?, path) }
+    fn discard(&self, path: &str) -> Result<(), String> { store::discard(&if path == store::APKSIM { own::dir().ok_or(NO_HOME)? } else { virt::sdk().ok_or(NO_SDK)?.join("system-images") }, path) }
     fn setup(&self, id: &str) -> Option<(Setup, bool)> { make::read(&virt::home()?, virt::sdk().as_deref(), id) }
     fn make(&self, s: &Setup) -> Result<String, String> { make::make(&virt::home().ok_or(NO_HOME)?, s) }
     fn change(&self, id: &str, old: &Setup, new: &Setup) -> Result<(), String> { make::change(&virt::home().ok_or(NO_HOME)?, virt::sdk().as_deref(), id, old, new) }
@@ -111,7 +122,8 @@ impl Backend for Fleet {
     fn apksim(&self, args: &[&str]) -> Result<String, String> { self.sims.apksim(args) }
     fn spawn(&self, args: &[&str]) -> Result<Child, String> { self.sims.spawn(args) }
     fn compat(&self, apk: &str) -> Result<String, String> { self.sims.compat(apk) }
-    fn sample(&self) -> Option<PathBuf> { self.sims.sample() }
+    fn wants(&self) -> bool { self.sims.wants() }
+    fn tidy(&self) { self.sims.tidy(); }
     fn state(&self) -> Option<PathBuf> { self.sims.state() }
     fn skins(&self) -> Result<Vec<SkinInfo>, String> { self.sims.skins() }
     fn skin_picture(&self, s: &SkinInfo) -> Result<Shot, String> { self.sims.skin_picture(s) }

@@ -12,8 +12,8 @@ pub struct Recent { pub path: PathBuf, pub missing: bool }
 
 pub enum Change { Add(PathBuf), Remove(PathBuf) }
 
-/// `~/Library/Application Support/apksim-ui`. Only the real window asks: tests give a folder of their own, or none.
-pub fn folder() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/apksim-ui")) }
+/// `~/Library/Application Support/Vangi`. Only the real window asks: tests give a folder of their own, or none.
+pub fn folder() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Vangi")) }
 
 pub fn apply(list: &mut Vec<PathBuf>, change: &Change) {
     let (Change::Add(p) | Change::Remove(p)) = change;

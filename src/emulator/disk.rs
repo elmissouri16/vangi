@@ -44,7 +44,7 @@ pub struct Device {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Held { pub sdk: Option<PathBuf>, /** Google's programs that are not on this Mac, as `Offer::path`. */ pub lacks: Vec<String>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part>, pub left: Vec<Rest> }
+pub struct Held { pub sdk: Option<PathBuf>, /** Google's programs that are not on this Mac, as `Offer::path`. */ pub lacks: Vec<String>, /** The one in use. */ pub apksim: Option<store::own::Here>, pub versions: Vec<Version>, pub devices: Vec<Device>, pub parts: Vec<Part>, pub left: Vec<Rest> }
 
 /// What to delete. A version that devices need goes only with them: those the user was told of.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,7 +98,7 @@ pub fn read(sdk: Option<&Path>, home: Option<&Path>) -> Held {
     let versions = sdk.map(|s| versions(&s.join("system-images"))).unwrap_or_default();
     let devices = home.map(|h| devices(h, sdk)).unwrap_or_default();
     let parts = sdk.map(|s| store::parts(&s.join("system-images"))).unwrap_or_default();
-    Held { sdk: sdk.map(Path::to_owned), lacks: vec![], versions, devices, parts, left: left::read(sdk, home) }
+    Held { sdk: sdk.map(Path::to_owned), lacks: vec![], apksim: None, versions, devices, parts, left: left::read(sdk, home) }
 }
 
 fn versions(images: &Path) -> Vec<Version> {
@@ -150,7 +150,7 @@ pub(super) fn running(dir: &Path) -> bool {
 // ── deleting ───────────────────────────────────────────────────────────────
 
 /// What is being deleted is first renamed to this, with the process that does it: half of it never looks like a whole.
-const GOING: &str = ".apksim-ui-deleting-";
+const GOING: &str = ".vangi-deleting-";
 
 /// Deletes it and gives the bytes that are free again. `open`: the folders of the devices known to run.
 pub fn delete(sdk: Option<&Path>, home: Option<&Path>, what: &What, open: &[PathBuf]) -> Result<u64, String> {

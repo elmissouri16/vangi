@@ -1,4 +1,4 @@
-# apksim-ui plan
+# Vangi plan
 
 A native Rune console for [apksim](https://github.com/aglose/apksim). It talks to running instances over
 the `--control` channel (one line out, one line back, `127.0.0.1:PORT`).
@@ -24,8 +24,8 @@ recorded under "Findings" below, not assumed.
 | Apps in several files | done: `.apks`, `.xapk`, `.apkm`, in apksim and the emulator |
 | Android versions and devices, folding sidebar | done |
 | Rooted emulators | planned for later, not started |
-| One app to install, with all it needs | done; final name and signing left for later |
-| A small download, apksim on first start | planned |
+| One app to install, with all it needs | done; signing left for later |
+| A small download, apksim on first start | done |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -49,7 +49,7 @@ and whether the picture still flickers.
 - [x] Launcher: spawns an instance that is discoverable ~2 s later; see Findings 3.
 - [x] Cost: `shot` ≈ 50 ms, `ui tree` ≈ 10 ms (182 nodes, 29 KB) per call, so a 1 s poll is cheap.
 - [x] Learned things are tests. `cargo test` covers the fixture; the opt-in end-to-end test
-      `APKSIM_UI_REAL_APK=/path/app.apk cargo test -- --ignored --test-threads=1 real_apksim` launches, drives and quits real instances.
+      `VANGI_REAL_APK=/path/app.apk cargo test -- --ignored --test-threads=1 real_apksim` launches, drives and quits real instances.
 - [ ] Not observed: whether the real window still flickers on the 1 s timer. Stale-frame blanking on switch and
       per-poll texture re-upload are fixed; this needs eyes on a real window.
 
@@ -94,7 +94,7 @@ Findings from this phase:
     Measured in a real window with the console covered: 60 drawn a second while scrolling, no frames asked for while it is covered.
     With several simulators on the stage (`src/beside.rs`) each has a stream of its own, which ends when it is taken off the
     stage or the console is hidden; of those not selected only `info` is read, once a second. Measured with two scrolling at once: 84 frames a second each.
-12. `APKSIM_UI_STATS=1` prints frames in, frames drawn, delay and drops each second.
+12. `VANGI_STATS=1` prints frames in, frames drawn, delay and drops each second.
 13. Rune's native dialogs need its `native-file-dialog` feature (off by default). Headless tests answer the dialog
     themselves, so they pass without it: check dialogs in a real window.
 14. A release build ignores `--snap` and the other headless flags and opens a window: render scenes with a debug build.
@@ -180,7 +180,7 @@ Findings from this phase:
 - [x] `rune bundle` metadata and icon: `packaging/README.md`. The app was built and inspected, not opened.
 - [x] Menu bar item (`src/tray.rs`). Closing the console keeps the app and the simulators' own windows; with none of those left it gives up
       control, holds no stream and only looks for instances once a second. Its menu's commands were run in a real app, not clicked.
-- [ ] Signing and notarising: needs an Apple Developer ID and a bundle id of its own (`dev.rune.apksim-ui` is a placeholder).
+- [ ] Signing and notarising: needs an Apple Developer ID and a bundle id of its own (`app.vangi` for now).
 
 38. `touch` ignores extra words, and bare `pinch` answers with a Java exception.
 43. macOS hides menu bar items that do not fit beside the notch, newest first, and tells the app nothing.
@@ -265,7 +265,7 @@ user's own versions and devices are only ever read by checks.
 
 64. A running emulator has its process in `hardware-qemu.ini.lock` in the device's folder, also when it does not announce itself.
 65. Sizes are what the blocks on the disk take: 8.7 GB for the installed version. Reading them all takes 16 ms.
-66. Deleting renames first (`.apksim-ui-deleting-PID-…`), so that half of a version never looks like one; the next deletion clears up after a crash.
+66. Deleting renames first (`.vangi-deleting-PID-…`), so that half of a version never looks like one; the next deletion clears up after a crash.
 
 67. The hash of a licence in `SDK/licenses` is of its text with the blanks at the edges of lines gone and each paragraph on one line.
 68. Finished versions are those with no `codename`, no `_ps16k` in their tag and `base-extension` not `false`: 67 of the 112 for arm64. Some are
@@ -274,7 +274,7 @@ user's own versions and devices are only ever read by checks.
     file of 16 MB, all in one of 32 MB. The Android 14 for tests takes 1.2 GB where `sdkmanager` made 8.3 GB of it.
 70. Measured: Android 5, 211 MB, there after 29 s and 0.5 GB on the disk; Android 14 for tests, 599 MB, after 52 s. `sdkmanager --list_installed`
     knows both. Killed with -9 in the middle, `curl` ends too (it writes to this app, not to the file) and the next try goes on.
-71. All that is on its way is in `system-images/.apksim-ui-get`, with a lock, so two copies of this app take turns.
+71. All that is on its way is in `system-images/.vangi-get`, with a lock, so two copies of this app take turns.
 
 72. The emulator (37.3.10) raises what a device is set to. Memory: 1 GB up to Android 7, 1.5 GB for 8 and 9, 2 GB for 10 to 13, 2.5 GB
     for 14 to 16, 4 GB from 17 on. Storage: 6 GB from Android 7 on. The menus start there and say so.
@@ -326,7 +326,7 @@ Signing with an Apple Developer ID comes later.
 Tried on 2026-12-29 through the packed app's own window: sample app; both licences, emulator, `adb` and Android 9 loaded with the window closed; a new Pixel 9
 started to its home screen; a Flutter app that got its library and started by itself. **Not tried:** a second Mac, a downloaded copy with macOS's warning,
 apksim's own sandbox from inside the app (the check needed one of its own, and they do not nest), Relaunch with adb there.
-Open: the final name and an `id` in place of `dev.rune.apksim-ui`, and signing.
+Open: signing. The name is Vangi since 2026-12-29 (before: apksim UI), with the `id` `app.vangi`; the project's folder is still `apksim-ui`.
 
 83. **Google has two nearly equal SDK licences.** Versions with Google's services are under `android-sdk-arm-dbt-license`, which is
     `android-sdk-license` plus clause 4.7. One after the other they looked as if "Agree" had not worked, so what is new is now shown and agreed to at once.
@@ -337,32 +337,36 @@ Open: the final name and an `id` in place of `dev.rune.apksim-ui`, and signing.
 86. **macOS asks for the local network when a virtual device starts**, in the name of the app that started it. `NSLocalNetworkUsageDescription` says why.
 87. **Rune's bundler refuses symlinks in resources**, and apksim's notarised programs must keep their signatures, so `make.sh` moves apksim in afterwards and signs only the app.
 
-## A small download (planned, not started)
+## A small download
 
 Asked for on 2026-12-29: 341 MB is too much for an app. Measured that day, as each part takes in a strongly compressed download:
 
 | | On the disk | In the download |
 |---|---|---|
 | apksim with its Java | 488 MB | 283 MB |
-| Its test app (sample, and what the startup cache is trained on) | 31 MB | about 31 MB |
+| Its test app | 31 MB | about 31 MB |
 | This app itself | 60 MB (49 without its symbols) | 15 MB |
 
 So only leaving apksim out makes a real difference. Packing its jars anew would take it to 198 MB, but changes its files and needs a server of ours: not now.
 
-- [ ] A. **The app alone, about 15 MB.** `make.sh` leaves apksim out and strips the symbols. The app names one apksim release, with its size and SHA-256.
-- [ ] B. **The first start gets it.** Straight from apksim's own GitHub release (320 MB), by itself, with the line in the sidebar that downloads have now: how
-      far, how long, pause, go on after a lost connection. The empty stage says what is happening. An APK dropped meanwhile starts when it is there.
-      Google's emulators and versions work without waiting. A Mac that has the same apksim or a newer one loads nothing.
-- [ ] C. **Safe to use.** Checked against the SHA-256 before it is unpacked, unpacked beside, and only then put in place, in `~/Library/Application Support`, a folder
-      for each version. A broken or foreign file is never run. No space, no network and GitHub being down each say so, with Try Again.
-- [ ] D. **Updates.** A new version of the app is 15 MB. Only when it names a newer apksim is that loaded, while the old one goes on working; the old one is
-      deleted once nothing runs from it. The Android window's list of what is on the disk gets a line for apksim.
-- [ ] E. **The sample app on demand** (31 MB): loaded by a click on Open a Sample App. To check first: whether the startup cache can be trained without it.
-- [ ] F. **A second file with all in it**, for Macs without a network: today's disk image, `make.sh full`. The app already prefers what is inside it.
-- [ ] G. **Tried again as on an empty Mac**, with the line cut halfway, a full disk and a wrong file.
+- [x] A. **The app alone.** `make.sh` leaves apksim out and strips the symbols. `packaging/apksim.txt` names one apksim release, with its size and SHA-256.
+- [x] B. **The first start gets it** from apksim's own GitHub release (320 MB), by itself (`src/emulator/store/own.rs`). The empty stage says how far it is, with Pause, Go On
+      and Try Again. An APK opened meanwhile starts when it is there, with the options chosen for it. A Mac that has the same apksim or a newer one loads nothing.
+- [x] C. **Safe to use.** Checked against the SHA-256 before it is unpacked, unpacked beside, and only then put in place, a folder for each release.
+- [x] D. **Updates.** Only when a new version of the app names a newer apksim is that loaded, while the old one goes on working; the old one is
+      deleted once nothing runs from it. The Android window has a part for apksim.
+- [x] E. **No test app** (the user, 2026-12-29: "we dont need test app"): not packed, not loaded, and no button for it. apksim itself still loads it once, in the
+      background after the first launch, to make its later starts faster (`scripts/train.sh`).
+- [x] F. **A second file with apksim in it**, for Macs without a network: `make.sh full`.
+- [x] G. **Tried as on an empty Mac**: an empty home folder, no Homebrew.
 
-Costs: the first start needs the network and some 30 seconds to a few minutes, the space on the disk stays as it is, and a release that its author deletes
-would break new installs. Against that: a copy of the pinned file beside our own release, which Apache-2.0 allows.
+Tried on 2026-12-29 through the packed app: opened with an APK, it loaded the real 320 MB in about 20 s, went on from the same byte after its `curl` was killed, and
+the APK started by itself. The second start loaded nothing. No network and a 700 MB disk each said so. A wrong file, a missing one and a damaged one are
+covered by tests against a small server. **Not tried:** a disk that fills up halfway, a proxy (`curl` does not use the one set in System Settings), a second Mac.
+
+A release that its author deletes would break new installs. Against that: a copy of the file beside our own release, which Apache-2.0 allows, and its address in `apksim.txt`.
+
+88. **GitHub sends the file from elsewhere**, by an address that is good for an hour. Each go asks GitHub again, so a download can go on a day later.
 
 ## Rooted emulators (planned for later)
 

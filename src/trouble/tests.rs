@@ -152,13 +152,13 @@ fn one_between_two_processes_is_no_trouble_and_leaves_nothing_in_the_log() {
 
 /// A real instance, stopped and let go on, then killed: its cover, its recovery and its end.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_shipping_a_stopped_instance_is_covered_and_comes_back() {
     let real = Real::launch();
     let pid = real.inst.pid;
     let signal = |sig: &str| {
         let info = std::fs::read_to_string(real.inst.dir.join("launch.info")).unwrap();
-        assert!(info.contains(&std::env::var("APKSIM_UI_REAL_APK").unwrap()), "not ours: {info}");
+        assert!(info.contains(&std::env::var("VANGI_REAL_APK").unwrap()), "not ours: {info}");
         assert!(std::process::Command::new("/bin/kill").args([sig, &pid.to_string()]).status().unwrap().success());
     };
     // A state folder with only our instance in it: once it is gone the window must not go to anyone else's.

@@ -389,7 +389,6 @@ pub struct State {
     /// Why no simulator can be started here.
     pub no_program: Option<String>,
     /// An app that came with apksim, to try things with.
-    pub sample: Option<PathBuf>,
     /// This app was opened from a disk image, or from where it was downloaded to.
     pub misplaced: bool,
     pub(crate) now: f64,
@@ -444,7 +443,7 @@ impl Default for State {
             instances: vec![], selected: None, apk: None, note: None, tab: Tab::Device,
             dev: Dev::default(), tree: None, collapsed: HashSet::new(), picked: None, shot: None, shot_hash: 0,
             stash: HashMap::new(), stage: vec![], sidebar: true, panel: true, log: vec![], pick_mode: false, queues: HashMap::new(), now: 0.0,
-            trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, sample: None, misplaced: false, burst_until: 0.0,
+            trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, misplaced: false, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
             inspect: Default::default(), manage: Default::default(), folded: Default::default(), android: Default::default(), virtuals: Default::default(), debug: Default::default(),
@@ -945,9 +944,8 @@ impl State {
                     let why = self.backend.program().err();
                     changed |= why != self.no_program;
                     self.no_program = why;
-                    let sample = self.backend.sample();
-                    changed |= sample != self.sample;
-                    self.sample = sample;
+                    // It may also have been installed by other means meanwhile.
+                    if self.no_program.is_none() { crate::manage::rescue::begin(self); }
                 }
                 if let Some((_, dev)) = info.filter(|(p, _)| self.selected == Some(*p)) { changed |= self.set_dev(dev); }
                 match self.selected {

@@ -209,9 +209,9 @@ fn a_choice_is_seen_with_the_sidebar_closed_and_is_gone_with_the_next_launch() {
 /// Two apps made to fail: one has a library that crashes as it loads, the other one that a Mac cannot map. A third
 /// cannot do without its library.
 #[test]
-#[ignore = "needs apksim installed, APKSIM_HOME set to a scratch folder, and APKSIM_UI_REAL_FIX with skips.apk, moves.apk and needs.apk"]
+#[ignore = "needs apksim installed, APKSIM_HOME set to a scratch folder, and VANGI_REAL_FIX with skips.apk, moves.apk and needs.apk"]
 fn real_rescue_starts_apps_that_fail_the_first_time() {
-    let from = PathBuf::from(std::env::var_os("APKSIM_UI_REAL_FIX").expect("set APKSIM_UI_REAL_FIX"));
+    let from = PathBuf::from(std::env::var_os("VANGI_REAL_FIX").expect("set VANGI_REAL_FIX"));
     let home = PathBuf::from(std::env::var_os("APKSIM_HOME").expect("set APKSIM_HOME to a scratch folder"));
     let folder = scratch("rescue-real");
     let mut s = State { backend: Arc::new(Live::new()), auto: false, ..State::default() };
@@ -274,13 +274,13 @@ fn until_up(s: &mut State, says: &str) {
     }
 }
 
-/// `APKSIM_UI_REAL_ELSEWHERE` is an app that apksim cannot run and Android can, `APKSIM_UI_REAL_AVD` the device to run it in, which is
+/// `VANGI_REAL_ELSEWHERE` is an app that apksim cannot run and Android can, `VANGI_REAL_AVD` the device to run it in, which is
 /// started if it is off.
 #[test]
 #[ignore = "needs apksim, the Android Emulator, and APKSIM_HOME set to a scratch folder"]
 fn real_emulator_takes_over_what_apksim_cannot_run() {
-    let apk = PathBuf::from(std::env::var("APKSIM_UI_REAL_ELSEWHERE").expect("set APKSIM_UI_REAL_ELSEWHERE"));
-    let device = std::env::var("APKSIM_UI_REAL_AVD").expect("set APKSIM_UI_REAL_AVD");
+    let apk = PathBuf::from(std::env::var("VANGI_REAL_ELSEWHERE").expect("set VANGI_REAL_ELSEWHERE"));
+    let device = std::env::var("VANGI_REAL_AVD").expect("set VANGI_REAL_AVD");
     std::env::var("APKSIM_HOME").expect("set APKSIM_HOME to a scratch folder");
     let mut s = State { backend: Arc::new(crate::emulator::fleet::Fleet::new()), auto: false, ..State::default() };
     let began = Instant::now();

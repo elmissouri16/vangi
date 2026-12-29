@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use rune::tok::{radius, space, type_};
 use rune::{El, Tx, col, el, row, text};
 
-use super::disk::Version;
+use super::disk::{Held, Version};
 use super::{editor, manager};
-use super::store::{ADB, EMULATOR, GRAPHICS, Licence, Offer, Part, Shop, Step, is_tool, numbers};
+use super::store::{self, ADB, APKSIM, EMULATOR, GRAPHICS, Licence, Offer, Part, Shop, Step, is_tool, numbers};
 use crate::manage::data::human;
 use crate::model::State;
 use crate::ui::{CLOSE, NOTE, TRASH, Ui};
@@ -51,7 +51,7 @@ pub struct Gets {
 }
 
 impl Gets {
-    pub fn closed(&mut self) { (self.open, self.licence, self.wanted) = (false, None, None); self.failed.clear(); self.seen(); }
+    pub fn closed(&mut self) { (self.open, self.licence, self.wanted) = (false, None, None); self.failed.retain(|p, _| p == APKSIM); self.seen(); }
     /// The window tells it itself.
     pub fn seen(&mut self) { self.news = None; }
     pub fn shows_licence(&self) -> bool { self.licence.is_some() }
@@ -80,6 +80,7 @@ pub fn page(s: &mut State, open: bool) {
 }
 
 fn offer<'a>(s: &'a State, path: &str) -> Option<&'a Offer> {
+    if path == APKSIM { return Some(store::own::offer()); }
     let shop = s.android.get.shop.as_ref()?.as_ref().ok()?;
     if is_tool(path) { &shop.tools } else { &shop.offers }.iter().find(|o| o.path == path)
 }
@@ -96,9 +97,17 @@ fn beyond(s: &State, o: &Offer) -> bool { o.lacks.as_ref().is_some_and(|v| offer
 /// Google's programs that have to come with it: those that are missing, and an emulator that is too old for it.
 fn with<'a>(s: &'a State, o: &Offer) -> impl Iterator<Item = &'a Offer> {
     let lacks = |t: &str| s.android.held.as_ref().is_some_and(|h| h.lacks.iter().any(|l| l == t));
-    let wants = [(EMULATOR, !o.tool() && (lacks(EMULATOR) || o.lacks.is_some())), (ADB, o.path != ADB && o.path != GRAPHICS && lacks(ADB))];
+    let wants = [(EMULATOR, !o.tool() && (lacks(EMULATOR) || o.lacks.is_some())), (ADB, ![ADB, GRAPHICS, APKSIM].contains(&o.path.as_str()) && lacks(ADB))];
     wants.into_iter().filter(|w| w.1).filter_map(|w| offer(s, w.0)).filter(|t| !s.android.get.runs.iter().any(|r| r.offer.path == t.path))
 }
+
+/// Gets apksim itself, by itself, when it is not on this Mac or only an older one is: that one goes on working meanwhile.
+pub fn first(s: &mut State) {
+    s.background(|b| { let wants = b.wants(); if !wants { b.tidy(); } wants }, |s, wants| { if wants { want(s, APKSIM); } wants });
+}
+
+/// Whether the empty stage tells of it: apksim is what is missing, and there is nothing else to show.
+fn staged(s: &State) -> bool { s.instances.is_empty() && s.no_program.as_deref() == Some(crate::ctl::MISSING) }
 
 /// Asked for from another window.
 pub fn ask_for(s: &mut State, tx: &mut Tx, path: &str) {
@@ -160,11 +169,14 @@ fn start(s: &mut State, o: Offer) {
     s.android.done = None;
     s.android.get.seen();
     if !o.tool() { editor::chosen(s, &o.path); }
+    if o.path == APKSIM { s.no_program = s.backend.program().err(); }
     s.background(move |b| { let got = b.get(&o, &way.stop, &|at| *way.step.lock().unwrap() = at); (o, got) }, |s, (o, got)| {
+        let quiet = o.path == APKSIM && staged(s);
         let g = &mut s.android.get;
         g.runs.retain(|r| r.offer.path != o.path);
         g.arrived = if g.runs.is_empty() { 0 } else { g.arrived + o.bytes };
         match &got {
+            _ if quiet => {}
             // One of several: the others are still to be told of.
             Ok(()) if g.runs.is_empty() && !matches!(g.news, Some(Err(_))) => g.news = Some(Ok(format!("{} is ready", o.title()))),
             Err(Some(_)) => g.news = Some(Err(format!("{} did not arrive", o.title()))),
@@ -176,6 +188,7 @@ fn start(s: &mut State, o: Offer) {
                 // Now it is known what else is out of date.
                 if o.path == EMULATOR { look(s); }
                 if o.path == GRAPHICS { crate::manage::rescue::drawn(s); }
+                if o.path == APKSIM { s.no_program = s.backend.program().err(); crate::manage::rescue::begin(s); }
             }
             Err(Some(why)) => { s.android.get.failed.insert(o.path, why); }
             Err(None) => {}
@@ -233,7 +246,8 @@ pub fn sum(s: &State) -> Option<Sum> {
     let name = if g.runs.len() > 1 { format!("{name} and {} more", g.runs.len() - 1) } else { name };
     let all = g.arrived + g.runs.iter().map(|r| r.offer.bytes).sum::<u64>();
     let have = g.arrived + g.runs.iter().map(|r| match r.seen { Step::Waiting => 0, Step::Loading { have, .. } => have, Step::Checking | Step::Unpacking => r.offer.bytes }).sum::<u64>();
-    let rate = g.runs.iter().find_map(|r| if let Step::Loading { rate, .. } = r.seen { Some(rate) } else { None });
+    // apksim's comes from elsewhere, and so beside one of Google's.
+    let rate = g.runs.iter().filter_map(|r| if let Step::Loading { rate, .. } = r.seen { Some(rate) } else { None }).reduce(|a, b| a + b);
     let says = match rate {
         Some(rate) => [Some(format!("{} of {}", human(have), human(all))), left(all.saturating_sub(have), rate)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
         None if g.runs.iter().any(|r| r.seen == Step::Unpacking) => "Unpacking…".into(),
@@ -245,6 +259,19 @@ pub fn sum(s: &State) -> Option<Sum> {
 
 /// For a picture: how it ended.
 pub fn ended(s: &mut State, how: Result<&str, &str>) { let g = &mut s.android.get; g.runs.clear(); g.news = Some(how.map(String::from).map_err(String::from)); }
+
+/// For a picture: how far apksim is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Own { Loads, Paused, Failed }
+
+pub fn own_scene(s: &mut State, at: Own) {
+    let (o, g) = (store::own::offer().clone(), &mut s.android.get);
+    if at == Own::Failed { g.failed.insert(APKSIM.into(), "The download broke off: Could not resolve host: github.com. What has arrived is kept.".into()); }
+    if at == Own::Loads {
+        let seen = Step::Loading { have: 118_000_000, rate: 24_000_000 };
+        g.runs.push(Run { offer: o, way: Arc::new(Way { stop: false.into(), step: Mutex::new(seen) }), seen });
+    } else if let Some(h) = &mut s.android.held { h.parts.push(Part { path: APKSIM.into(), name: o.name, kind: String::new(), api: String::new(), have: 118_000_000, all: o.bytes }); }
+}
 
 /// For a picture: one that loads, and one that waits for it.
 pub fn scene(s: &mut State, licence: bool) {
@@ -259,8 +286,47 @@ pub fn scene(s: &mut State, licence: bool) {
 
 // ── what it looks like ─────────────────────────────────────────────────────
 
+/// Whether all there is to tell is on the stage already.
+fn alone(s: &State) -> bool { staged(s) && !s.android.get.runs.is_empty() && s.android.get.runs.iter().all(|r| r.offer.path == APKSIM) }
+
+/// In the middle of the console, while apksim is not on this Mac: how far it is, and what can be done.
+pub fn stage(s: &State, ui: Ui) -> El {
+    let runs = s.android.get.runs.iter().any(|r| r.offer.path == APKSIM);
+    let (why, u) = (s.android.get.failed.get(APKSIM).filter(|_| !runs), under(s, ui, "own", APKSIM));
+    let title = if why.is_some() { "apksim did not arrive" } else if u.is_some() && !runs { "apksim is not here yet" } else { "Getting apksim…" };
+    let line = |key: &str, says: String| ui.note(key, says).w_full().wrap().align(rune::Align::Center);
+    let waiting = crate::manage::rescue::waiting(s);
+    let names: Vec<&str> = waiting.iter().map(String::as_str).collect();
+    let then = match names.len() { 0 => "An APK that you drop here meanwhile starts right after.".to_owned(), n => format!("{} start{} as soon as it is here.", manager::list(&names), if n == 1 { "s" } else { "" }) };
+    let choose = ui.button("empty-choose", "Choose an APK…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(true, tx));
+    let again = why.map(|_| "Try Again").or(u.as_ref().map(|_| "Go On")).filter(|_| !runs).map(|label| ui.button("own-again", label, |s| want(s, APKSIM)));
+    let (sub, side, bar) = match u { Some(u) => (Some(u.sub), again.or(Some(u.side)), u.bar), None => (None, again, None) };
+    col().key("own-stage").w(360.0).items_center().gap(space::S2)
+        .child(text(title).key("own-title").font(type_::TITLE.lh(20.0)).color(ui.t.text))
+        .child(line("own-says", "It runs your apps on this Mac, and is loaded only once.".into()))
+        .children(why.map(|w| ui.error("own-failed", w.clone()).w_full().wrap().align(rune::Align::Center)))
+        .children(bar.map(|b| col().w(280.0).pt(space::S1).child(b)))
+        .children(sub.map(|s| line("own-sub", s)))
+        .child(line("own-then", then).pt(space::S1))
+        .child(row().pt(space::S1).gap(space::S2).center_y().children(side).child(choose))
+}
+
+/// apksim's own part of the window, and whether something is to be seen or done there.
+pub fn own(s: &State, h: &Held, ui: Ui) -> (El, bool) {
+    let g = &s.android.get;
+    let busy = on_the_way(s).any(|p| p == APKSIM) || g.failed.contains_key(APKSIM) || h.apksim.is_none();
+    let here = h.apksim.as_ref().map(|a| {
+        let name = format!("apksim {}", a.release);
+        ui.row(name.trim_end(), Some(ui.note("own-from", a.from)), if a.bytes > 0 { text(human(a.bytes)).key("own-size").font(NOTE).color(ui.t.text_secondary).pr(6.0) } else { el() })
+    });
+    let o = store::own::offer();
+    let coming = busy.then(|| line(s, ui, "own", &format!("apksim {}", o.revision), "", APKSIM, ui.button("own-get", if g.failed.contains_key(APKSIM) { "Try Again" } else { "Get It Now" }, |s| want(s, APKSIM)).help(format!("{} to load", human(o.bytes)))));
+    (ui.section("Simulator", here.into_iter().chain(coming).collect(), ui.foot(goes_on(s, ui, true).into_iter().chain([ui.note("own-foot", "Runs apps by itself. The Android versions are for Google’s emulator.")]).collect())).key("own-part"), busy)
+}
+
 /// For the console's sidebar: what is loading, or how that ended. It leads to the window.
 pub fn aside(s: &State, ui: Ui) -> Option<El> {
+    if alone(s) { return None; }
     let c = col().key("loading").role("button").focusable(true).w_full().padding(space::S2).gap(6.0).radius(radius::MD).hover(ui.t.hover).press(ui.t.press)
         .on_press(|s: &mut State, tx: &mut Tx| manager::open(s, tx));
     let inset = |c: El| el().key("aside").w_full().px(space::S2).pb(space::S1).child(c);
@@ -277,6 +343,7 @@ pub fn aside(s: &State, ui: Ui) -> Option<El> {
 
 /// The same in short, for the console without its sidebar.
 pub fn pill(s: &State, ui: Ui) -> Option<El> {
+    if alone(s) { return None; }
     let (says, ink) = match (sum(s), &s.android.get.news) {
         (Some(sum), _) => (format!("{} · {}%", sum.name, percent(sum.share)), ui.t.text_secondary),
         (_, Some(Ok(says))) => (says.clone(), ui.t.text_secondary),
@@ -296,8 +363,8 @@ pub fn told(s: &State) -> Option<String> {
 fn percent(share: f32) -> u32 { ((share * 100.0) as u32).min(99) }
 
 /// What is worth saying under a list while something loads.
-pub fn goes_on(s: &State, ui: Ui) -> Option<El> {
-    (!s.android.get.runs.is_empty()).then(|| ui.note("goes-on", "You can close this window. Loading goes on, and the main window shows how far it is."))
+pub fn goes_on(s: &State, ui: Ui, own: bool) -> Option<El> {
+    s.android.get.runs.iter().any(|r| (r.offer.path == APKSIM) == own).then(|| ui.note("goes-on", "You can close this window. Loading goes on, and the main window shows how far it is."))
 }
 
 /// `20 s left`, in steps that do not flicker.
@@ -357,7 +424,7 @@ pub fn coming(s: &State, ui: Ui) -> Vec<El> {
     let g = &s.android.get;
     let runs = g.runs.iter().map(|r| (&r.offer.path, &r.offer.name, &r.offer.kind));
     let parts = h.parts.iter().filter(|p| !g.runs.iter().any(|r| r.offer.path == p.path)).map(|p| (&p.path, &p.name, &p.kind));
-    runs.chain(parts).filter(|(path, ..)| !h.versions.iter().any(|v| v.path == **path))
+    runs.chain(parts).filter(|(path, ..)| *path != APKSIM && !h.versions.iter().any(|v| v.path == **path))
         .map(|(path, name, kind)| line(s, ui, &format!("coming-{}", path.replace('/', "-")), name, kind, path, el())).collect()
 }
 
@@ -403,7 +470,7 @@ pub fn view(s: &State, ui: Ui) -> El {
     let of = |o: &&Offer| { let t = o.path.split('/').nth(1).unwrap_or_default(); let t = t.strip_suffix("_ps16k").unwrap_or(t); t == tag || tag == "atd" && t.ends_with("_atd") };
     let rows: Vec<El> = shop.offers.iter().filter(of).filter(|o| g.special || !o.special).map(|o| one(s, ui, o, title)).collect();
     let some = shop.offers.iter().filter(of).any(|o| o.special);
-    page.child(ui.section("Android Versions", rows, ui.foot(goes_on(s, ui).into_iter().chain([ui.note("shop-foot", "The sizes are what is loaded. Unpacked, a version takes about twice as much.")]).collect())).key("shop-list"))
+    page.child(ui.section("Android Versions", rows, ui.foot(goes_on(s, ui, false).into_iter().chain([ui.note("shop-foot", "The sizes are what is loaded. Unpacked, a version takes about twice as much.")]).collect())).key("shop-list"))
         .children(some.then(|| ui.section("More", vec![ui.switch_with("special", "Betas and special builds", Some(ui.note("special-sub", "Also 16 KB pages, and older versions with newer extensions")), g.special, |s| s.android.get.special ^= true)], None).key("shop-more")))
 }
 

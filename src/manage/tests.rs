@@ -400,7 +400,7 @@ fn with_another_program_in_control_nothing_is_typed_at_it_and_taking_over_is_two
 /// Checks that an instance is this test's own, before anything is done to it.
 fn mine(i: &Instance) {
     let info = fs::read_to_string(i.dir.join("launch.info")).unwrap();
-    let apk = std::env::var("APKSIM_UI_REAL_APK").unwrap();
+    let apk = std::env::var("VANGI_REAL_APK").unwrap();
     assert!(info.lines().any(|l| l == format!("apk={apk}")), "not this test's simulator: {info}");
 }
 
@@ -416,7 +416,7 @@ fn looking(s: &mut State, what: &str, done: impl Fn(&State) -> bool) {
 }
 
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_manage_lease_across_connections() {
     let real = Real::launch();
     mine(&real.inst);
@@ -461,11 +461,11 @@ fn real_manage_lease_across_connections() {
     assert!(live.command(port, "appearance dark").is_ok(), "and the old connections still work");
 }
 
-/// With the folder of the emulator's check (`real_emulator_opens_apps_in_parts`) in `APKSIM_UI_REAL_PARTS`.
+/// With the folder of the emulator's check (`real_emulator_opens_apps_in_parts`) in `VANGI_REAL_PARTS`.
 #[test]
-#[ignore = "needs apksim installed, APKSIM_UI_REAL_PARTS, and APKSIM_HOME set to a scratch folder"]
+#[ignore = "needs apksim installed, VANGI_REAL_PARTS, and APKSIM_HOME set to a scratch folder"]
 fn real_manage_opens_apps_in_parts() {
-    let Ok(dir) = std::env::var("APKSIM_UI_REAL_PARTS").map(PathBuf::from) else { return println!("skipped: no parts given") };
+    let Ok(dir) = std::env::var("VANGI_REAL_PARTS").map(PathBuf::from) else { return println!("skipped: no parts given") };
     std::env::var_os("APKSIM_HOME").expect("set APKSIM_HOME to a scratch folder");
     let mut s = State { backend: Arc::new(Live::new()), auto: false, ..State::default() };
     s.tab = Tab::App;
@@ -503,9 +503,9 @@ fn real_manage_opens_apps_in_parts() {
 
 /// Launches with options, reads the App tab, quits from the row, and erases, all in a state folder of its own.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK, and APKSIM_HOME set to a scratch folder"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK, and APKSIM_HOME set to a scratch folder"]
 fn real_manage_launch_store_quit_erase() {
-    let apk = PathBuf::from(std::env::var("APKSIM_UI_REAL_APK").expect("set APKSIM_UI_REAL_APK"));
+    let apk = PathBuf::from(std::env::var("VANGI_REAL_APK").expect("set VANGI_REAL_APK"));
     let home = PathBuf::from(std::env::var_os("APKSIM_HOME").expect("this test erases data: set APKSIM_HOME to a scratch folder"));
     assert!(!home.starts_with(PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library")), "not in the real state folder");
     let mut s = State { backend: Arc::new(Live::new()), auto: false, ..State::default() };

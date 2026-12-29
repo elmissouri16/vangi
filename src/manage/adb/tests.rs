@@ -200,7 +200,7 @@ fn starting_again_warns_when_other_data_would_be_opened() {
 
 /// Launched from the window with adb on, connected, used through the Mac's own adb server and let go.
 #[test]
-#[ignore = "needs apksim installed, an APK in APKSIM_UI_REAL_APK, and a running adb server"]
+#[ignore = "needs apksim installed, an APK in VANGI_REAL_APK, and a running adb server"]
 fn real_manage_adb_connects_and_lets_go() {
     let real = Real::launch_with(&["--adb", "auto"]);
     let mut s = real.state();
@@ -251,7 +251,7 @@ fn how_the_next_one_is_launched_is_among_the_options() {
 
 /// One started without adb, started again with it by the window: the same app, device and look, a new process.
 #[test]
-#[ignore = "needs apksim installed and an APK in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
 fn real_manage_adb_relaunch() {
     let real = Real::launch_with(&["--device", "tablet", "--appearance", "dark"]);
     let old = real.inst.clone();
@@ -283,11 +283,11 @@ fn real_manage_adb_relaunch() {
 }
 
 /// `flutter run` on a simulator that this app shows and has connected: installed, tapped, hot reloaded, restarted and
-/// quit. `APKSIM_UI_REAL_FLUTTER` is a project fresh from `flutter create`, `APKSIM_UI_REAL_APK` a debug build of it.
+/// quit. `VANGI_REAL_FLUTTER` is a project fresh from `flutter create`, `VANGI_REAL_APK` a debug build of it.
 #[test]
-#[ignore = "needs apksim and Flutter installed, a project in APKSIM_UI_REAL_FLUTTER and its debug build in APKSIM_UI_REAL_APK"]
+#[ignore = "needs apksim and Flutter installed, a project in VANGI_REAL_FLUTTER and its debug build in VANGI_REAL_APK"]
 fn real_flutter_run() {
-    let Some(project) = std::env::var_os("APKSIM_UI_REAL_FLUTTER").map(PathBuf::from) else { return println!("skipped: no project given") };
+    let Some(project) = std::env::var_os("VANGI_REAL_FLUTTER").map(PathBuf::from) else { return println!("skipped: no project given") };
     let real = Real::launch_with(&["--adb", "auto"]);
     let mut s = real.state();
     s.tab = Tab::App;

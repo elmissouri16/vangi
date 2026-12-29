@@ -80,6 +80,15 @@ fn own_window(s: &mut State, port: u16) {
     detach::leave(s, port, None);
 }
 
+/// A Mac without apksim, on which it is on its way, as far as `at`.
+fn without(s: &mut State, at: emulator::getting::Own) {
+    (s.backend, s.sync, s.auto) = (Arc::new(mock::Mock::without()), true, false);
+    s.refresh_instances();
+    emulator::manager::look(s);
+    s.drain();
+    emulator::getting::own_scene(s, at);
+}
+
 /// The real backend with its frame stream, waited for until the first frame, so a snapshot shows it.
 fn streamed(s: &mut State) {
     s.auto = false;
@@ -188,7 +197,7 @@ fn main() {
                 mocked(s);
                 s.trouble = Some(ctl::Trouble::Locked(format!("It wants a control token. Start this app with {} set to its token file.", token::VAR)));
             }),
-            ("no-program", |s| { s.auto = false; s.no_program = Some(format!("apksim is not installed. Install it with: {}", ctl::INSTALL)); }),
+            ("no-program", |s| { s.auto = false; s.no_program = Some("APKSIM_BIN_PATH is not a program: /opt/apksim".into()); }),
             ("fingers", |s| { mocked(s); s.press_two((100.0, 200.0), (270.0, 585.0)); }),
             // Simulators in their own windows: the console, and with `--window screen-7400` such a window. The only one
             // on the stage; the same with a skin; two of three; and one beside its identical copy.
@@ -239,7 +248,12 @@ fn main() {
             ("loading-failed", |s| { emulated(s, false); emulator::getting::ended(s, Err("Android 17 (Google Play) did not arrive")); }),
             ("android-new", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::editor::scene(s, false); }),
             // A Mac with nothing of Google's on it, and nothing running.
-            ("first", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; s.auto = false; s.sample = s.backend.sample(); s.misplaced = true; emulator::view::look(s); }),
+            ("first", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; s.auto = false; s.misplaced = true; emulator::view::look(s); }),
+            // The same without apksim: while it loads, once that stopped on the way, and when it failed.
+            ("getting", |s| without(s, emulator::getting::Own::Loads)),
+            ("getting-paused", |s| without(s, emulator::getting::Own::Paused)),
+            ("getting-failed", |s| without(s, emulator::getting::Own::Failed)),
+            ("getting-window", |s| { without(s, emulator::getting::Own::Loads); rune::scene_window(emulator::manager::window()); }),
             ("android-first", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); }),
             ("android-first-new", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); s.drain(); emulator::editor::new(s); }),
             ("android-first-licences", |s| { s.backend = Arc::new(mock::Mock::bare()); s.sync = true; rune::scene_window(emulator::manager::window()); emulator::manager::look(s); emulator::getting::look(s); s.drain(); emulator::getting::want(s, "android-35/default/arm64-v8a"); }),
@@ -261,9 +275,9 @@ fn main() {
         setup: Some(|s, waker| s.waker = Some(waker)),
         poll: Some(poll),
         min_size: Some((960.0, 660.0)),
-        ..AppSpec::new("apksim", (1160.0, 720.0), || {
+        ..AppSpec::new("Vangi", (1160.0, 720.0), || {
             let mut s = State::default();
-            if std::env::var_os("APKSIM_UI_MOCK").is_some() {
+            if std::env::var_os("VANGI_MOCK").is_some() {
                 s.backend = Arc::new(mock::Mock::new());
             } else {
                 s.misplaced = ctl::misplaced();

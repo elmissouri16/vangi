@@ -53,8 +53,8 @@ pub fn at_start(back: &str, front: &str, scene: bool, access: impl FnOnce() -> A
     let drawn = |why| (sides.iter().filter(|c| real(c.1, scene)).flat_map(|c| [c.0.to_owned(), "emulated".into()]).collect(), Some(why));
     match access() {
         Access::Yes => {}
-        Access::No => return drawn("macOS does not let apksim UI use the camera. Allow it in System Settings, under Privacy & Security, Camera, and start the device again."),
-        _ => return drawn("apksim UI has to be opened from Finder or the Dock to ask for the camera."),
+        Access::No => return drawn("macOS does not let Vangi use the camera. Allow it in System Settings, under Privacy & Security, Camera, and start the device again."),
+        _ => return drawn("Vangi has to be opened from Finder or the Dock to ask for the camera."),
     }
     let all = cameras(&list());
     let Some(first) = all.first() else { return drawn("there is no camera on this Mac.") };

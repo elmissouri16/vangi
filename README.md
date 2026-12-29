@@ -1,4 +1,4 @@
-# apksim-ui
+# Vangi
 
 A native console for [apksim](https://github.com/aglose/apksim), built with
 [Rune](https://github.com/anomalyco/rune) (started from `examples/hello`).
@@ -18,9 +18,16 @@ Google's Android Emulator can stand beside them, with its screen, apps, settings
 
 ## Install
 
-Open the disk image, drag the app onto Applications, and open it from there. It needs a Mac with Apple silicon and macOS 15 or later, and nothing
-else: apksim and its Java are inside. If a newer apksim is installed on the Mac, that one is used. **Open a Sample App** shows how it looks
-without an APK at hand.
+Open the disk image, drag Vangi onto Applications, and open it from there. It needs a Mac with Apple silicon and macOS 15 or later, and nothing
+else has to be installed.
+
+On the first start it gets apksim, with its Java, from [apksim's own releases](https://github.com/aglose/apksim/releases): 320 MB, once. The window
+shows how far that is; it can be paused, and goes on after a lost connection. An APK opened meanwhile starts as soon as apksim is there. Only the
+exact file that this version of Vangi names, by its SHA-256, is ever unpacked. It goes into `~/Library/Application Support/Vangi/apksim`. When the Mac
+has the same apksim or a newer one already, nothing is loaded and that one is used. A new Vangi loads apksim again only when it was made for a
+newer one; the old one goes on working meanwhile, and is deleted once nothing runs from it.
+
+For Macs without a network there is a second, large disk image with apksim inside.
 
 What Google does not let others pass on is loaded from Google when it is first needed, after its licence has been shown:
 
@@ -34,15 +41,15 @@ whether the app may find devices on the local network. That is for the virtual d
 ## Run from source
 
 ```sh
-cargo run --release             # the real thing: needs apksim installed and an instance with --control
-APKSIM_UI_MOCK=1 cargo run      # a window against a built-in fake simulator
+cargo run --release             # the real thing: gets apksim when there is none
+VANGI_MOCK=1 cargo run      # a window against a built-in fake simulator
 ```
 
-`APKSIM_HOME` overrides apksim's state folder. The `apksim` program is `APKSIM_BIN_PATH` if set, else looked for on `PATH`, in
-Homebrew's folders and in `~/.local/bin`.
+`APKSIM_HOME` overrides apksim's state folder. The `apksim` program is `APKSIM_BIN_PATH` if set, else the newest of the one that Vangi
+has got and an installed one, which is looked for on `PATH`, in Homebrew's folders and in `~/.local/bin`.
 
 The screen is apksim's own frames, shared as IOSurfaces (`surfacewatch`) and drawn with no copy in this app; if an
-instance refuses, it polls screenshots instead and says so in the Log tab. `APKSIM_UI_STATS=1` prints frame rates.
+instance refuses, it polls screenshots instead and says so in the Log tab. `VANGI_STATS=1` prints frame rates.
 
 ## Check it headlessly
 
@@ -146,7 +153,7 @@ emptied the device. **Duplicate…** makes another with the same settings and no
 so the menus start at that. With quick start a device goes on where it was within 2 to 3 seconds, and keeps 2 to 3 GB on the Mac for it.
 
 **This Mac's camera** can be the front camera, the back camera or both (**Cameras**, when making or changing a device). macOS asks once
-whether apksim UI may use it; if that was refused, **Allow…** opens the page in System Settings. The camera is on only while an app in
+whether Vangi may use it; if that was refused, **Allow…** opens the page in System Settings. The camera is on only while an app in
 the device uses it. The front camera's preview is mirrored, as on a phone. With more than one camera connected, the built-in one is
 used, except for the back one of two: there the emulator takes its first.
 
@@ -200,18 +207,18 @@ with `APKSIM_CONTROL_TOKEN_FILE` set to it.
 Opt in; each launches and quits its own instance:
 
 ```sh
-APKSIM_UI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
+VANGI_REAL_APK=/path/to/app.apk cargo test -- --ignored --test-threads=1 real_
 ```
 
-The emulator checks install and erase apps, so they take only the running device named in `APKSIM_UI_REAL_AVD`, started with
+The emulator checks install and erase apps, so they take only the running device named in `VANGI_REAL_AVD`, started with
 `-grpc-use-token` and with `dev.apksim.composeapp` open in it: `cargo test -- --ignored --test-threads=1 real_emulator`. They also need
-`APKSIM_UI_REAL_OTHER_KEY`, the same APK signed with another key, and `APKSIM_UI_REAL_ELSEWHERE`, an app that only Android runs.
+`VANGI_REAL_OTHER_KEY`, the same APK signed with another key, and `VANGI_REAL_ELSEWHERE`, an app that only Android runs.
 `real_emulator_turns_copies_and_is_set` is run by itself, with an app in front that has a plain Android text field (`EditText`): the
 sample app's own search field loses letters typed right after a paste. `real_emulator_opens_apps_in_parts` and
-`real_manage_opens_apps_in_parts` need `APKSIM_UI_REAL_PARTS`, a folder with the files that the first of them lists.
+`real_manage_opens_apps_in_parts` need `VANGI_REAL_PARTS`, a folder with the files that the first of them lists.
 
-`real_flutter_run` needs `APKSIM_UI_REAL_FLUTTER`, a project fresh from `flutter create`, here with `dev.probe.demo` as its application id,
-and its debug build as `APKSIM_UI_REAL_APK`. It runs by itself.
+`real_flutter_run` needs `VANGI_REAL_FLUTTER`, a project fresh from `flutter create`, here with `dev.probe.demo` as its application id,
+and its debug build as `VANGI_REAL_APK`. It runs by itself.
 
-The instrumented-test check also needs `APKSIM_UI_REAL_TESTS=TEST.apk` and `APKSIM_UI_REAL_APP=APP.apk`, else it is skipped. Set
+The instrumented-test check also needs `VANGI_REAL_TESTS=TEST.apk` and `VANGI_REAL_APP=APP.apk`, else it is skipped. Set
 `APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.

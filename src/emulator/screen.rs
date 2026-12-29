@@ -99,11 +99,11 @@ pub fn shot(conn: &mut Conn, turned: &AtomicU8) -> Result<Shot, Fail> {
     Ok(Shot::new(w, h, rgba.to_vec()))
 }
 
-/// `APKSIM_UI_STATS=1`: a line a second on stderr while frames come.
+/// `VANGI_STATS=1`: a line a second on stderr while frames come.
 struct Stats { since: std::time::Instant, frames: u32, lag_us: i64, copy: std::time::Duration, seq: u64, dropped: u64 }
 
 impl Stats {
-    fn from_env() -> Option<Stats> { std::env::var_os("APKSIM_UI_STATS").map(|_| Self::new(0)) }
+    fn from_env() -> Option<Stats> { std::env::var_os("VANGI_STATS").map(|_| Self::new(0)) }
     fn new(seq: u64) -> Stats { Stats { since: std::time::Instant::now(), frames: 0, lag_us: 0, copy: std::time::Duration::ZERO, seq, dropped: 0 } }
     fn frame(&mut self, image: &[u8], began: std::time::Instant) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64);

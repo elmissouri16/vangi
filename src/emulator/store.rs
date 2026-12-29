@@ -14,6 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::disk::{self, folders, is_real_dir};
 use super::virt::{self, value};
+pub use own::APKSIM;
+
+pub mod own;
 
 /// Where Google's tools look too.
 pub const GOOGLE: &str = "https://dl.google.com/android/repository/";
@@ -31,7 +34,7 @@ const ANGLE: &str = include_str!("angle.txt");
 /// The lists change every few weeks.
 const FRESH: Duration = Duration::from_secs(24 * 3600);
 /// In `system-images`. Hidden, so it is not taken for a version.
-const WAY: &str = ".apksim-ui-get";
+const WAY: &str = ".vangi-get";
 const ABI: &str = if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" };
 
 /// A version that Google has, or a program.
@@ -51,7 +54,8 @@ pub struct Offer {
     pub lacks: Option<String>,
     /// The id of its licence.
     pub licence: String,
-    sha1: String,
+    /// SHA-1 where Google names it, and SHA-256 for apksim.
+    hash: String,
     url: String,
     /// What `package.xml` says of it, in the words of the list.
     about: String,
@@ -65,7 +69,7 @@ impl Offer {
 
 pub fn is_tool(path: &str) -> bool { !path.contains('/') }
 
-fn tool_name(path: &str) -> &'static str { match path { EMULATOR => "Google’s Android Emulator", ADB => "Google’s adb", _ => "Google’s graphics library" } }
+fn tool_name(path: &str) -> &'static str { match path { EMULATOR => "Google’s Android Emulator", ADB => "Google’s adb", APKSIM => "apksim", _ => "Google’s graphics library" } }
 
 /// Which of the programs that virtual devices need are not on this Mac.
 pub fn missing(sdk: Option<&Path>) -> Vec<String> {
@@ -181,7 +185,7 @@ fn read<'a>(lists: impl Iterator<Item = (&'a str, &'a str)>, base: &str, emulato
         let text = format!("ANGLE\n\n{}\n\n\nAndroid SDK\n\n{}", ANGLE.trim(), l.text);
         shop.licences.push(Licence { id: GRAPHICS.into(), text });
         shop.tools.push(Offer { path: GRAPHICS.into(), name: tool_name(GRAPHICS).into(), kind: String::new(), api: String::new(), special: false, revision: String::new(), bytes: 4_200_000, lacks: None,
-            licence: GRAPHICS.into(), sha1: String::new(), url: String::new(), about: String::new() });
+            licence: GRAPHICS.into(), hash: String::new(), url: String::new(), about: String::new() });
     }
     shop.licences.retain(|l| shop.offers.iter().chain(&shop.tools).any(|o| o.licence == l.id));
     shop.offers.sort_by(|a, b| numbers(&b.api).cmp(&numbers(&a.api)).then_with(|| b.path.cmp(&a.path)));
@@ -214,7 +218,7 @@ fn offer(p: Node, raw: &str, base: &str, emulator: &str) -> Option<Offer> {
     let &[platform, tag, ABI] = parts.as_slice() else { return None };
     if p.attribute("obsolete") == Some("true") || parts.iter().any(|p| p.starts_with('.') || p.is_empty()) { return None; }
     let details = at(p, "type-details")?;
-    let (url, bytes, sha1) = file(p, base)?;
+    let (url, bytes, hash) = file(p, base)?;
     let needs = at(p, "dependencies").into_iter().flat_map(|d| d.children()).find(|d| d.attribute("path") == Some("emulator")).and_then(|d| at(d, "min-revision")).map(dots);
     let (name, api) = virt::version(platform);
     Some(Offer {
@@ -222,7 +226,7 @@ fn offer(p: Node, raw: &str, base: &str, emulator: &str) -> Option<Offer> {
         revision: dots(at(p, "revision")?),
         lacks: needs.filter(|n| numbers(n) > numbers(emulator)),
         licence: at(p, "uses-license")?.attribute("ref")?.into(),
-        about: about(p, raw), kind: disk::kind(tag), name, api, path, url, bytes, sha1,
+        about: about(p, raw), kind: disk::kind(tag), name, api, path, url, bytes, hash,
     })
 }
 
@@ -230,9 +234,9 @@ fn offer(p: Node, raw: &str, base: &str, emulator: &str) -> Option<Offer> {
 fn tool(p: Node, raw: &str, base: &str) -> Option<Offer> {
     let path = p.attribute("path").filter(|p| [EMULATOR, ADB].contains(p))?;
     if p.attribute("obsolete") == Some("true") || at(p, "channelRef").is_some_and(|c| c.attribute("ref") != Some("channel-0")) { return None; }
-    let (url, bytes, sha1) = file(p, base)?;
+    let (url, bytes, hash) = file(p, base)?;
     Some(Offer { path: path.into(), name: tool_name(path).into(), kind: String::new(), api: String::new(), special: false, lacks: None, revision: dots(at(p, "revision")?),
-        licence: at(p, "uses-license")?.attribute("ref")?.into(), about: about(p, raw), url, bytes, sha1 })
+        licence: at(p, "uses-license")?.attribute("ref")?.into(), about: about(p, raw), url, bytes, hash })
 }
 
 // ── licences ───────────────────────────────────────────────────────────────
@@ -279,13 +283,13 @@ fn sha1(of: &[u8]) -> std::io::Result<String> {
 
 /// The name of what has arrived: which version, how long it will be, and the file's hash, so that a newer one never
 /// goes on where an older one broke off.
-fn part_name(o: &Offer) -> String { format!("{}+{}+{}.part", o.path.replace('/', "+"), o.bytes, o.sha1) }
+fn part_name(o: &Offer) -> String { format!("{}+{}+{}.part", o.path.replace('/', "+"), o.bytes, o.hash) }
 
 fn part(name: &str, have: u64) -> Option<Part> {
     let parts: Vec<&str> = name.strip_suffix(".part")?.split('+').collect();
     match parts[..] {
         [platform, tag, abi, all, _] => { let (name, api) = virt::version(platform); Some(Part { path: format!("{platform}/{tag}/{abi}"), name, kind: disk::kind(tag), api, have, all: all.parse().ok()? }) }
-        [tool @ (EMULATOR | ADB), all, _] => Some(Part { path: tool.into(), name: tool_name(tool).into(), kind: String::new(), api: String::new(), have, all: all.parse().ok()? }),
+        [tool @ (EMULATOR | ADB | APKSIM), all, _] => Some(Part { path: tool.into(), name: tool_name(tool).into(), kind: String::new(), api: String::new(), have, all: all.parse().ok()? }),
         _ => None,
     }
 }
@@ -315,24 +319,28 @@ pub(super) fn unfinished(images: &Path) -> Option<(PathBuf, Option<File>)> {
     }
 }
 
-/// Throws away what has arrived of a version.
-pub fn discard(sdk: &Path, path: &str) -> Result<(), String> {
-    for (file, _) in arrived(&sdk.join("system-images")).filter(|p| p.1.path == path) { fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?; }
+/// Throws away what has arrived of one, in the folder it is on its way to.
+pub fn discard(dir: &Path, path: &str) -> Result<(), String> {
+    for (file, _) in arrived(dir).filter(|p| p.1.path == path) { fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?; }
     Ok(())
 }
 
 /// Gets a version, or its newer revision. Blocks for as long as that takes; one at a time, whoever asks. `busy` names
 /// the running device that needs the installed one, when there is one.
 pub fn get(sdk: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
-    let images = sdk.join("system-images");
-    let way = images.join(WAY);
+    by_turn(&sdk.join("system-images"), o, stop, step, |file, new| one(sdk, file, new, o, busy, stop, step))
+}
+
+/// Has `one` load into a file and unpack into a folder, both in a hidden one in `dir`, when it is its turn.
+fn by_turn(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step), one: impl Fn(&Path, &Path) -> Result<(), Ended>) -> Result<(), Ended> {
+    let way = dir.join(WAY);
     let result = turn(&way, stop, step).and_then(|lock| {
         // Only the one whose turn it is unpacks: what is there is left from a crash.
         let new = way.join("new");
         if is_real_dir(&new) { fs::remove_dir_all(&new).map_err(says("could not tidy up"))?; }
         let file = way.join(part_name(o));
-        for (old, _) in arrived(&images).filter(|p| p.1.path == o.path && p.0 != file) { fs::remove_file(old).ok(); }
-        let done = one(sdk, &file, &new, o, busy, stop, step);
+        for (old, _) in arrived(dir).filter(|p| p.1.path == o.path && p.0 != file) { fs::remove_file(old).ok(); }
+        let done = one(&file, &new);
         fs::remove_dir_all(&new).ok();
         // Before it is unlocked. Whoever waits for it notices.
         if fs::read_dir(&way).is_ok_and(|l| l.count() == 1) { fs::remove_file(way.join("lock")).ok(); }
@@ -352,7 +360,7 @@ fn turn(way: &Path, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<File, Ende
     loop {
         if stop.load(Ordering::Relaxed) { return Err(None); }
         let open = || { fs::create_dir_all(way)?; File::options().create(true).append(true).open(&path) };
-        let lock = match open() { Ok(f) => f, Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, Err(e) => return Err(says("The SDK cannot be written to")(e)) };
+        let lock = match open() { Ok(f) => f, Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, Err(e) => return Err(says("Nothing can be kept in its folder")(e)) };
         // It is deleted at the end: this has to be the one that is there.
         if lock.try_lock().is_ok() && fs::metadata(&path).is_ok_and(|p| lock.metadata().is_ok_and(|l| l.ino() == p.ino())) { return Ok(lock); }
         std::thread::sleep(Duration::from_millis(200));
@@ -363,24 +371,8 @@ fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option
     let images = sdk.join("system-images");
     let in_use = || busy().map_or(Ok(()), |d| Err(Some(format!("{d} is running with it. Quit it first."))));
     in_use()?;
-    let have = fs::metadata(file).map_or(0, |m| m.len());
-    // Unpacked it is about twice as long, the emulator three times, for a while beside the file; and a Mac wants some room for itself.
-    let needs = o.bytes.saturating_sub(have) + if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 } + 500_000_000;
-    if let Some(free) = free(&images).filter(|f| *f < needs) {
-        let human = crate::manage::data::human;
-        return Err(Some(format!("There is not enough room: it needs {} for a moment, and {} are free.", human(needs), human(free))));
-    }
-    load(file, o, stop, step)?;
-    step(Step::Checking);
-    let out = run(Command::new("/usr/bin/shasum").arg(file), stop)?;
-    if out.split_whitespace().next() != Some(&o.sha1) {
-        fs::remove_file(file).ok();
-        return Err(Some("What arrived is not what Google lists, so it was thrown away. Try again.".into()));
-    }
-    step(Step::Unpacking);
-    fs::create_dir(new).map_err(says("could not unpack it"))?;
-    // -S: zeros become holes. The image of a test device is 8 GB long, and nearly all zeros.
-    run(Command::new("/usr/bin/tar").arg("-xSf").arg(file).arg("-C").arg(new), stop)?;
+    // Unpacked it is about twice as long, the emulator three times.
+    unpacked(&images, file, new, o, if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 }, stop, step)?;
     let (name, main, place) = match o.path.as_str() { EMULATOR => (EMULATOR, "emulator", sdk), ADB => (ADB, "adb", sdk), _ => (ABI, "system.img", images.as_path()) };
     let made = new.join(name);
     if folders(new) != [name] || !made.join(main).is_file() { return Err(Some(format!("What arrived holds no {}.", if o.tool() { &o.name } else { "Android version" }))); }
@@ -391,6 +383,28 @@ fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option
     disk::place(place, &made, &o.path).map_err(Some)?;
     fs::remove_file(file).ok();
     Ok(())
+}
+
+/// Loads the file, makes sure that it is the right one, and unpacks it into `new`. `takes`: what that may take on the disk.
+fn unpacked(dir: &Path, file: &Path, new: &Path, o: &Offer, takes: u64, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
+    let have = fs::metadata(file).map_or(0, |m| m.len());
+    // For a while it is beside the file; and a Mac wants some room for itself.
+    let needs = o.bytes.saturating_sub(have) + takes + 500_000_000;
+    if let Some(free) = free(dir).filter(|f| *f < needs) {
+        let human = crate::manage::data::human;
+        return Err(Some(format!("There is not enough room: it needs {} for a moment, and {} are free.", human(needs), human(free))));
+    }
+    load(file, o, stop, step)?;
+    step(Step::Checking);
+    let out = run(Command::new("/usr/bin/shasum").args(["-a", if o.hash.len() == 64 { "256" } else { "1" }]).arg(file), stop)?;
+    if out.split_whitespace().next() != Some(&o.hash) {
+        fs::remove_file(file).ok();
+        return Err(Some(wrong(o)));
+    }
+    step(Step::Unpacking);
+    fs::create_dir(new).map_err(says("could not unpack it"))?;
+    // -S: zeros become holes. The image of a test device is 8 GB long, and nearly all zeros.
+    run(Command::new("/usr/bin/tar").arg("-xSf").arg(file).arg("-C").arg(new), stop).map(drop)
 }
 
 /// What Google's tools know an installed version by.
@@ -435,6 +449,8 @@ fn run(c: &mut Command, stop: &AtomicBool) -> Result<String, Ended> {
 
 fn end(c: &mut Child) { c.kill().ok(); c.wait().ok(); }
 
+fn wrong(o: &Offer) -> String { format!("What arrived is not {}, so it was thrown away. Try again.", if o.path == APKSIM { "the apksim that this app expects" } else { "what Google lists" }) }
+
 /// How often it is tried again when nothing at all arrives.
 const TRIES: u32 = 3;
 
@@ -451,9 +467,10 @@ fn load(file: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step)) -> Resul
         // It cannot go on in the middle: from the start, then.
         if have > 0 && (matches!(code, Some(33 | 36)) || why.contains("416")) { fs::remove_file(file).map_err(says("could not begin again"))?; continue; }
         // The file is gone, or is not for everyone. Asking again does not help.
-        if code == Some(22) && !why.contains("error: 5") { return Err(Some(format!("Google does not have it there: {why}."))); }
-        if code == Some(0) && now < o.bytes && now == have || now > o.bytes { fs::remove_file(file).ok(); return Err(Some("What arrived is not what Google lists, so it was thrown away. Try again.".into())); }
+        if code == Some(22) && !why.contains("error: 5") { return Err(Some(format!("{} does not have it there: {why}.", if o.path == APKSIM { "GitHub" } else { "Google" }))); }
+        if code == Some(0) && now < o.bytes && now == have || now > o.bytes { fs::remove_file(file).ok(); return Err(Some(wrong(o))); }
         idle = if now > have { 1 } else { idle + 1 };
+        if idle >= TRIES && now == 0 { fs::remove_file(file).ok(); return Err(Some(format!("The download did not begin: {why}."))); }
         if idle >= TRIES { return Err(Some(format!("The download broke off: {why}. What has arrived is kept."))); }
         let until = Instant::now() + Duration::from_secs(u64::from(idle));
         while Instant::now() < until { if stop.load(Ordering::Relaxed) { return Err(None); } std::thread::sleep(Duration::from_millis(50)); }
@@ -467,6 +484,8 @@ fn stretch(file: &Path, have: u64, o: &Offer, stop: &AtomicBool, step: &dyn Fn(S
     let mut c = curl(&o.url);
     // Half a minute with next to nothing is a connection that is dead.
     c.args(["--speed-limit", "1000", "--speed-time", "30"]);
+    // GitHub keeps its files elsewhere, and says where.
+    if o.path == APKSIM { c.args(["-L", "--proto-redir", "=https"]); }
     if have > 0 { c.args(["-C", &have.to_string()]); }
     let mut child = c.arg(&o.url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(says("curl"))?;
     let mut from = child.stdout.take().expect("piped");
@@ -512,7 +531,7 @@ fn stretch(file: &Path, have: u64, o: &Offer, stop: &AtomicBool, step: &dyn Fn(S
 pub fn made_up(path: &str, mb: u64, special: bool) -> Offer {
     let (platform, tag) = (path.split('/').next().unwrap_or_default(), path.split('/').nth(1).unwrap_or_default());
     let (name, api) = virt::version(platform);
-    Offer { path: path.into(), name, kind: disk::kind(tag), api, special, revision: "2".into(), bytes: mb * 1_000_000, lacks: None, licence: "google".into(), sha1: "0".repeat(40), url: String::new(), about: String::new() }
+    Offer { path: path.into(), name, kind: disk::kind(tag), api, special, revision: "2".into(), bytes: mb * 1_000_000, lacks: None, licence: "google".into(), hash: "0".repeat(40), url: String::new(), about: String::new() }
 }
 
 pub fn made_up_tool(path: &str, mb: u64) -> Offer {

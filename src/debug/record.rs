@@ -165,7 +165,7 @@ fn picture(s: &mut State) {
     run(s, "Taking a picture…", cmd, move |b, port| {
         let folder = b.state().ok_or("no folder to save in")?.join("screenshots");
         // `shot` takes a name without spaces, and apksim's folder has one: to the temporary folder first.
-        let part = std::env::temp_dir().join(format!("apksim-ui-{}-{port}-keep.png", std::process::id()));
+        let part = std::env::temp_dir().join(format!("vangi-{}-{port}-keep.png", std::process::id()));
         if part.to_string_lossy().contains(char::is_whitespace) { return Err(format!("temp folder has a space: {}", part.display())); }
         let saved = b.command(port, &format!("{cmd} {}", part.display()))
             .and_then(|r| std::fs::read(&part).map_err(|e| format!("{r}: {e}")))

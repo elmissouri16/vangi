@@ -18,7 +18,7 @@ use crate::emulator::camera::Access;
 use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
 use crate::emulator::make::Setup;
-use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting};
+use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting, numbers, own};
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
@@ -85,8 +85,10 @@ pub trait Backend: Send + Sync {
     fn sdk(&self) -> Option<PathBuf> { None }
     /// What apksim says of an APK before it is started, as JSON.
     fn compat(&self, apk: &str) -> Result<String, String> { self.apksim(&["compat", "--json", apk]) }
-    /// An app to try things with, that came with apksim.
-    fn sample(&self) -> Option<PathBuf> { None }
+    /// Whether this app has to get apksim: there is none on this Mac, or only an older one than it was made for.
+    fn wants(&self) -> bool { false }
+    /// Deletes the releases of apksim that this app has got and that are of no use any more.
+    fn tidy(&self) {}
     /// The Android versions and virtual devices, with what they take of the disk.
     fn held(&self) -> Held { Held::default() }
     /// Deletes one for good. How many bytes that freed.
@@ -114,20 +116,26 @@ pub trait Backend: Send + Sync {
     fn open_app(&self, _dir: &Path, _apk: &Path, _replace: Option<&str>, _stop: &AtomicBool, _step: &dyn Fn(Step)) -> Result<(), Refusal> { Err("no Android Emulator".to_owned().into()) }
 }
 
-pub const INSTALL: &str = "brew install aglose/apksim/apksim";
+/// Why there is no program, when that is only a matter of getting it.
+pub const MISSING: &str = "apksim is not on this Mac yet.";
 
-/// Where the `apksim` program is: `$APKSIM_BIN_PATH`, else the newer one of that in this app and an installed one.
+/// Whether `$APKSIM_BIN_PATH` says which program to use.
+fn told() -> bool { std::env::var_os("APKSIM_BIN_PATH").is_some_and(|p| !p.is_empty()) }
+
+/// The one inside this app, when it was packed with one.
+fn bundled() -> Option<PathBuf> { std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/apksim/apksim"))).filter(|p| runnable(p)) }
+
+/// Where the `apksim` program is: `$APKSIM_BIN_PATH`, else the newest of that in this app, those it has got, and an installed one.
 fn program() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var_os(k);
-    let own = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/apksim/apksim"))).filter(|p| runnable(p));
-    let installed = find_program(var);
-    if var("APKSIM_BIN_PATH").is_some_and(|p| !p.is_empty()) { return installed; }
-    newer(own, installed)
+    let installed = find_program(|k| std::env::var_os(k));
+    if told() { return installed; }
+    newer(newer(bundled(), own::dir().and_then(|d| own::newest(&d))), installed)
 }
 
 /// Whether this app runs from a disk image, or from the odd place where macOS puts one that was never moved from Downloads.
-/// Its folder is another one each time then, and apksim's startup cache is only good for one folder.
-pub fn misplaced() -> bool { std::env::current_exe().is_ok_and(|e| e.starts_with("/Volumes") || e.iter().any(|p| p == "AppTranslocation")) }
+/// Its folder is another one each time then, and apksim's startup cache is only good for one folder. That matters only to one
+/// that has apksim inside.
+pub fn misplaced() -> bool { bundled().is_some() && std::env::current_exe().is_ok_and(|e| e.starts_with("/Volumes") || e.iter().any(|p| p == "AppTranslocation")) }
 
 /// The licences of all that is in this app. A build that was not packed has none.
 pub fn licences() -> Option<PathBuf> { Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources/Licences")).filter(|p| p.is_dir()) }
@@ -135,7 +143,7 @@ pub fn licences() -> Option<PathBuf> { Some(std::env::current_exe().ok()?.parent
 /// Of two as new the installed one, so that both the Terminal and this app use the same startup cache. One that does not
 /// say how new it is, is somebody's own build, and there on purpose.
 fn newer(own: Option<PathBuf>, installed: Option<PathBuf>) -> Option<PathBuf> {
-    let of = |p: &PathBuf| std::fs::read_to_string(root(p)?.join("work/release")).ok().map(|r| crate::emulator::store::numbers(&r));
+    let of = |p: &PathBuf| own::release(&root(p)?).map(|r| numbers(&r));
     match (own, installed) {
         (Some(o), Some(i)) => Some(if of(&i).is_some_and(|i| of(&o).is_some_and(|o| i < o)) { o } else { i }),
         (o, i) => o.or(i),
@@ -173,7 +181,7 @@ pub fn in_sdk(c: &mut Command) -> &mut Command { sdk_for(c, std::env::var_os("AN
 
 fn sdk_for(c: &mut Command, told: bool, sdk: Option<PathBuf>) -> &mut Command { if let (false, Some(sdk)) = (told, sdk) { c.env("ANDROID_HOME", sdk); } c }
 
-fn runnable(p: &Path) -> bool {
+pub fn runnable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -278,6 +286,9 @@ pub struct Live {
 impl Live {
     pub fn new() -> Self { Self::at(state_dir()) }
     pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), names: Mutex::default(), seen: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
+
+    /// Looks for the program anew when it is next needed.
+    pub fn again(&self) { *self.program.lock().unwrap() = None; }
 
     /// What to call the APK at `path`. After `adb install` the instance runs a copy of the new build,
     /// `cache/updates/<id>/base.apk`, on the port it had: it keeps the name it had too.
@@ -515,7 +526,7 @@ impl Backend for Live {
         // `~/Library/Application Support/...`, so the temp folder is used instead (apksim writes anywhere).
         // Its own name each time: a picture being saved must not be the next poll's half-written file.
         static N: AtomicU32 = AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!("apksim-ui-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let path = std::env::temp_dir().join(format!("vangi-{}-{}.png", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         if path.to_string_lossy().contains(char::is_whitespace) { return Err(format!("temp folder has a space: {}", path.display())); }
         let png = self.command(inst.port, &format!("shot {}", path.display())).and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()));
         std::fs::remove_file(&path).ok();
@@ -560,13 +571,19 @@ impl Backend for Live {
         if !known.as_deref().is_some_and(runnable) { *known = program(); }
         known.clone().ok_or_else(|| match std::env::var_os("APKSIM_BIN_PATH") {
             Some(p) if !p.is_empty() => format!("APKSIM_BIN_PATH is not a program: {}", p.to_string_lossy()),
-            _ => format!("apksim is not installed. Install it with: {INSTALL}"),
+            _ => MISSING.into(),
         })
     }
 
     fn compat(&self, apk: &str) -> Result<String, String> { if python() { self.apksim(&["compat", "--json", apk]) } else { Err("there is no Python on this Mac".into()) } }
 
-    fn sample(&self) -> Option<PathBuf> { Some(root(&self.program().ok()?)?.join("work/testapp.apk")).filter(|p| p.is_file()) }
+    fn wants(&self) -> bool {
+        if told() { return false; }
+        let Ok(program) = self.program() else { return true };
+        root(&program).and_then(|r| own::release(&r)).is_some_and(|r| numbers(&r) < numbers(&own::offer().revision))
+    }
+
+    fn tidy(&self) { if let (false, Some(dir), Ok(program)) = (told(), own::dir(), self.program()) { own::tidy(&dir, &program); } }
 
     fn running(&self, inst: &Instance) -> bool { crate::ffi::alive(inst.pid) }
 
@@ -577,7 +594,7 @@ impl Backend for Live {
     /// The built-in skins are inside apksim's own archive, so the way to a picture is `skin export`.
     fn skin_picture(&self, skin: &SkinInfo) -> Result<Shot, String> {
         if !skin.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err(format!("odd skin name: {}", skin.name)); }
-        let zip = std::env::temp_dir().join(format!("apksim-ui-{}-{}.zip", std::process::id(), skin.name));
+        let zip = std::env::temp_dir().join(format!("vangi-{}-{}.zip", std::process::id(), skin.name));
         let path = zip.to_string_lossy();
         let png = output(&self.program()?, &["skin", "export", &skin.name, "--out", &path])
             .and_then(|_| output(Path::new("/usr/bin/unzip"), &["-p", &path, &format!("*{}", skin.file)]));

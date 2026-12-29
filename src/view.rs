@@ -375,17 +375,13 @@ fn empty(s: &State, ui: Ui) -> El {
     let t = ui.t;
     let c = col().items_center().gap(8.0);
     if let Some(why) = &s.no_program {
-        let missing = why.ends_with(crate::ctl::INSTALL);
-        let c = c.key("no-program").child(text(if missing { "apksim is not installed" } else { "apksim was not found" }).font(type_::TITLE.lh(20.0)).color(t.text));
-        if !missing { return c.child(text(why.clone()).font(type_::BODY).color(t.text_secondary)); }
-        return c.child(text("Install it in Terminal with").font(type_::BODY).color(t.text_secondary))
-            .child(text(crate::ctl::INSTALL).selectable(true).font(type_::BODY.mono()).color(t.text));
+        if why == crate::ctl::MISSING { return crate::emulator::getting::stage(s, ui); }
+        return c.key("no-program").child(text("apksim was not found").font(type_::TITLE.lh(20.0)).color(t.text)).child(text(why.clone()).font(type_::BODY).color(t.text_secondary));
     }
     c.child(text("No running simulators").font(type_::TITLE.lh(20.0)).color(t.text))
         .child(text("Drop an APK here to start it, or choose one").font(type_::BODY).color(t.text_secondary))
-        .child(row().pt(space::S1).gap(space::S2).child(ui.button("empty-choose", "Choose an APK…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(true, tx)))
-            .children(s.sample.clone().map(|p| ui.button("empty-sample", "Open a Sample App", move |s| crate::manage::sample(s, p.clone())))))
-        .children(s.misplaced.then(|| ui.note("misplaced", "Move apksim UI to your Applications folder first. Opened from anywhere else, it has to set itself up again every time.").w(360.0).wrap().align(rune::Align::Center).pt(space::S3)))
+        .child(row().pt(space::S1).child(ui.button("empty-choose", "Choose an APK…", |_| {}).on_press(|s: &mut State, tx: &mut Tx| s.choose_apk(true, tx))))
+        .children(s.misplaced.then(|| ui.note("misplaced", "Move Vangi to your Applications folder first. Opened from anywhere else, it has to set itself up again every time.").w(360.0).wrap().align(rune::Align::Center).pt(space::S3)))
 }
 
 // ── the right-hand panel ───────────────────────────────────────────────────

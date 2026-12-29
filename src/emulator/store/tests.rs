@@ -7,19 +7,19 @@ use crate::tests::scratch;
 
 /// How the made-up Google behaves.
 #[derive(Clone, Default)]
-struct Moods {
+pub(super) struct Moods {
     /// The connection breaks after so many bytes, as often as this.
-    breaks: Option<(usize, u32)>,
+    pub breaks: Option<(usize, u32)>,
     /// It always sends the whole file.
-    no_ranges: bool,
+    pub no_ranges: bool,
     /// It sends a little at a time.
-    slow: bool,
+    pub slow: bool,
 }
 
-struct Google { base: String, files: Arc<Mutex<Vec<(String, Vec<u8>)>>>, moods: Arc<Mutex<Moods>>, asked: Arc<Mutex<Vec<String>>> }
+pub(super) struct Google { pub base: String, files: Arc<Mutex<Vec<(String, Vec<u8>)>>>, moods: Arc<Mutex<Moods>>, asked: Arc<Mutex<Vec<String>>> }
 
 impl Google {
-    fn new() -> Google {
+    pub fn new() -> Google {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let g = Google { base: format!("http://{}/", l.local_addr().unwrap()), files: Arc::default(), moods: Arc::default(), asked: Arc::default() };
         let (files, moods, asked) = (g.files.clone(), g.moods.clone(), g.asked.clone());
@@ -29,9 +29,9 @@ impl Google {
         });
         g
     }
-    fn has(&self, path: &str, body: Vec<u8>) { let mut f = self.files.lock().unwrap(); f.retain(|f| f.0 != path); f.push((path.into(), body)); }
-    fn is(&self, m: Moods) { *self.moods.lock().unwrap() = m; }
-    fn asked(&self) -> Vec<String> { std::mem::take(&mut *self.asked.lock().unwrap()) }
+    pub fn has(&self, path: &str, body: Vec<u8>) { let mut f = self.files.lock().unwrap(); f.retain(|f| f.0 != path); f.push((path.into(), body)); }
+    pub fn is(&self, m: Moods) { *self.moods.lock().unwrap() = m; }
+    pub fn asked(&self) -> Vec<String> { std::mem::take(&mut *self.asked.lock().unwrap()) }
     fn tools(&self, packages: &str) { self.has(&url(TOOLS), list(packages).replace("sys-img:sdk-sys-img", "sdk:sdk-repository").replace("xmlns:sys-img=", "xmlns:sdk=").into_bytes()); }
     /// All the lists, with these packages in the one of plain versions.
     fn lists(&self, packages: &str) {
@@ -82,7 +82,7 @@ fn package(platform: &str, tag: &str, revision: u32, zip: &[u8], more: &str) -> 
 }
 
 /// A ZIP file of these, by the tool that will unpack it. The same every time it is asked for.
-fn zipped(name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn zipped(name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     static MADE: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(vec![]);
     let mut made = MADE.lock().unwrap();
     if let Some(z) = made.iter().find(|z| z.0 == name) { return z.1.clone(); }
@@ -177,7 +177,7 @@ fn what_arrived_is_kept_until_the_next_try() {
     let file = m.images().join(WAY).join(part_name(&o));
     fs::write(&file, &image(0)[..40_000]).unwrap();
     // One of an older revision is of no use.
-    let old = m.images().join(WAY).join(part_name(&Offer { sha1: "1".repeat(40), ..o.clone() }));
+    let old = m.images().join(WAY).join(part_name(&Offer { hash: "1".repeat(40), ..o.clone() }));
     fs::write(&old, "old").unwrap();
     let h = m.held();
     assert!(h.versions.is_empty() && h.parts.contains(&Part { path: A5.into(), name: "Android 5".into(), kind: "Plain".into(), api: "21".into(), have: 40_000, all: o.bytes }));
@@ -227,7 +227,7 @@ fn it_can_be_stopped_and_thrown_away() {
     assert_eq!(ended, Err(None));
     let h = m.held();
     assert!(h.versions.is_empty() && h.parts.len() == 1 && (10_000..o.bytes).contains(&h.parts[0].have), "{h:?}");
-    discard(&m.sdk, A5).unwrap();
+    discard(&m.images(), A5).unwrap();
     assert!(m.held().parts.is_empty());
 }
 
@@ -382,15 +382,15 @@ fn googles_programs_arrive_where_its_tools_expect_them() {
     fs::create_dir_all(m.images().join(WAY)).unwrap();
     fs::write(m.images().join(WAY).join(part_name(&o)), "half").unwrap();
     assert_eq!(m.held().parts.iter().map(|p| (p.path.as_str(), p.have)).collect::<Vec<_>>(), [(EMULATOR, 4)]);
-    discard(&m.sdk, EMULATOR).unwrap();
+    discard(&m.images(), EMULATOR).unwrap();
     assert!(m.held().parts.is_empty());
 }
 
-/// Gets Google's emulator and `adb` into `APKSIM_UI_REAL_GET`.
+/// Gets Google's emulator and `adb` into `VANGI_REAL_GET`.
 #[test]
 #[ignore = "loads 440 MB from Google"]
 fn real_tools() {
-    let sdk = PathBuf::from(std::env::var_os("APKSIM_UI_REAL_GET").expect("a folder"));
+    let sdk = PathBuf::from(std::env::var_os("VANGI_REAL_GET").expect("a folder"));
     let s = shop(&sdk, &sdk.join("cache"), GOOGLE).unwrap();
     for o in s.tools.iter().filter(|o| o.path != GRAPHICS) {
         let begun = Instant::now();
@@ -399,13 +399,13 @@ fn real_tools() {
     }
 }
 
-/// Gets a version from Google into `APKSIM_UI_REAL_GET`, a folder for an SDK. `APKSIM_UI_REAL_WHICH` names another
+/// Gets a version from Google into `VANGI_REAL_GET`, a folder for an SDK. `VANGI_REAL_WHICH` names another
 /// than the smallest. Reads the licences of the SDK of this Mac, and nothing else of it.
 #[test]
 #[ignore = "loads 200 MB from Google"]
 fn real_get() {
-    let sdk = PathBuf::from(std::env::var_os("APKSIM_UI_REAL_GET").expect("a folder"));
-    let which = std::env::var("APKSIM_UI_REAL_WHICH").unwrap_or(A5.into());
+    let sdk = PathBuf::from(std::env::var_os("VANGI_REAL_GET").expect("a folder"));
+    let which = std::env::var("VANGI_REAL_WHICH").unwrap_or(A5.into());
     fs::create_dir_all(sdk.join("system-images")).unwrap();
     let s = shop(&sdk, &sdk.join("cache"), GOOGLE).unwrap();
     println!("{} offers, {} without the special ones, licences {:?}", s.offers.len(), s.offers.iter().filter(|o| !o.special).count(), s.licences.iter().map(|l| (&l.id, l.text.len())).collect::<Vec<_>>());

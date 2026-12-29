@@ -16,7 +16,7 @@ pub struct Icon {
 pub fn install(app: &App<State>) {
     if std::env::args().skip(1).any(|a| a.starts_with("--")) { return; }
     let to = app.handle();
-    let spec = TraySpec::new("dev.rune.apksim-ui", "apksim UI", glyph()).tooltip("Android simulators").menu(menu(&State::default()))
+    let spec = TraySpec::new("app.vangi", "Vangi", glyph()).tooltip("Android simulators").menu(menu(&State::default()))
         .menu_on_primary_click(true).accept_file_drops(true);
     let made = Tray::new(spec, move |event| match event {
         // The open menu is brought up to date in place.
@@ -69,7 +69,7 @@ pub fn menu(s: &State) -> Vec<TrayItem> {
         TrayItem::submenu("Launch", launch),
         TrayItem::action("console", "Show the Console"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit apksim UI"),
+        TrayItem::action("quit", "Quit Vangi"),
     ]);
     items
 }

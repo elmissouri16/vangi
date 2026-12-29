@@ -1,72 +1,71 @@
 #!/bin/bash
-# Makes the disk image to give away: this app with apksim in it, so that a Mac needs nothing else.
-#   packaging/make.sh            target/pack/apksim-UI-VERSION.dmg
-#   packaging/make.sh app        only the app, target/pack/apksim UI.app
-#   FORMAT=ULFO packaging/make.sh   in 10 s instead of 100, and a tenth larger
+# Makes the disk image to give away.
+#   packaging/make.sh            the app alone: it gets apksim itself on its first start
+#   packaging/make.sh full       with apksim in it, for Macs without a network
+#   packaging/make.sh [full] app only the app, target/pack/Vangi.app (with apksim in it: target/pack/full/Vangi.app)
+#   FORMAT=ULFO packaging/make.sh full   in 10 s instead of 100, and a tenth larger
 # Needs Rust, Python 3 and Rune's own `rune` (packaging/README.md), or RUNE=/path/to/rune.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The apksim release that goes in, with the hashes GitHub lists for its files. Change the three together.
-APKSIM=0.109.0
-APKSIM_SHA=7485404f17abce4ed5e85b903f89e80d079cda49934358dc73607b3691e9b14c
-TESTAPP_SHA=ab830e050b29cacae01ac5085c647e33166fdf3c9c74c20820395b0fea5bc956
-FROM="https://github.com/aglose/apksim/releases/download/v$APKSIM"
+FULL=""
+if [[ "${1:-}" == full ]]; then FULL=1; shift; fi
+[[ $# -eq 0 || "$*" == app ]] || { echo "make.sh: it takes full, app, or both" >&2; exit 1; }
 
 RUNE="${RUNE:-$(command -v rune || true)}"
 [[ -x "$RUNE" ]] || { echo "make.sh: rune is missing. packaging/README.md says how to install it." >&2; exit 1; }
 [[ "$(uname -m)" == arm64 ]] || { echo "make.sh: apksim is for Macs with Apple silicon, and so is this app." >&2; exit 1; }
-PACK=target/pack
-mkdir -p "$PACK/loaded"
-
-# get NAME HASH: loads it once, and never uses one that is not what it should be.
-get() {
-  local file="$PACK/loaded/$1"
-  [[ -f "$file" ]] || { echo "Loading $1"; curl -fL --progress-bar -o "$file.part" "$FROM/$1"; mv "$file.part" "$file"; }
-  [[ "$(shasum -a 256 "$file" | cut -d' ' -f1)" == "$2" ]] || { rm -f "$file"; echo "make.sh: $1 is not the file it should be, and was deleted. Try again." >&2; exit 1; }
-}
-NAME="apksim-$APKSIM-macos-arm64"
-get "$NAME.tar.gz" "$APKSIM_SHA"
-get "apksim-testapp-$APKSIM.apk" "$TESTAPP_SHA"
-
-echo "Unpacking apksim $APKSIM"
+PACK="target/pack${FULL:+/full}"
 rm -rf "$PACK/res"
-mkdir -p "$PACK/res/Licences/apksim"
-tar -xzf "$PACK/loaded/$NAME.tar.gz" -C "$PACK/res"
-mv "$PACK/res/$NAME" "$PACK/res/apksim"
-[[ "$(cat "$PACK/res/apksim/work/release")" == "$APKSIM" ]]
-# It trains its startup cache on this app. With it there, it does not have to load it, and there is something to try.
-cp "$PACK/loaded/apksim-testapp-$APKSIM.apk" "$PACK/res/apksim/work/testapp.apk"
+mkdir -p "$PACK/res/Licences" target/pack/loaded
 
-cp LICENSE "$PACK/res/Licences/apksim UI.txt"
-cp -R "$PACK/res/apksim/"{LICENSE,NOTICE,THIRD-PARTY-NOTICES.md,licenses} "$PACK/res/Licences/apksim/"
+if [[ -n "$FULL" ]]; then
+  # The same release that the app would get, and the same check.
+  pin() { sed -n "s/^$1=//p" packaging/apksim.txt; }
+  APKSIM="$(pin RELEASE)"
+  FILE="target/pack/loaded/$(basename "$(pin URL)")"
+  [[ -f "$FILE" ]] || { echo "Loading apksim $APKSIM"; curl -fL --progress-bar -o "$FILE.part" "$(pin URL)"; mv "$FILE.part" "$FILE"; }
+  [[ "$(shasum -a 256 "$FILE" | cut -d' ' -f1)" == "$(pin SHA256)" ]] || { rm -f "$FILE"; echo "make.sh: $FILE is not the file it should be, and was deleted. Try again." >&2; exit 1; }
+  echo "Unpacking apksim $APKSIM"
+  tar -xzf "$FILE" -C "$PACK/res"
+  mv "$PACK/res/$(basename "$FILE" .tar.gz)" "$PACK/res/apksim"
+  [[ "$(cat "$PACK/res/apksim/work/release")" == "$APKSIM" ]]
+  mkdir "$PACK/res/Licences/apksim"
+  cp -R "$PACK/res/apksim/"{LICENSE,NOTICE,THIRD-PARTY-NOTICES.md,licenses} "$PACK/res/Licences/apksim/"
+fi
+
+cp LICENSE "$PACK/res/Licences/Vangi.txt"
 cp packaging/Fonts.txt "$PACK/res/Licences/"
 python3 -I packaging/licences.py "$PACK/res/Licences"
 
 echo "Building"
 cargo build --release --target-dir target/rel
-rm -rf "$PACK/apksim UI.app"
-"$RUNE" bundle --bin-path target/rel/release/apksim-ui --format app -o "$PACK"
-APP="$PACK/apksim UI.app"
+rm -rf "$PACK/Vangi.app"
+"$RUNE" bundle --bin-path target/rel/release/vangi --format app -o "$PACK"
+APP="$PACK/Vangi.app"
+# The names of its functions are of no use to anyone but a debugger, and a fifth of it.
+strip -x "$APP/Contents/MacOS/"*
 # Not by `rune bundle --resource`, which takes no links, and Java's folder has some. Only the app itself is signed again:
 # apksim's own programs are notarised already, and Java's signature says that it may make code.
-mv "$PACK/res/apksim" "$PACK/res/Licences" "$APP/Contents/Resources/"
+mv "$PACK/res/"* "$APP/Contents/Resources/"
 rmdir "$PACK/res"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
-codesign --verify --strict "$APP/Contents/Resources/apksim/work/jre/bin/java"
-[[ "$("$APP/Contents/Resources/apksim/apksim" --version)" == "apksim $APKSIM" ]]
+if [[ -n "$FULL" ]]; then
+  codesign --verify --strict "$APP/Contents/Resources/apksim/work/jre/bin/java"
+  [[ "$("$APP/Contents/Resources/apksim/apksim" --version)" == "apksim $APKSIM" ]]
+fi
 [[ "${1:-}" == app ]] && { du -sh "$APP"; exit; }
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-DMG="$PACK/apksim-UI-$VERSION.dmg"
+DMG="target/pack/Vangi-$VERSION${FULL:+-with-apksim}.dmg"
 echo "Making the disk image"
 rm -rf "$PACK/disk" "$DMG"
 mkdir "$PACK/disk"
 cp -c -R "$APP" "$PACK/disk/"
 ln -s /Applications "$PACK/disk/Applications"
 cp "packaging/How to Open.txt" "$PACK/disk/"
-hdiutil create -quiet -volname "apksim UI" -srcfolder "$PACK/disk" -fs APFS -format "${FORMAT:-ULMO}" "$DMG"
+hdiutil create -quiet -volname "Vangi" -srcfolder "$PACK/disk" -fs APFS -format "${FORMAT:-ULMO}" "$DMG"
 rm -rf "$PACK/disk"
-(cd "$PACK" && shasum -a 256 "$(basename "$DMG")" | tee "$(basename "$DMG").sha256")
+(cd target/pack && shasum -a 256 "$(basename "$DMG")" | tee "$(basename "$DMG").sha256")
 du -h "$DMG"

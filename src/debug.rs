@@ -105,7 +105,7 @@ pub fn scene(s: &mut State, part: &str) {
         "record" => { s.debug.part = Part::Record; |s| s.debug.record.saved.len() == 2 }
         "tests" => {
             s.debug.part = Part::Tests;
-            let dir = std::env::temp_dir().join(format!("apksim-ui-scene-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("vangi-scene-{}", std::process::id()));
             let apk = dir.join("ComposeApp-debug.apk");
             std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&apk, "")).and_then(|_| std::fs::write(dir.join("launch.info"), format!("apk={}\n", apk.display()))).ok();
             s.instances[0].dir = dir;
