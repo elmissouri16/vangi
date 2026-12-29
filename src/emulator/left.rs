@@ -189,7 +189,8 @@ fn lost(home: &Path) -> Vec<Rest> {
         let has = is_real_dir(&dir);
         if !has && dir.symlink_metadata().is_ok() || has && (fs::canonicalize(&dir).is_ok_and(|d| dirs.contains(&d)) || disk::running(&dir)) { return None; }
         if !(has || says.is_some()) || !settled(if has { &dir } else { &ini }) { return None; }
-        let config = fs::read_to_string(dir.join("config.ini")).ok();
+        // Settings that are there and cannot be read here may still be a device's.
+        let config = match fs::read_to_string(dir.join("config.ini")) { Ok(c) => Some(c), Err(e) if e.kind() == io::ErrorKind::NotFound => None, Err(_) => return None };
         let name = config.as_deref().and_then(|c| value(c, "avd.ini.displayname")).filter(|d| !d.is_empty()).unwrap_or_else(|| n.replace('_', " "));
         let is = if !has { "A device whose folder is gone" } else if config.is_none() { "The folder of a device, without what it is set to" } else { "The folder of a device that was removed" };
         let sure = if has { format!("This deletes what is left of {name}, with any apps and files still in there. It cannot be undone. No program can start it as it is.") } else { format!("This deletes the entry of {name}. There is nothing else of it.") };

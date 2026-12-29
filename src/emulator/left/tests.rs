@@ -151,6 +151,17 @@ fn devices_that_are_none() {
     assert!(m.home.join("fine.avd/config.ini").is_file());
 }
 
+/// The emulator reads it all the same, so it is a device that works.
+#[test]
+fn a_device_whose_settings_cannot_be_read_here_is_none_of_them() {
+    let m = Mac::new("left-odd");
+    let dir = m.device("odd");
+    fs::write(dir.join("config.ini"), b"avd.ini.displayname=T\xe9l\xe9phone\ntarget=android-34\n").unwrap();
+    old(&m.home);
+    assert_eq!(m.left(), []);
+    assert!(m.delete(&Left::Device("odd".into())).is_err() && dir.join("userdata-qemu.img").is_file());
+}
+
 #[test]
 fn a_running_one_is_none_of_them() {
     let m = Mac::new("left-running");
