@@ -12,6 +12,9 @@ static Class named(NSString *name) {
     return NSClassFromString(name);
 }
 
+// Whether it is on the Earth. MapKit throws at a place that is not.
+static BOOL real(CLLocationCoordinate2D at) { return fabs(at.latitude) <= 90 && fabs(at.longitude) <= 180; }
+
 @interface VangiMap : NSObject <NSGestureRecognizerDelegate>
 @property (strong) MKMapView *view;
 @property (strong) MKPointAnnotation *pin;
@@ -31,7 +34,7 @@ static Class named(NSString *name) {
     NSUInteger mine = ++self.click;
     if (NSApp.currentEvent.clickCount > 1) { return; }
     CLLocationCoordinate2D at = [self.view convertPoint:[by locationInView:self.view] toCoordinateFromView:self.view];
-    if (!(fabs(at.latitude) <= 90 && fabs(at.longitude) <= 180)) { return; }
+    if (!real(at)) { return; }
     __weak VangiMap *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         VangiMap *me = weak;
@@ -55,6 +58,8 @@ static Class named(NSString *name) {
 void *vangi_map_new(void *into, double lat, double lon, void (*picked)(void *, double, double), void *to) {
     @autoreleasepool {
         NSView *box = (__bridge NSView *)into;
+        CLLocationCoordinate2D at = { lat, lon };
+        if (!real(at)) { return NULL; }
         MKMapView *view = [[named(@"MKMapView") alloc] initWithFrame:box.bounds];
         if (view == nil) { return NULL; }
         VangiMap *me = [VangiMap new];
@@ -71,7 +76,6 @@ void *vangi_map_new(void *into, double lat, double lon, void (*picked)(void *, d
         click.delegate = me;
         click.delaysPrimaryMouseButtonEvents = NO;
         [view addGestureRecognizer:click];
-        CLLocationCoordinate2D at = { lat, lon };
         view.region = MKCoordinateRegionMake(at, MKCoordinateSpanMake(0.12, 0.12));
         [me move:at];
         return (void *)CFBridgingRetain(me);
@@ -83,11 +87,15 @@ void vangi_map_show(void *map, double lat, double lon, double span) {
     @autoreleasepool {
         VangiMap *me = (__bridge VangiMap *)map;
         CLLocationCoordinate2D at = { lat, lon };
+        if (!real(at)) { return; }
         me.click++;
         [me move:at];
         MKCoordinateSpan now = me.view.region.span;
         if (span > 0) { now = MKCoordinateSpanMake(MIN(span, 60), MIN(span, 60)); }
-        [me.view setRegion:[me.view regionThatFits:MKCoordinateRegionMake(at, now)] animated:YES];
+        MKCoordinateRegion fits = [me.view regionThatFits:MKCoordinateRegionMake(at, now)];
+        // The map ends at 85 degrees. Around a place beyond, no region fits, and MapKit throws when it is told to show that: its edge then.
+        if (!real(fits.center)) { at.latitude = at.latitude > 0 ? 84 : -84; fits = [me.view regionThatFits:MKCoordinateRegionMake(at, now)]; }
+        if (real(fits.center)) { [me.view setRegion:fits animated:YES]; }
     }
 }
 
