@@ -374,7 +374,7 @@ pub struct State {
     /// Commands run in order on one worker for each simulator, so a tap and the swipe after it cannot swap
     /// places, and one that hangs holds up no other.
     pub(crate) queues: HashMap<u16, Queue>,
-    /// What keeps the selected simulator from answering, and whether a finger was down when it began.
+    /// What keeps the selected simulator from answering, and whether a finger was left down on it when it began.
     pub trouble: Option<Trouble>,
     pub(crate) cut: bool,
     /// The settings are being read for the once-a-second look.
@@ -779,7 +779,9 @@ impl State {
             self.stash.insert(old, Kept { shot: self.shot.take(), hash: self.shot_hash, tree: self.tree.take(), dev: std::mem::take(&mut self.dev),
                 stream: self.stream.take(), retry: self.stream_retry, looking: false, trouble: self.trouble.take() });
         }
-        self.selected = Some(port);
+        let left = self.selected.replace(port).filter(|_| self.cut);
+        // It does not answer now, and gets this once it does.
+        if let Some(old) = left { self.enqueue(old, "touch cancel 0 0".into(), Kind::Down); }
         self.pick_mode &= !self.emulated();
         self.watched = self.in_sight(port);
         let k = self.stash.remove(&port).unwrap_or_default();

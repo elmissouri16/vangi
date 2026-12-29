@@ -39,8 +39,13 @@ impl Queue {
         drop(q);
         self.0.more.notify_one();
     }
-    /// Forgets the input still waiting: an app that was stuck must not get all of it at once later.
-    pub fn drop_input(&self) { self.0.jobs.lock().unwrap().0.retain(|j| j.kind == Kind::Command); }
+    /// Forgets the input still waiting: an app that was stuck must not get all of it at once later. True when a finger
+    /// was to be lifted by it: that one is down still.
+    pub fn drop_input(&self) -> bool {
+        let mut lifted = false;
+        self.0.jobs.lock().unwrap().0.retain(|j| { lifted |= j.cmd.starts_with("touch up ") || j.cmd.starts_with("touch cancel "); j.kind == Kind::Command });
+        lifted
+    }
 }
 
 impl Drop for Queue {

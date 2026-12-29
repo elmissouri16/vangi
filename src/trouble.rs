@@ -32,8 +32,8 @@ impl State {
         match (was, &self.trouble) {
             (None, Some(_)) => {
                 // Its worker may be waiting for an answer that never comes: it ends by itself, and a new one starts later.
-                if let Some(q) = self.queues.remove(&port) { q.drop_input(); }
-                self.cut = self.touch.take().is_some();
+                let lifted = self.queues.remove(&port).is_some_and(|q| q.drop_input());
+                self.cut = self.touch.take().is_some() || lifted;
                 (self.second, self.pinch) = (None, None);
             }
             (Some(_), None) => {

@@ -66,6 +66,34 @@ fn a_hung_simulator_is_covered_takes_no_input_and_comes_back_by_itself() {
     run(&mut rt.state, "the finger is taken away", |_| fake.heard.lock().unwrap().iter().any(|c| c == "touch cancel 0 0"));
 }
 
+/// A finger that goes down as the app hangs is not left there, whatever else was to come of it.
+#[test]
+fn a_tap_on_a_hung_simulator_does_not_stay_down() {
+    let all = [false, true].map(|leave| std::thread::spawn(move || {
+        let state = scratch(&format!("tap{leave}"));
+        let fake = Fake::start(&state, std::process::id(), None);
+        let mut child = sleeper();
+        let other = leave.then(|| Fake::start(&state, child.id(), None));
+        let mut s = window(&state);
+        run(&mut s, "a first picture", ready);
+        s.select(fake.port);
+        run(&mut s, "its picture", ready);
+        fake.is(HANG);
+        s.press((10.0, 10.0), (100.0, 200.0));
+        // With another to go to the finger is still down when that happens. Else it was lifted, which waits behind the press.
+        if !leave { s.release((10.0, 10.0), (10.0, 10.0), (100.0, 200.0)); }
+        run(&mut s, "it is noticed", |s| s.trouble == Some(Trouble::Silent));
+        if let Some(o) = &other { s.select(o.port); }
+        fake.is(FINE);
+        let heard = || fake.heard.lock().unwrap().iter().filter(|c| c.starts_with("touch")).map(|c| c[..10].to_owned()).collect::<Vec<_>>();
+        run(&mut s, "the finger is taken away", |_| heard().len() > 1);
+        assert_eq!(heard(), ["touch down", "touch canc"]);
+        child.kill().ok();
+        child.wait().ok();
+    }));
+    for t in all { t.join().unwrap(); }
+}
+
 #[test]
 fn a_hung_simulator_holds_up_no_other_and_a_new_one_is_still_found() {
     let state = scratch("beside");
