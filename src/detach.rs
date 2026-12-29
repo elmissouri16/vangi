@@ -218,9 +218,9 @@ pub fn attach(s: &mut State, port: u16) {
     closed(s, port);
 }
 
-/// Its window is gone, by its own close button or by `attach`.
+/// Its window is gone, by its own close button or by `attach`, or with its simulator, which is off the list then.
 fn closed(s: &mut State, port: u16) {
-    let Some(i) = s.detached.own.iter().position(|o| o.port == port) else { return };
+    let Some(i) = s.detached.own.iter().position(|o| o.port == port) else { return let_go(s) };
     let o = s.detached.own.remove(i);
     if s.selected == Some(port) { s.cancel_touch(); }
     s.stage.insert(o.at.min(s.stage.len()), port);

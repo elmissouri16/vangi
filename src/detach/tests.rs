@@ -264,3 +264,17 @@ fn closing_the_console_leaves_the_windows_and_gives_up_control_with_the_last_of_
     rt.update(|s, _| seen(s, None, true));
     assert!(rt.state.visible && rt.state.in_sight(7401));
 }
+
+#[test]
+fn control_is_given_up_too_when_the_last_window_goes_with_its_simulator() {
+    let (mut rt, mock) = app();
+    rt.state.show_all();
+    rt.update(|s, tx| detach(s, 7401, tx));
+    rt.state.manage.held.push(7400);
+    rt.update(|s, _| console_closed(s));
+    let _ = crate::ctl::Backend::command(&*mock, 7401, "quit");
+    rt.update(|s, _| s.refresh_instances());
+    rt.update(|s, _| closed(s, 7401)); // word of its closing comes later
+    assert!(!rt.state.visible && rt.state.detached.len() == 0);
+    assert!(mock.sent().contains(&"claim release".to_owned()), "nobody is left who could use it");
+}
