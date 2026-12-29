@@ -139,15 +139,17 @@ pub fn listed(s: &mut State) {
     let State { instances, manage: m, .. } = s;
     m.leaving.retain(|pid, _| instances.iter().any(|i| i.pid == *pid));
     m.held.retain(|port| instances.iter().any(|i| i.port == *port));
-    let mut came = None;
-    m.starting.retain_mut(|l| match instances.iter().find(|i| i.apk == l.apk && !l.before.contains(&i.pid)) {
-        Some(i) => { came = Some((i.port, i.pid, std::mem::take(l))); false }
+    let mut came: Vec<(u16, u32, Starting)> = vec![];
+    m.starting.retain_mut(|l| match instances.iter().find(|i| i.apk == l.apk && !l.before.contains(&i.pid) && !came.iter().any(|c| c.1 == i.pid)) {
+        Some(i) => { came.push((i.port, i.pid, std::mem::take(l))); false }
         None => true,
     });
+    // One file launched twice comes up twice: none of these is what the rest still wait for.
+    for l in &mut m.starting { l.before.extend(came.iter().map(|c| c.1)); }
     // It is the one they asked for, unless a finger is on another's screen.
-    if let Some((port, pid, l)) = came {
+    if let Some(port) = came.last().map(|c| c.0) {
         if s.manage.starting.is_empty() { s.note = None; }
-        rescue::came(s, l, pid);
+        for (_, pid, l) in came { rescue::came(s, l, pid); }
         if s.touch.is_none() { s.arrive(port); }
     }
     shown(s); // a slot may be free now, or taken

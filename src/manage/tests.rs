@@ -166,6 +166,27 @@ fn a_failure_long_after_the_launch_reaches_the_launcher_and_the_new_simulator_is
     assert_eq!(rt.state.note, Some(Err("flutter-gallery.apk: it fell over".into())));
 }
 
+#[test]
+fn launches_that_come_up_together_or_are_of_one_file_are_told_apart() {
+    let (mut rt, _) = app();
+    let of = |apk: &str| Starting { apk: apk.into(), before: vec![48377, 48590], path: apk.into(), fixes: vec![rescue::Fix::Move], second: true };
+    // One file twice, of which one is up.
+    rt.state.manage.starting = vec![of("ComposeApp-debug.apk"), of("ComposeApp-debug.apk")];
+    listed(&mut rt.state);
+    assert_eq!((rt.state.manage.starting.len(), rt.state.manage.trials.len()), (1, 1), "the other one is still to come");
+    listed(&mut rt.state);
+    assert_eq!(rt.state.manage.starting.len(), 1, "and is not the first one seen again");
+    let second = Instance { pid: 48999, port: 7409, ..rt.state.instances[0].clone() };
+    rt.state.instances.push(second);
+    listed(&mut rt.state);
+    assert_eq!((rt.state.manage.starting.len(), rt.state.selected), (0, Some(7409)));
+    // Two files at one look: the way each was started is kept for both.
+    rt.state.manage.trials.clear();
+    rt.state.manage.starting = ["rn-demo-release.apk", "flutter-gallery.apk"].map(|a| Starting { before: vec![], ..of(a) }).into();
+    listed(&mut rt.state);
+    assert_eq!((rt.state.manage.starting.len(), rt.state.manage.trials.len(), rt.state.selected), (0, 2, Some(7402)));
+}
+
 // ── recent APKs ────────────────────────────────────────────────────────────
 
 #[test]
