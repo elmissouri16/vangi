@@ -21,6 +21,7 @@ mod mcp;
 mod menu;
 mod mock;
 mod model;
+mod prefs;
 mod queue;
 mod settings;
 mod skin;
@@ -243,6 +244,7 @@ fn main() {
             }),
             // What the emulator keeps, with `--window android`: as it is, and one version about to be deleted.
             ("android", |s| { emulated(s, true); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); }),
+            ("settings-window", |_| rune::scene_window(prefs::window())),
             ("android-get", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); }),
             ("android-licence", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, true); }),
             ("android-coming", |s| { emulated(s, false); rune::scene_window(emulator::manager::window()); emulator::manager::look(s); s.drain(); emulator::getting::scene(s, false); emulator::getting::page(s, false); }),

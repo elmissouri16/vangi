@@ -72,6 +72,7 @@ Pinch on the trackpad for two fingers, or drag with Option held: the second fing
 | Cmd+Shift+A | All simulators at once |
 | Cmd+Option+S, Cmd+Option+I | Sidebar, controls |
 | Cmd+1 to 5 | Tabs |
+| Cmd+, | Settings |
 
 When a simulator stops answering, its last picture is covered and input is not sent. It goes on by itself when the simulator does.
 
@@ -160,13 +161,13 @@ Accented letters are typed as keys. Other scripts and emoji go through the phone
 An assistant such as Claude can use the same phones as you: open an app, read the screen, tap, type, swipe, take screenshots, change settings and read the
 log. It works through [MCP](https://modelcontextprotocol.io), whether Vangi's window is open or not. What it opens appears in the window too.
 
-**To set it up,** choose **Help > Copy Setup for Claude Code** and paste it into Terminal. It is this line:
+**To set it up,** open **Vangi > Settings…** (Cmd+,), press **Copy Command** and paste it into Terminal. It is this line:
 
 ```sh
 claude mcp add --scope user vangi -- /Applications/Vangi.app/Contents/MacOS/vangi mcp
 ```
 
-For other assistants, **Help > Copy Setup for Other AI Assistants** copies what goes into their MCP settings. Move Vangi to Applications first, for the
+For other assistants, **Copy Setup** there copies what goes into their MCP settings. Move Vangi to Applications first, for the
 setup names the place where it is. Then ask, for example:
 
 > Open ~/Downloads/shop.apk in Vangi, put something in the cart, and tell me what looks wrong in dark mode.

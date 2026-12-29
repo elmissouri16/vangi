@@ -38,7 +38,10 @@ fn toggle_launch(s: &mut State) {
 }
 
 fn items() -> Vec<MenuItem<State>> {
+    // Without a menu of its own it stands in the app's, under About.
+    let settings = MenuItem::new("Settings…", crate::prefs::open).id("settings");
     vec![
+        match "mod+,".parse::<Shortcut>() { Ok(k) => settings.key_equivalent(k), Err(_) => settings },
         item("Launch an APK…", "File", "launch", "mod+o", |s, tx| s.choose_apk(true, tx)),
         item("Save Screenshot", "File", "screenshot", "mod+s", |s, _| s.save_screen()),
         // A text field uses this chord itself: to delete to the start of the line.
@@ -63,18 +66,11 @@ fn items() -> Vec<MenuItem<State>> {
         item("Inspector", "View", "tab-3", "mod+3", |s, _| show(s, Tab::Inspect)),
         item("Debug", "View", "tab-4", "mod+4", |s, _| show(s, Tab::Debug)),
         item("Log", "View", "tab-5", "mod+5", |s, _| show(s, Tab::Log)),
-        item("Copy Setup for Claude Code", "Help", "mcp-claude", "", |s, tx| copy_setup(s, tx, crate::mcp::for_claude(), "Copied. Paste it into Terminal and press Return, then ask Claude to open an app in Vangi.")),
-        item("Copy Setup for Other AI Assistants", "Help", "mcp-others", "", |s, tx| copy_setup(s, tx, crate::mcp::for_others(), "Copied. Paste it into the MCP settings of your assistant.")),
-        MenuItem::separator().menu("Help"),
         item("Licences", "Help", "licences", "", |s, _| match crate::ctl::licences() {
             Some(dir) => { std::process::Command::new("/usr/bin/open").arg(dir).status().ok(); }
             None => s.note = Some(Err("Only the packed app has the licences with it.".into())),
         }),
     ]
-}
-
-fn copy_setup(s: &mut State, tx: &mut Tx, what: Option<String>, says: &str) {
-    s.note = Some(match what { Some(w) => { tx.copy(w); Ok(says.into()) } None => Err("Move Vangi to Applications first: the setup names the place where it is.".into()) });
 }
 
 /// Adds the menus, and takes the APKs that Finder opens with this app.

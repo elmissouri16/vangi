@@ -423,6 +423,7 @@ pub struct State {
     /// The parts of the sidebar that are folded away.
     pub folded: crate::fold::Folded,
     pub android: crate::emulator::manager::Manager,
+    pub prefs: crate::prefs::Prefs,
     pub virtuals: crate::emulator::view::Virtuals,
     pub debug: crate::debug::Debug,
     pub skins: Vec<SkinInfo>,
@@ -446,7 +447,7 @@ impl Default for State {
             trouble: None, cut: false, looking: false, second: None, pinch: None, saved: None, dropping: false, no_program: None, misplaced: false, burst_until: 0.0,
             next_follow: 0.0, inflight: 0, refresh_again: false, touch: None, wheel_acc: 0.0,
             stream: None, stream_retry: 0.0, stream_told: HashSet::new(), next_tree: 0.0, visible: true, watched: true,
-            inspect: Default::default(), manage: Default::default(), folded: Default::default(), android: Default::default(), virtuals: Default::default(), debug: Default::default(),
+            inspect: Default::default(), manage: Default::default(), folded: Default::default(), android: Default::default(), prefs: Default::default(), virtuals: Default::default(), debug: Default::default(),
             presets: HashMap::new(), size: TextEdit::default(), size_error: None, settings: Default::default(), detached: Default::default(), numbers: HashMap::new(), icon: None,
             zone: mac_zone(), skins: vec![], skins_for: String::new(), skin_pictures: HashMap::new(),
         }

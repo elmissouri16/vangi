@@ -68,6 +68,7 @@ pub fn menu(s: &State) -> Vec<TrayItem> {
         TrayItem::Separator,
         TrayItem::submenu("Launch", launch),
         TrayItem::action("console", "Show the Console"),
+        TrayItem::action("settings", "Settings…"),
         TrayItem::Separator,
         TrayItem::action("quit", "Quit Vangi"),
     ]);
@@ -91,6 +92,7 @@ fn act(s: &mut State, id: &str, tx: &mut Tx) {
         ("choose", _) => { console(s, tx); s.choose_apk(true, tx); }
         ("loading", _) => crate::emulator::manager::open(s, tx),
         ("console", _) => console(s, tx),
+        ("settings", _) => crate::prefs::open(s, tx),
         ("quit", _) if of.is_empty() => tx.quit(),
         _ => {}
     }
