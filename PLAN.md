@@ -396,6 +396,9 @@ A release that its author deletes would break new installs. Against that: a copy
 100. **What apksim shares goes only to its own output** (`[apksim] shared: …`): not into the log, nor into `events`. A Share button looks dead there.
 101. **An app's question for a permission is not on the screen that is read.** apksim keeps it by itself, so `permission` is asked with every reading and
     each answer says so until it is allowed or denied.
+102. **Some apps never stand still,** such as one with a turning globe: `settle` then fails with "not settled" after all of its time. So what can be read is compared
+    too, and half a second without a change is enough. In one such app a tap went from 3.0 s to 0.9, and opening it from 20 s to 5.
+103. **A swipe on a thing smaller than the swipe** began beside it. It now begins on it, at its edge, and goes as far as before.
 
 ## AI assistants (MCP)
 

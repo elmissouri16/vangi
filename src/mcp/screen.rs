@@ -73,6 +73,13 @@ impl Node {
         out
     }
 
+    /// The nearest place on it, a little in from its edges.
+    pub fn inside(&self, (x, y): Point) -> Point {
+        let [l, t, r, b] = self.at;
+        let near = |v: i32, from: i32, to: i32| v.max(from + (to - from) / 10).min(to - (to - from) / 10);
+        (near(x, l, r), near(y, t, b))
+    }
+
     /// Where a finger hits this and not something that lies on it, such as the star at the end of a row.
     fn point(&self, all: &[Node]) -> Point {
         let on_it: Vec<Box4> = all.iter().filter(|n| n.acts() && n.id != self.id && holds(self.at, n.at) && area(n.at) < area(self.at)).map(|n| n.at).collect();
@@ -292,9 +299,11 @@ impl Seen {
     }
 
     /// Where to put the finger for something named by its ref or by its text.
-    pub fn find(&self, id: Option<&str>, text: Option<&str>) -> Result<Point, String> {
+    pub fn find(&self, id: Option<&str>, text: Option<&str>) -> Result<Point, String> { self.thing(id, text).map(|n| n.point(&self.nodes)) }
+
+    pub fn thing(&self, id: Option<&str>, text: Option<&str>) -> Result<&Node, String> {
         if let Some(id) = id {
-            return self.nodes.iter().find(|n| n.id == id).map(|n| n.point(&self.nodes)).ok_or_else(|| format!("{id} is not on the screen any more. There is now:\n{}", self.list(None)));
+            return self.nodes.iter().find(|n| n.id == id).ok_or_else(|| format!("{id} is not on the screen any more. There is now:\n{}", self.list(None)));
         }
         let want = text.unwrap_or_default().trim().to_lowercase();
         if want.is_empty() { return Err("Say what: ref, text, or x and y.".into()); }
@@ -306,7 +315,7 @@ impl Seen {
         // Nor is the slider below it: a tap would move that to its middle.
         if found.len() > 1 && found.iter().any(|n| !n.set.slider) { found.retain(|n| !n.set.slider); }
         match found[..] {
-            [n] => Ok(n.point(&self.nodes)),
+            [n] => Ok(n),
             [] => Err(format!("Nothing on the screen says {want:?}. There is:\n{}", self.list(None))),
             _ => Err(format!("{} things say {want:?}. Take one by its ref:\n{}", found.len(), found.iter().take(20).map(|n| n.line()).collect::<Vec<_>>().join("\n"))),
         }

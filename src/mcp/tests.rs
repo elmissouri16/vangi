@@ -125,6 +125,34 @@ fn fingers_go_where_the_thing_or_the_picture_says() {
 }
 
 #[test]
+fn an_app_that_never_stands_still_is_not_waited_for_long() {
+    let m = single();
+    m.moves();
+    let begun = std::time::Instant::now();
+    assert!(one(&m, "tap", json!({ "text": "Kyoto" })).unwrap().starts_with("Tapped. In front: MainActivity"));
+    assert!((500..2000).contains(&begun.elapsed().as_millis()), "{:?}", begun.elapsed());
+    // While its words change they are waited for, but not for ever.
+    let (b, begun) = (m.clone(), std::time::Instant::now());
+    let scrolls = std::thread::spawn(move || for _ in 0..30 { b.command(7400, "drag 270 780 270 770 10").ok(); std::thread::sleep(Duration::from_millis(40)); });
+    tools::rest(&*m, 7400, Duration::from_millis(800), Duration::from_millis(500)).unwrap();
+    assert!(begun.elapsed() >= Duration::from_millis(800));
+    scrolls.join().unwrap();
+}
+
+#[test]
+fn a_swipe_on_a_small_thing_starts_on_it() {
+    let m = single();
+    // The button is 100 high, and a swipe goes over a third of the screen.
+    let r = calls(&m, &[("swipe", json!({ "ref": "c90", "direction": "up" })), ("swipe", json!({ "ref": "c14", "direction": "up" })), ("swipe", json!({ "ref": "c99", "direction": "up" }))]);
+    assert!(r[0].is_ok() && r[1].is_ok() && r[2].is_err(), "{r:?}");
+    let sent: Vec<String> = m.sent().into_iter().filter(|c| c.starts_with("drag")).collect();
+    let at = |n: usize| -> Vec<i32> { sent[n].split(' ').skip(1).take(4).map(|v| v.parse().unwrap()).collect() };
+    let (small, list) = (at(0), at(1));
+    assert!((410..=490).contains(&small[0]) && (1050..=1130).contains(&small[1]) && small[1] - small[3] == 390, "{sent:?}");
+    assert_eq!(list[1] - list[3], 390, "{sent:?}");
+}
+
+#[test]
 fn in_an_emulator_too() {
     let m = Arc::new(Mock::new());
     for p in [7400, 7401, 7402] { m.command(p, "quit").unwrap(); }

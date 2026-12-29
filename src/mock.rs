@@ -36,7 +36,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, without: Mutex<bool>, cut: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access>, comes: Mutex<Option<Vec<Instance>>> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, without: Mutex<bool>, cut: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access>, comes: Mutex<Option<Vec<Instance>>>, moves: Mutex<bool> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -76,7 +76,7 @@ impl Mock {
             made: Mutex::default(),
             fresh: Mutex::default(),
             camera: Mutex::new(Access::NotAsked),
-            comes: Mutex::default(),
+            comes: Mutex::default(), moves: Mutex::default(),
         }
     }
 
@@ -85,6 +85,10 @@ impl Mock {
 
     /// What macOS says to the camera, or once it has asked would.
     pub fn eye(&self, a: Access) { *self.camera.lock().unwrap() = a; }
+
+    /// The picture of the app never stands still from now on.
+    #[cfg(test)]
+    pub fn moves(&self) { *self.moves.lock().unwrap() = true; }
 
     /// From now on what is launched comes up, or fails, as its name says.
     #[cfg(test)]
@@ -339,6 +343,7 @@ impl Backend for Mock {
             ("lock" | "home", _) => d.behind = if verb == "lock" { "lock" } else { "home" },
             ("unlock" | "resume", _) => d.behind = "none",
             ("locale", a) if !a.is_empty() => d.locale = a.to_owned(),
+            ("settle", _) if *self.moves.lock().unwrap() => return Err("not settled after 300 ms: a frame is wanted".into()),
             ("settle", _) => return Ok("settled in 1 ms".into()),
             ("ui", "find") => return Ok(found(d.scroll)),
             ("type64" | "rotate", _) => {}

@@ -182,7 +182,7 @@ fn start(desk: &Desk, apk: &Path, flags: &[String], fixes: &[String], call: &Cal
     };
     *held(&port) = Some(i.port);
     // Its first picture. One that crashes over it hangs up here, and says why a moment later.
-    if b.command(i.port, "settle 15000 300").is_err() { if let Ok(f) = ended.recv_timeout(Duration::from_secs(5)) { return Ok(Err(f)); } }
+    if super::tools::rest(b, i.port, Duration::from_secs(15), Duration::from_millis(1500)).is_err() { if let Ok(f) = ended.recv_timeout(Duration::from_secs(5)) { return Ok(Err(f)); } }
     Ok(match ended.recv_timeout(Duration::from_millis(200)) { Ok(f) => Err(f), Err(_) => Ok(i) })
 }
 

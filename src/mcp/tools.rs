@@ -121,7 +121,7 @@ fn tools() -> Vec<Tool> {
             of(json!({ "ref": words("such as c12, from the last answer"), "text": words("what stands on it"), "x": whole("in the last screenshot"), "y": whole("in the last screenshot"), "hold": yes("a long press"), "times": whole("2 is a double tap") })), &[], tap),
         tool("type_text", "Type", Does::Acts, "Types into the field that has the focus, or into one named by `ref` or `into`. Never for passwords.",
             of(json!({ "text": words("what to type; a line break presses Enter"), "ref": words("the field, by its ref"), "into": words("the field, by the text on it"), "replace": yes("empty the field first"), "enter": yes("press Enter at the end") })), &["text"], write),
-        tool("swipe", "Swipe or scroll", Does::Acts, "Moves a finger over the screen. up shows what is further down. Starts in the middle, or on something, or goes from x, y to to_x, to_y of the last screenshot.",
+        tool("swipe", "Swipe or scroll", Does::Acts, "Moves a finger over the screen. up shows what is further down. Starts in the middle, or on something, such as a list or a wheel, or goes from x, y to to_x, to_y of the last screenshot.",
             of(json!({ "direction": choice(&["up", "down", "left", "right"]), "ref": words("start on this"), "text": words("start on what says this, or on the slider of this name"), "x": whole(""), "y": whole(""), "to_x": whole(""), "to_y": whole("") })), &[], swipe),
         tool("press", "Press a key", Does::Acts, "Presses a key. app brings the app back from the home screen; delete is Backspace.", of(json!({ "key": choice(&KEYS), "times": whole("1 to 50") })), &["key"], press),
         tool("change_setting", "Change a setting", Does::Acts, &format!("Changes how the phone is set. {SETTINGS}"),
@@ -146,7 +146,22 @@ fn tell(b: &dyn Backend, i: &Instance, cmd: &str) -> Result<String, String> {
 }
 
 /// Waits until it stands still. Android's own way of reading an emulator's screen waits by itself.
-fn settle(b: &dyn Backend, i: &Instance) { if i.emulated { std::thread::sleep(Duration::from_millis(200)) } else { b.command(i.port, "settle 3000 250").ok(); } }
+fn settle(b: &dyn Backend, i: &Instance) { if i.emulated { std::thread::sleep(Duration::from_millis(200)) } else { rest(b, i.port, Duration::from_secs(3), Duration::from_millis(500)).ok(); } }
+
+/// Waits until a simulator's picture stands still or, for some apps never do, until what can be read on it has been the same for `calm`.
+/// At most for `most`, which is no error.
+pub fn rest(b: &dyn Backend, port: u16, most: Duration, calm: Duration) -> Result<(), String> {
+    let begun = Instant::now();
+    let (mut last, mut since) = (String::new(), begun);
+    loop {
+        match b.command(port, "settle 300 250") { Err(e) if e.contains("not settled") => {} other => return other.map(drop) }
+        let now = b.command(port, "ui find visible=true limit=2000")?;
+        // Nothing to read may be a picture before the first page.
+        let says = ["\"text\":\"", "\"desc\":\""].iter().any(|k| now.split(k).skip(1).any(|t| !t.starts_with('"')));
+        if now != last { (last, since) = (now, Instant::now()); } else if says && since.elapsed() >= calm { return Ok(()); }
+        if begun.elapsed() >= most { return Ok(()); }
+    }
+}
 
 /// Reads the screen and tells all of it.
 pub fn whole(b: &dyn Backend, i: &Instance, s: &mut Seen) -> Result<String, String> {
@@ -252,7 +267,9 @@ fn swipe(desk: &Desk, a: &Args, _: &Call) -> Result<Answer, String> {
     let (from, to) = ((a.number("x")?, a.number("y")?), (a.number("to_x")?, a.number("to_y")?));
     act(desk, a, |b, i, s| {
         let mut start = target(b, i, s, id, text, from)?;
-        if let Some(id) = text.filter(|_| id.is_none()).and_then(|t| s.slider(t)) { start = Some(s.find(Some(id), None)?); }
+        let slider = text.filter(|_| id.is_none()).and_then(|t| s.slider(t));
+        if slider.is_some() { start = Some(s.find(slider, None)?); }
+        let on = if id.or(text).is_some() { Some(s.thing(slider.or(id), text)?) } else { None };
         let (p, q) = match (way, to) {
             (Some(way), (None, None)) => {
                 let (w, h) = size(b, i)?;
@@ -260,7 +277,10 @@ fn swipe(desk: &Desk, a: &Args, _: &Call) -> Result<Answer, String> {
                 let (dx, dy) = match way { "up" => (0, -h / 3), "down" => (0, h / 3), "left" => (-w / 2, 0), "right" => (w / 2, 0), _ => return Err("direction: up, down, left or right".into()) };
                 // Clear of the edges, where a swipe is Android's own.
                 let within = |v: i32, most: i32| v.clamp(most / 16, most - most / 16);
-                ((within(x - dx / 2, w), within(y - dy / 2, h)), (within(x + dx / 2, w), within(y + dy / 2, h)))
+                let p = (within(x - dx / 2, w), within(y - dy / 2, h));
+                // On a small thing, such as a wheel of years, it starts at the edge and goes as far.
+                let p = on.map_or(p, |n| n.inside(p));
+                (p, (within(p.0 + dx, w), within(p.1 + dy, h)))
             }
             (None, (Some(x), Some(y))) => (start.ok_or("Say where it starts: x and y, ref or text.")?, place(s, x, y)?),
             _ => return Err("Give a direction, or to_x and to_y.".into()),
