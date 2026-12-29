@@ -198,6 +198,20 @@ fn a_running_emulator_is_found_and_looked_at() {
 }
 
 #[test]
+fn a_port_is_the_newest_emulators() {
+    let (e, dir) = announced("port", &format!("grpc.port={}\ngrpc.token=secret\n", phone(Default::default())));
+    // Crashed long ago, and its number is another program's by now: here, of the one that runs the tests.
+    let old = dir.join(format!("pid_{}.ini", std::os::unix::process::parent_id()));
+    std::fs::write(&old, "port.serial=6554\navd.name=Old\navd.dir=/avd/old.avd\ngrpc.port=1\ngrpc.token=old\n").unwrap();
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    for _ in 0..2 { assert_eq!(e.instances().iter().map(|i| (i.apk.as_str(), i.device.as_str())).collect::<Vec<_>>(), [("Pixel 9", "Android 14")]); }
+    let first = e.get(6554).unwrap();
+    e.instances();
+    assert!(Arc::ptr_eq(&first, &e.get(6554).unwrap()), "its connection is kept");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
     assert_eq!(e.instances()[0].device, "Android Emulator");

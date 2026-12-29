@@ -268,6 +268,11 @@ impl Emulators {
     pub fn instances(&self) -> Vec<Instance> {
         let dir = self.folder.as_ref().and_then(|f| std::fs::read_dir(f).ok());
         let mut found: Vec<(Instance, Known)> = dir.into_iter().flatten().flatten().filter_map(|e| read(&e.path())).filter(|(i, _)| crate::ffi::alive(i.pid)).collect();
+        // One that crashed leaves its file, and its number may be another program's by now. A port is only one emulator's: that
+        // of the newest file.
+        let written = |i: &Instance| self.folder.as_ref().and_then(|f| f.join(format!("pid_{}.ini", i.pid)).metadata().ok()?.modified().ok());
+        found.sort_by_key(|(i, _)| (i.port, std::cmp::Reverse(written(i))));
+        found.dedup_by_key(|(i, _)| i.port);
         found.sort_by_key(|(i, _)| i.pid);
         let mut known = held(&self.known);
         known.retain(|port, e| found.iter().any(|(i, _)| i.port == *port && i.pid == e.of.pid));
