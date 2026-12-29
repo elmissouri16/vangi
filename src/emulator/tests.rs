@@ -559,6 +559,19 @@ fn a_clipboards_text_stays_out_of_the_log() {
 }
 
 #[test]
+fn what_a_clipboard_did_is_said_of_its_own_phone() {
+    let (mut rt, _mock) = selected();
+    let port = crate::mock::EMULATOR;
+    rt.update(|s, _| view::pasted(s, port, "geheim", false));
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("clip-said").is_some());
+    // Another one, with the same settings.
+    rt.update(|s, _| { let mut i = s.current().unwrap().clone(); i.port = 6558; s.instances.push(i); s.selected = Some(6558); });
+    crate::beside::tests::settle(&mut rt);
+    assert!(rt.find("clip-paste-hint").is_some() && rt.find("clip-said").is_none());
+}
+
+#[test]
 fn command_is_control_for_the_app_in_the_phone() {
     use rune::{Key, KeyEvent, Mods};
     let press = |rt: &mut rune::Runtime<crate::model::State>, c, shift| { rt.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, shift, ..Mods::default() } }); rt.frame(0.02); };

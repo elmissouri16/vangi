@@ -35,8 +35,8 @@ pub struct Virtuals {
     next: f64,
     /// A text from a phone, on its way to the Mac's clipboard: only a window can put it there.
     pub copied: Option<String>,
-    /// How the last use of a clipboard's button went, and whether it was to the phone.
-    clip: Option<(bool, Result<String, String>)>,
+    /// How the last use of a clipboard's button went, of which phone, and whether it was to the phone.
+    clip: Option<(u16, bool, Result<String, String>)>,
     pub map: super::map::Picker,
 }
 
@@ -259,7 +259,7 @@ pub(super) fn pasted(s: &mut State, port: u16, text: &str, typed: bool) {
     let why = if text.is_empty() { "The Mac’s clipboard has no text." } else if text.len() > MOST { "That is too long to paste into Android." } else {
         return s.enqueue(port, format!("paste {text}"), if typed { Kind::Input } else { Kind::Command });
     };
-    s.virtuals.clip = Some((true, Err(why.into())));
+    s.virtuals.clip = Some((port, true, Err(why.into())));
 }
 
 /// A command has been answered. Texts from a clipboard go where they are for, and not into the log.
@@ -269,7 +269,7 @@ pub fn done(s: &mut State, port: u16, cmd: String, res: &mut Result<String, Stri
     match cmd.split(' ').next() {
         Some("paste") => {
             let n = cmd.chars().count() - "paste ".len();
-            if !typed { s.virtuals.clip = Some((true, res.clone().map(|_| format!("Pasted {}", count(n))))); }
+            if !typed { s.virtuals.clip = Some((port, true, res.clone().map(|_| format!("Pasted {}", count(n))))); }
             "paste".into()
         }
         Some("copy" | "cut" | "clipboard") => {
@@ -279,7 +279,7 @@ pub fn done(s: &mut State, port: u16, cmd: String, res: &mut Result<String, Stri
                 // With nothing selected in the phone the Mac's clipboard stays as it is.
                 if n > 0 { s.virtuals.copied = Some(text); }
             }
-            if !typed { s.virtuals.clip = Some((false, res.as_ref().map_err(Clone::clone).and_then(|n| if n == "0 characters" { Err("The phone’s clipboard has no text.".into()) } else { Ok(format!("Copied {n}")) }))); }
+            if !typed { s.virtuals.clip = Some((port, false, res.as_ref().map_err(Clone::clone).and_then(|n| if n == "0 characters" { Err("The phone’s clipboard has no text.".into()) } else { Ok(format!("Copied {n}")) }))); }
             cmd
         }
         _ => cmd,
@@ -323,9 +323,9 @@ fn controls(s: &State, ui: Ui) -> Option<El> {
 fn choices_of<const N: usize>(all: [(String, String); N], now: Option<&str>) -> PopupMenu { items(all.iter().map(|(id, name)| (id.as_str(), name.clone())), now) }
 
 fn clipboards(s: &State, ui: Ui) -> El {
-    let said = |to_phone: bool, hint: &str| match s.virtuals.clip.as_ref().filter(|c| c.0 == to_phone) {
-        Some((_, Ok(r))) => ui.note("clip-said", r.clone()),
-        Some((_, Err(e))) => ui.error("clip-said", e.clone()),
+    let said = |to_phone: bool, hint: &str| match s.virtuals.clip.as_ref().filter(|c| (Some(c.0), c.1) == (s.selected, to_phone)) {
+        Some((_, _, Ok(r))) => ui.note("clip-said", r.clone()),
+        Some((_, _, Err(e))) => ui.error("clip-said", e.clone()),
         None => ui.note(if to_phone { "clip-paste-hint" } else { "clip-copy-hint" }, hint),
     };
     ui.section("Clipboard", vec![
