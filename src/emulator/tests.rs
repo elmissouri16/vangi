@@ -231,6 +231,16 @@ fn one_that_did_not_answer_while_it_started_is_asked_again() {
 }
 
 #[test]
+fn while_one_is_told_to_draw_the_others_do_not_wait() {
+    let (e, a) = (Emulators::at(None), Path::new("/avd/a.avd"));
+    e.wake(a.into());
+    e.draw(a, || { assert!(e.asleep.try_lock().is_ok()); false });
+    let mut told = 0;
+    for _ in 0..2 { e.draw(a, || { told += 1; true }); }
+    assert_eq!(told, 1, "again after it failed, and then no more");
+}
+
+#[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
     assert_eq!(e.instances()[0].device, "Android Emulator");

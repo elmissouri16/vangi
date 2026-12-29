@@ -314,7 +314,7 @@ impl Emulators {
     pub fn look(&self, port: u16) -> Option<Dev> {
         let e = self.get(port)?;
         let dev = e.look().ok()?;
-        if !dev.booting { self.draw(port, &e.of.dir); }
+        if !dev.booting { self.draw(&e.of.dir, || crate::manage::adb::shell(crate::manage::adb::server(), port, "setprop debug.hwui.drawing_enabled 1").is_ok()); }
         Some(dev)
     }
 
@@ -322,11 +322,11 @@ impl Emulators {
     pub fn wake(&self, dir: PathBuf) { held(&self.asleep).push(dir); }
 
     /// Google's images for tests leave out what apps draw, to save time. Apps started from here on are seen.
-    fn draw(&self, port: u16, dir: &Path) {
-        let mut asleep = held(&self.asleep);
-        let Some(i) = asleep.iter().position(|d| d == dir) else { return };
+    fn draw(&self, dir: &Path, tell: impl FnOnce() -> bool) {
+        // Not told with the list held: adb may take long, and every look at any emulator goes by here.
+        let Some(due) = ({ let mut asleep = held(&self.asleep); asleep.iter().position(|d| d == dir).map(|i| asleep.remove(i)) }) else { return };
         // The adb server may not know it yet: again with the next look.
-        if crate::manage::adb::shell(crate::manage::adb::server(), port, "setprop debug.hwui.drawing_enabled 1").is_ok() { asleep.remove(i); }
+        if !tell() { self.wake(due); }
     }
 
     pub fn command(&self, port: u16, cmd: &str) -> Result<String, String> {
