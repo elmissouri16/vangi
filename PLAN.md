@@ -406,6 +406,10 @@ A release that its author deletes would break new installs. Against that: a copy
 108. **A path that ends in a slash hides a link:** the system then says what it leads to. Checks before a deletion go by the path without it, and two devices are compared by where their folders really are.
 109. **Android waits for all of an APK that it was told the size of.** A part that ends early has to be an error here, or the installation hangs for five minutes.
 110. **macOS ends copies of its own programs** (a copied `/bin/sleep` is killed at once), so tests that need a program running in a folder copy themselves there.
+111. **Apple's map throws at a place beyond 85 degrees:** no region fits there. It shows its edge then, with the pin beyond it.
+112. **The emulator's connection takes 16 KB in a frame** and 65,535 bytes before it makes room, for the connection and for each call. Longer requests, such as a pasted text, are cut.
+113. **A crashed emulator leaves its announcement**, and its process number may be another program's by now. Of two files for one port the newer counts.
+114. **Fingers go by how the emulator is turned**, which it only says with a picture. When nobody watches it, it is asked before a finger comes down.
 
 ## AI assistants (MCP)
 
