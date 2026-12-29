@@ -4,6 +4,8 @@
 
 Drop in an APK and it opens in seconds. After that, in under one. No Android Studio, no virtual device to set up.
 
+**[Download for Mac](https://github.com/elmissouri16/vangi/releases/latest)** · Apple silicon, macOS 15 or later
+
 ![Vangi showing one app on three phones at once, with its controls beside them](docs/vangi.png)
 
 ## Two ways to run an app
@@ -44,7 +46,7 @@ but you don't need Android Studio for it: Vangi finds the AVDs you already have,
 
 ## Install
 
-1. Open the disk image (17 MB) and drag Vangi to Applications.
+1. [Download Vangi](https://github.com/elmissouri16/vangi/releases/latest) (the `.dmg`, 17 MB), open it and drag Vangi to Applications.
 2. Open Vangi. The first time, it downloads its simulator by itself.
 3. Drop in an APK.
 
