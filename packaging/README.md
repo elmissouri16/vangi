@@ -15,7 +15,7 @@ permissions are in `Cargo.toml` too, under `[package.metadata.rune.bundle]`.
 - **apksim**, unchanged, with its Java, only in the large one: in `Contents/Resources/apksim`. Which release that is stands in `apksim.txt`, with its
   size and SHA-256, for both: the small app loads that very file itself. For a newer apksim change all four lines there, and run the checks against
   a real apksim ([docs/developing.md](../docs/developing.md)).
-- **Licences** of the fonts and all Rust libraries, and in the large one of apksim and Java, in `Contents/Resources/Licences`. `licences.py` collects the last and stops at one it does not know.
+- **Licences** of the fonts and all Rust libraries, and in the large one of apksim and Java, in `Contents/Resources/Licences`. `licences.py` collects the last and says how many come without a text of their own.
 - **Not in it:** Google's emulator, `adb`, Android versions and the library for Flutter apps. Google's licence does not let others pass them on, so the
   app loads them itself.
 
