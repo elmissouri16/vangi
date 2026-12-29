@@ -160,6 +160,10 @@ fn start(desk: &Desk, apk: &Path, flags: &[String], fixes: &[String], call: &Cal
     let b = &*desk.b;
     let path = apk.to_str().ok_or("The simulator cannot take this file’s name.")?;
     let name = apk.file_name().unwrap_or_default().to_string_lossy();
+    // Which of two that come up is whose, their name does not say. So of one name, the next is started once this one is there.
+    let turn = desk.turn(&name);
+    let first = held(&turn);
+    if call.stopped() { return Err("stopped".into()); }
     let before: Vec<u32> = b.instances().iter().map(|i| i.pid).collect();
     let (tell, ended) = mpsc::channel();
     let falls = desk.falls.clone();
@@ -180,6 +184,7 @@ fn start(desk: &Desk, apk: &Path, flags: &[String], fixes: &[String], call: &Cal
         if let Some(i) = b.instances().into_iter().find(|i| !i.emulated && !before.contains(&i.pid) && i.apk == name) { break i; }
         std::thread::sleep(LOOK);
     };
+    drop(first);
     *held(&port) = Some(i.port);
     // Its first picture. One that crashes over it hangs up here, and says why a moment later.
     if super::tools::rest(b, i.port, Duration::from_secs(15), Duration::from_millis(1500)).is_err() { if let Ok(f) = ended.recv_timeout(Duration::from_secs(5)) { return Ok(Err(f)); } }

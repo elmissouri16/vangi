@@ -23,18 +23,21 @@ pub struct Desk {
     pub b: Arc<dyn Backend>,
     seen: Mutex<HashMap<String, Arc<Mutex<Seen>>>>,
     pub loads: Loads,
+    /// Held while a simulator is started, by the name of its file.
+    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Why simulators that were opened here have ended, the newest last.
     pub falls: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Desk {
-    pub fn new(b: Arc<dyn Backend>) -> Desk { Desk { b, seen: Mutex::default(), loads: Loads::default(), falls: Arc::default() } }
+    pub fn new(b: Arc<dyn Backend>) -> Desk { Desk { b, seen: Mutex::default(), loads: Loads::default(), turns: Mutex::default(), falls: Arc::default() } }
     /// Works with what was last seen of a phone. One at a time.
     pub fn seen<T>(&self, id: &str, f: impl FnOnce(&mut Seen) -> T) -> T {
         let s = held(&self.seen).entry(id.to_owned()).or_default().clone();
         let r = f(&mut held(&s));
         r
     }
+    pub fn turn(&self, file: &str) -> Arc<Mutex<()>> { held(&self.turns).entry(file.to_owned()).or_default().clone() }
     pub fn forget(&self, id: &str) { held(&self.seen).remove(id); }
     pub fn fell(&self, id: &str) -> Option<String> { held(&self.falls).iter().rev().find(|f| f.0.eq_ignore_ascii_case(id)).map(|f| f.1.clone()) }
     pub fn last_fall(&self) -> Option<String> { held(&self.falls).last().map(|f| format!("{}: {}", f.0, f.1)) }

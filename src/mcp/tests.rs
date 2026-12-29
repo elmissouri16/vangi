@@ -342,6 +342,18 @@ impl Backend for Slowly {
 }
 
 #[test]
+fn one_app_opened_twice_at_once_is_two_phones() {
+    let b = Slowly::new();
+    let a = apk("twice.apk");
+    let all = talk(b.clone(), &["phone", "tablet", "tv"].iter().zip(1..).map(|(d, id)| ask(id, "tools/call", json!({ "name": "open_app", "arguments": { "path": a, "device": d } }))).collect::<Vec<_>>());
+    for (id, device) in [(1, "phone"), (2, "tablet"), (3, "tv")] {
+        let said = of(&all, id)["result"]["content"][0]["text"].as_str().unwrap();
+        let port: u16 = said.strip_prefix("sim-").and_then(|s| s.split(' ').next()).unwrap_or_else(|| panic!("{said}")).parse().unwrap();
+        assert_eq!(held(&b.up).iter().find(|u| u.1.port == port).unwrap().1.device, device, "each hears of its own");
+    }
+}
+
+#[test]
 fn the_next_build_waits_until_the_last_one_lets_go_of_its_data() {
     let b = Slowly::new();
     let all = talk(b.clone(), &[ask(1, "tools/call", json!({ "name": "open_app", "arguments": { "path": apk("next.apk"), "phone": "sim-7400" } }))]);
