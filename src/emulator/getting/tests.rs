@@ -189,6 +189,20 @@ fn the_console_and_the_menu_bar_show_what_loads() {
 }
 
 #[test]
+fn one_that_broke_off_does_not_count_as_arrived() {
+    let (mut rt, _) = own();
+    rt.update(|s, _| { s.backend.agree(&Licence { id: "plain".into(), text: String::new() }).unwrap(); look(s); });
+    let s = &mut rt.state;
+    let (offer, seen) = (offer(s, "android-33/google_apis_playstore/arm64-v8a").cloned().unwrap(), Step::Loading { have: 0, rate: 0 });
+    let all = human(offer.bytes);
+    s.android.get.runs.push(Run { offer, way: Arc::new(Way { stop: false.into(), step: Mutex::new(seen) }), seen });
+    want(s, "android-21/default/arm64-v8a");
+    s.drain();
+    assert!(s.android.get.failed.contains_key("android-21/default/arm64-v8a"));
+    assert_eq!(sum(s).unwrap().says, format!("0 bytes of {all}"));
+}
+
+#[test]
 fn how_it_ended_is_said_until_it_is_seen() {
     let (mut rt, _) = own();
     rt.update(|s, _| { want(s, "android-36.1/google_apis_playstore/arm64-v8a"); s.drain(); });

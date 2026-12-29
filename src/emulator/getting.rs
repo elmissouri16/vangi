@@ -174,7 +174,7 @@ fn start(s: &mut State, o: Offer) {
         let quiet = o.path == APKSIM && staged(s);
         let g = &mut s.android.get;
         g.runs.retain(|r| r.offer.path != o.path);
-        g.arrived = if g.runs.is_empty() { 0 } else { g.arrived + o.bytes };
+        g.arrived = if g.runs.is_empty() { 0 } else if got.is_ok() { g.arrived + o.bytes } else { g.arrived };
         match &got {
             _ if quiet => {}
             // One of several: the others are still to be told of.
