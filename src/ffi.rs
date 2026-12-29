@@ -460,6 +460,16 @@ mod tests {
             assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stdout));
             return;
         }
+        // With the first surface macOS looks through the program's folder: seconds, in one that many builds have filled.
+        // SAFETY: a descriptor without a size makes none, which is all that is wanted.
+        unsafe {
+            let d = CFDictionaryCreate(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null());
+            let s = IOSurfaceCreate(d);
+            if !s.is_null() { CFRelease(s); }
+            CFRelease(d);
+        }
+        let feed = Feed { link: Arc::new(Link::default()), inbox: Default::default(), waker: None, frames: Default::default() };
+        let (link, inbox, shown) = (feed.link.clone(), feed.inbox.clone(), feed.inbox.clone());
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let instance = std::thread::spawn(move || {
@@ -479,13 +489,13 @@ mod tests {
                 ring(to, 2 * n + 1, h, w);
                 // In one piece, so that both are there when the frame is read.
                 s.write_all(format!("s {} {w} {h} 4\nf {n} 0 0 0 0\ns {} {h} {w} 4\n", 2 * n, 2 * n + 1).as_bytes()).unwrap();
-                std::thread::sleep(Duration::from_millis(5));
+                // On a busy Mac the next would otherwise overtake it, and it would be left out.
+                let end = Instant::now() + Duration::from_secs(2);
+                while shown.lock().unwrap().len() <= n as usize && Instant::now() < end { std::thread::sleep(Duration::from_millis(1)); }
             }
             // Every frame but the one on screen comes back.
             lines.map_while(Result::ok).take(19).collect::<Vec<_>>()
         });
-        let feed = Feed { link: Arc::new(Link::default()), inbox: Default::default(), waker: None, frames: Default::default() };
-        let (link, inbox) = (feed.link.clone(), feed.inbox.clone());
         let reader = std::thread::spawn(move || watch(port, None, &feed));
         let end = Instant::now() + Duration::from_secs(10);
         while inbox.lock().unwrap().len() < 20 && Instant::now() < end && !reader.is_finished() { std::thread::sleep(Duration::from_millis(2)); }
