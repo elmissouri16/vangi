@@ -35,7 +35,9 @@ impl Pool {
 /// The size of a picture, from its `ImageFormat`. Zero while the display is off.
 fn size(image: &[u8]) -> (u32, u32) {
     let f = In::bytes(image, 1);
-    (In::int(f, 3) as u32, In::int(f, 4) as u32)
+    let (w, h) = (In::int(f, 3), In::int(f, 4));
+    // No display is that large, and its bytes could not be counted.
+    if w.max(h) > 1 << 16 { (0, 0) } else { (w as u32, h as u32) }
 }
 
 /// How far it is turned, in quarters: 1 with the phone's top to the left, 3 to the right.

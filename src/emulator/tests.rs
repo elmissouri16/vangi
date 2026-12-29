@@ -240,6 +240,16 @@ fn while_one_is_told_to_draw_the_others_do_not_wait() {
     assert_eq!(told, 1, "again after it failed, and then no more");
 }
 
+/// What an emulator says is not taken on trust.
+#[test]
+fn a_picture_larger_than_any_display_is_none() {
+    let port = serve(|n, _, _| {
+        let m = Out::default().message(1, Out::default().int(3, 1 << 31).int(4, 1 << 31)).0;
+        [frame(0, 0, n, &message(&m)), trailers(n, "0")].concat()
+    });
+    assert!(matches!(screen::shot(&mut conn(port), &AtomicU8::new(0)), Err(Fail::Status(9, _))));
+}
+
 #[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
