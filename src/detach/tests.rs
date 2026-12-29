@@ -199,6 +199,25 @@ fn the_same_app_twice_is_told_apart_by_a_number_that_stays() {
 }
 
 #[test]
+fn a_new_window_is_as_large_as_the_one_that_was_sized_last() {
+    let (phone, emulator) = ((822.0, 1782.0), (1080.0, 2340.0));
+    let same = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
+    assert!(same(first(phone, None, None), first(emulator, None, None)));
+    let (mut rt, _) = app();
+    // The first one is made larger, on a display of two pixels a point.
+    let at = |w: f32, h: f32, full| WindowPlacement { position: (0, 0), content_position: (0, 0), content_size: ((w * 2.0) as u32, (h * 2.0) as u32), scale: 2.0, maximized: false, minimized: false,
+        full_screen: full, restore: None, display: None, work_area: Some(((0, 0), (3024, 1890))) };
+    placed(&mut rt.state, 7400, at(466.0, 930.0, false));
+    let area = rt.state.detached.area;
+    let next = first(shape(&rt.state, 7401), area, None);
+    assert!(same(next, (466.0, 930.0)) || next.1 > 900.0 && next.1 <= 931.0, "{next:?}");
+    // It stays on the display, and a window over all of it is no measure.
+    assert!(first(phone, Some(4_000_000.0), Some((1512.0, 945.0))).1 <= 945.5);
+    placed(&mut rt.state, 7400, at(1512.0, 945.0, true));
+    assert_eq!(rt.state.detached.area, area);
+}
+
+#[test]
 fn a_new_window_opens_beside_the_last_one_or_over_it_where_the_screen_ends() {
     let at = |x: i32| WindowPlacement { position: (x, 200), content_position: (x, 200), content_size: (800, 1400), scale: 2.0, maximized: false, minimized: false,
         full_screen: false, restore: None, display: Some(((0, 0), (3000, 2000))), work_area: None };

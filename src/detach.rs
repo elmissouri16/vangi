@@ -32,6 +32,9 @@ pub struct Detached {
     frames: HashMap<u16, LiveRev>,
     /// Where each simulator's window was, for the next time it opens.
     places: HashMap<u16, WindowPlacement>,
+    /// How much a screen takes, in square points, in the window that was sized last. The next window goes by it, or a simulator
+    /// that was launched anew would open small beside one that was made larger.
+    area: Option<f32>,
     /// Nobody can see the console; it has been closed.
     console_hidden: bool,
     console_closed: bool,
@@ -138,20 +141,42 @@ pub fn name(s: &mut State, port: u16, tx: &mut Tx) {
     o.title = title;
 }
 
+/// The size of this one's picture, or what it will likely be.
+fn shape(s: &State, port: u16) -> (f32, f32) { s.phone(port).and_then(|p| p.shot).map_or((411.0, 891.0), |x| (x.1.max(1) as f32, x.2.max(1) as f32)) }
+
+/// Notes where a window is now, and how large the screen in it.
+fn placed(s: &mut State, port: u16, at: WindowPlacement) {
+    if !at.maximized && !at.minimized && !at.full_screen {
+        let ((w, h), k) = (shape(s, port), if at.scale > 0.0 { at.scale as f32 } else { 1.0 });
+        let fit = (at.content_size.0 as f32 / k - AROUND.0, at.content_size.1 as f32 / k - AROUND.1);
+        let k = (fit.0 / w).min(fit.1 / h).max(0.0);
+        if k > 0.0 { s.detached.area = Some(w * h * k * k); }
+    }
+    s.detached.places.insert(port, at);
+}
+
+/// How large a window opens for a screen of this shape. `most`: the room on its display.
+fn first(shape: (f32, f32), area: Option<f32>, most: Option<(f32, f32)>) -> (f32, f32) {
+    let (w, h) = shape;
+    let within = |room: (f32, f32)| (room.0 / w).min(room.1 / h);
+    let k = area.map_or(within(FIRST), |a| (a / (w * h)).sqrt());
+    let k = most.map_or(k, |m| k.min(within((m.0 - AROUND.0, m.1 - AROUND.1)).max(0.1)));
+    ((w * k + AROUND.0).max(MIN.0), (h * k + AROUND.1).max(MIN.1))
+}
+
 pub fn window(s: &State, port: u16) -> SharedWindowSpec<State> {
-    let (w, h) = s.phone(port).and_then(|p| p.shot).map_or((411.0, 891.0), |x| (x.1.max(1) as f32, x.2.max(1) as f32));
-    let k = (FIRST.0 / w).min(FIRST.1 / h);
-    let size = ((w * k + AROUND.0).max(MIN.0), (h * k + AROUND.1).max(MIN.1));
+    let last = s.detached.own.last().and_then(|o| o.window.as_ref().and_then(WindowHandle::placement).or_else(|| s.detached.places.get(&o.port).cloned()));
+    let most = last.as_ref().and_then(|p| { let ((_, size), k) = (p.work_area.or(p.display)?, if p.scale > 0.0 { p.scale as f32 } else { 1.0 }); Some((size.0 as f32 / k, size.1 as f32 / k)) });
+    let size = first(shape(s, port), s.detached.area, most);
     let spec = SharedWindowSpec::new(key(port), s.name(port), size, view)
         .min_size(MIN)
         .titlebar(rune::Titlebar::new(BAND))
         .poll(crate::poll)
         // The window in use is the one that the keys, the menus and the console's controls are for.
         .on_focus(|s, on, tx| if let Some(p) = crate::detach::port(tx.window_key()).filter(|p| on && s.detached.has(*p)) { s.select(p) })
-        .on_placement(|s, at, tx| { if let Some(p) = crate::detach::port(tx.window_key()) { s.detached.places.insert(p, at); } false })
+        .on_placement(|s, at, tx| { if let Some(p) = crate::detach::port(tx.window_key()) { placed(s, p, at); } false })
         .on_close(|s, tx| if let Some(p) = crate::detach::port(tx.window_key()) { closed(s, p) });
     if let Some(at) = s.detached.places.get(&port) { return spec.window_placement(at.clone()); }
-    let last = s.detached.own.last().and_then(|o| o.window.as_ref().and_then(WindowHandle::placement).or_else(|| s.detached.places.get(&o.port).cloned()));
     match last { Some(p) => spec.logical_position(next_to(&p, f64::from(size.0))), None => spec }
 }
 

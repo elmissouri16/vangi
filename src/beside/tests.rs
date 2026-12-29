@@ -91,6 +91,7 @@ fn nothing_streams_to_a_console_that_nobody_sees() {
 #[test]
 fn a_locked_one_beside_is_covered_and_has_no_stream_until_it_is_unlocked() {
     let (mut s, b) = all_three();
+    until(&mut s, "the first look", |s| s.stash.get(&7401).is_some_and(|k| !k.looking)); // or the next one would be left out
     b.command(7401, "lock").unwrap();
     s.look_beside();
     until(&mut s, "the lock", |s| s.phone(7401).unwrap().dev.behind.is_some());

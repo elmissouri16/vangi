@@ -218,6 +218,8 @@ fn main() {
             // Google's emulator beside them: running and selected, one that is starting, and one that would not.
             ("emulator", |s| { emulated(s, true); s.select(mock::EMULATOR); }),
             ("emulator-beside", |s| { emulated(s, false); s.show_beside(mock::EMULATOR); emulator::view::start(s, "tests".into()); }),
+            // The two kinds, one of them turned: neither may look small.
+            ("emulator-beside-turned", |s| { emulated(s, true); s.show_beside(mock::EMULATOR); let _ = s.backend.command(mock::EMULATOR, "rotate left"); s.look_beside(); s.drain(); }),
             // Turned on its side, unplugged and somewhere else; and the log of the app in it.
             ("emulator-turned", |s| {
                 emulated(s, true);

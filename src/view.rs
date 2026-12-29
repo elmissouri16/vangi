@@ -110,19 +110,45 @@ fn instance(s: &State, i: &Instance, several: bool, ui: Ui) -> El {
 
 // ── the screens ────────────────────────────────────────────────────────────
 
-/// In how many columns simulators this large show the largest, in `room` for them all.
-fn columns(sizes: &[(f32, f32)], room: (f32, f32)) -> usize {
-    let shown = |cols: usize| {
-        let (w, h) = cell(sizes.len(), cols, room);
-        sizes.iter().map(|(x, y)| { let k = (w / x).min(h / y).max(0.0); k * k * x * y }).sum::<f32>()
-    };
-    (1..=sizes.len().max(1)).fold((1, 0.0), |best, c| { let a = shown(c); if a > best.1 * 1.001 { (c, a) } else { best } }).0
-}
+/// Where one of several stands on the stage, with its line under it, and how large its screen may be.
+#[derive(Clone, Copy, Debug)]
+struct Place { x: f32, y: f32, w: f32, h: f32, fit: (f32, f32) }
 
-/// What one of `n` in `cols` columns may take, without its caption.
-fn cell(n: usize, cols: usize, room: (f32, f32)) -> (f32, f32) {
-    let rows = n.max(1).div_ceil(cols);
-    ((room.0 - GAP * (cols - 1) as f32) / cols as f32, (room.1 - GAP * (rows - 1) as f32) / rows as f32 - CAPTION - 8.0)
+/// Places screens of these sizes in `room`, as large as they go there, and how much of it they take. Each gets the same area, so
+/// that none looks small beside another: a phone that is turned, a tablet or a watch has another shape, but no more of the stage.
+fn places(sizes: &[(f32, f32)], room: (f32, f32)) -> (Vec<Place>, (f32, f32)) {
+    const UNDER: f32 = 8.0 + CAPTION;
+    // The only one may be in its own window.
+    if sizes.is_empty() { return (vec![], (0.0, 0.0)); }
+    // Their shapes, at an area of one.
+    let shapes: Vec<(f32, f32)> = sizes.iter().map(|(x, y)| { let k = (x.max(1.0) * y.max(1.0)).sqrt(); (x.max(1.0) / k, y.max(1.0) / k) }).collect();
+    let tallest = |row: &[(f32, f32)]| row.iter().fold(0.0, |m: f32, u| m.max(u.1));
+    let most = shapes.iter().map(|u| (FIT.0 / u.0).min(FIT.1 / u.1)).fold(f32::MAX, f32::min);
+    let least = shapes.iter().map(|u| 80.0 / u.0.min(u.1)).fold(0.0, f32::max);
+    let large = |cols: usize| {
+        let rows = shapes.chunks(cols);
+        let high = (room.1 - (rows.len() - 1) as f32 * GAP - rows.len() as f32 * (UNDER + 2.0 * BORDER)) / rows.clone().map(tallest).sum::<f32>();
+        rows.map(|r| (room.0 - (r.len() - 1) as f32 * GAP - r.len() as f32 * 2.0 * BORDER) / r.iter().map(|u| u.0).sum::<f32>()).fold(high, f32::min)
+    };
+    let (cols, k) = (1..=shapes.len()).map(|c| (c, large(c))).fold((1, 0.0), |best, c| if c.1 > best.1 * 1.001 { c } else { best });
+    let k = k.min(most).max(least);
+    let width = |r: &[Place]| r.iter().map(|p| p.w).sum::<f32>() + (r.len() - 1) as f32 * GAP;
+    let (mut all, mut wide, mut y) = (vec![], 0.0f32, 0.0);
+    for row in shapes.chunks(cols) {
+        let h = (tallest(row) * k + 2.0 * BORDER).ceil();
+        let mut of: Vec<Place> = row.iter().map(|u| Place { x: 0.0, y, w: (u.0 * k + 2.0 * BORDER).ceil(), h, fit: (u.0 * k, u.1 * k) }).collect();
+        // A name needs more than a narrow screen, where there is room.
+        let spare = ((room.0 - width(&of)) / row.len() as f32).max(0.0).floor();
+        for p in &mut of { p.w += spare.min((156.0 - p.w).max(16.0)); }
+        wide = wide.max(width(&of));
+        y += h + UNDER + GAP;
+        all.push(of);
+    }
+    for row in &mut all {
+        let mut x = ((wide - width(row)) / 2.0).floor();
+        for p in row { p.x = x; x += p.w + GAP; }
+    }
+    (all.concat(), (wide, (y - GAP).max(0.0)))
 }
 
 /// `room`: what the stage has in the window, once that is known.
@@ -156,19 +182,13 @@ fn stage(s: &State, ui: Ui, room: Option<[f32; 2]>) -> El {
         (_, Some((_, w, h))) => (*w as f32, *h as f32),
         _ => (1080.0, 2340.0),
     }).collect();
-    let cols = columns(&sizes, free);
-    let (w, h) = cell(phones.len(), cols, free);
-    let fit = (FIT.0.min(w - 2.0 * BORDER).max(80.0), FIT.1.min(h - 2.0 * BORDER).max(80.0));
     let several = phones.len() > 1;
-    // As large as the largest is drawn, so that they stand together with their names right under them.
-    let drawn = sizes.iter().map(|(x, y)| { let k = (fit.0 / x).min(fit.1 / y); (x * k, y * k) }).fold((0.0, 0.0), |m: (f32, f32), d| (m.0.max(d.0), m.1.max(d.1)));
-    let h = (drawn.1 + 2.0 * BORDER).ceil();
-    let w = if several { w.min(drawn.0.max(140.0) + 2.0 * BORDER + 16.0) } else { w };
+    let (places, (w, h)) = places(&sizes, free);
     // One element for each, wherever it stands, so that a press which selects one goes on as a touch.
-    let grid = if let (true, Some(port)) = (phones.is_empty(), out) { away(s, ui, port, room_w - 32.0) } else { row().key("phones").w((w * cols as f32 + GAP * (cols - 1) as f32).ceil() + 1.0).flex_wrap().justify_center().gap(GAP)
-        .children(phones.iter().map(|p| {
-            let body = device(s, ui, *p, fit).unwrap_or_else(|| blank(p, ui, fit));
-            col().key(format!("phone-{}", p.port)).w(w).items_center().gap(8.0).child(el().h(h).center().child(body)).child(caption(s, p, several, ui))
+    let grid = if let (true, Some(port)) = (phones.is_empty(), out) { away(s, ui, port, room_w - 32.0) } else { el().key("phones").size(w, h)
+        .children(phones.iter().zip(places).map(|(p, at)| {
+            let body = device(s, ui, *p, at.fit).unwrap_or_else(|| blank(p, ui, at.fit));
+            col().key(format!("phone-{}", p.port)).absolute(at.x, at.y).w(at.w).items_center().gap(8.0).child(el().h(at.h).center().child(body)).child(caption(s, p, several, ui))
         })) };
     let nav = row().key("nav").max_w(room_w - 16.0).flex_wrap().justify_center().gap(8.0)
         .child(chip(t, dark, "nav-back".into(), "Back", false, |s| s.send("back")))
@@ -442,4 +462,45 @@ fn command(l: &LogLine, line: bool, ui: Ui) -> El {
                 .child(text(l.cmd.clone()).font(NOTE.mono()).color(ui.t.text).grow(1.0).shrink().min_w(0.0).wrap_anywhere())
                 .children(beside.then(|| answer(text(reply.to_owned())))))
             .children((!beside).then(|| answer(text(reply.to_owned())).w_full().wrap_anywhere())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UPRIGHT: (f32, f32) = (822.0, 1782.0);
+    /// An emulator upright and turned, tablets both ways, a watch, a desktop.
+    const OTHERS: [(f32, f32); 6] = [(1080.0, 2340.0), (2340.0, 1080.0), (1600.0, 2560.0), (2560.0, 1600.0), (454.0, 454.0), (1920.0, 1080.0)];
+
+    #[test]
+    fn no_screen_looks_small_beside_another() {
+        let area = |p: &Place| p.fit.0 * p.fit.1;
+        for room in [(284.0, 498.0), (484.0, 632.0), (604.0, 672.0), (764.0, 772.0), (1136.0, 632.0), (2400.0, 1300.0)] {
+            for a in OTHERS { for b in OTHERS {
+                for sizes in [vec![UPRIGHT, a], vec![UPRIGHT, a, b], vec![a, UPRIGHT, b, UPRIGHT]] {
+                    let (all, (w, h)) = places(&sizes, room);
+                    for (n, p) in all.iter().enumerate() {
+                        let what = format!("{sizes:?} in {room:?}: {all:?}");
+                        assert!((area(p) / area(&all[0]) - 1.0).abs() < 0.01, "{what}");
+                        assert!((p.fit.0 / p.fit.1 / (sizes[n].0 / sizes[n].1) - 1.0).abs() < 0.01, "{what}");
+                        assert!(p.x >= 0.0 && p.x + p.w <= w + 1.0 && p.y + p.h + 8.0 + CAPTION <= h + 1.0 && p.fit.0 + 2.0 * BORDER <= p.w + 0.1 && p.fit.1 + 2.0 * BORDER <= p.h + 0.1, "{what}");
+                        assert!(all[..n].iter().all(|o| o.x + o.w <= p.x || o.y + o.h + CAPTION < p.y), "{what}");
+                    }
+                    // Only the least size may ask for more than there is.
+                    if all.iter().all(|p| p.fit.0.min(p.fit.1) > 80.5) { assert!(w <= room.0 + sizes.len() as f32 && h <= room.1 + sizes.len() as f32, "{sizes:?} in {room:?}: {w}x{h}"); }
+                }
+            } }
+        }
+    }
+
+    #[test]
+    fn a_turned_emulator_leaves_the_phone_beside_it_large() {
+        // The window as it first opens, with both sides open.
+        let (all, _) = places(&[UPRIGHT, (2340.0, 1080.0)], (484.0, 632.0));
+        assert!(all[0].fit.1 > 330.0 && (all[0].fit.1 - all[1].fit.0).abs() < 2.0, "{all:?}");
+        assert!(places(&[], (484.0, 632.0)).0.is_empty());
+        // Alone, it has all the room.
+        let (one, _) = places(&[UPRIGHT], (484.0, 632.0));
+        assert!(one[0].fit.1 > 580.0, "{one:?}");
+    }
 }

@@ -376,6 +376,10 @@ A release that its author deletes would break new installs. Against that: a copy
 90. **Measured for the README** on 2026-12-29 (M3 Pro, load 8 to 10, both without a window, the same Compose sample). apksim 0.109.0, command to first frame: 5.3 s
     the very first time, 1.0 s the next, then 0.36, 0.37, 0.37 and 0.49 s; 90 MB, and 56 MB for its warm spare. Emulator 37.3.10 with Android 14 for tests (3 GB, 4 cores):
     10.1 s to start from cold, 1.6 and 1.7 s with quick start, then 0.2 to 1.6 s to install and 1 s to open; 1.7 GB from cold, 2.7 and 2.8 GB with quick start.
+91. **Several screens get the same area each.** Equal boxes, in the columns that filled the most of the stage, made a phone 119x258 points beside an emulator that was
+    turned, 468 wide, in a window as it first opens. Now both are about 350 long there. Phones of one shape stand as before.
+92. **A phone's own window opens as large as the one sized last.** A simulator that is launched anew has another port, so nothing was known of its window and it
+    opened at the standard size, small beside an emulator's that had been made larger. Upright on the stage the two were equal all along (tried with real ones).
 
 ## Rooted emulators (planned for later)
 

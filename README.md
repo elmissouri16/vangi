@@ -4,6 +4,8 @@
 
 Drop in an APK and it opens in seconds. After that, in under one. No Android Studio, no virtual device to set up.
 
+![Vangi showing one app on three phones at once, with its controls beside them](docs/vangi.png)
+
 ## Two ways to run an app
 
 - **The simulator** runs just the app, without a whole Android phone around it. It is fast and light, and the one to start with.
