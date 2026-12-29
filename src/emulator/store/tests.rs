@@ -415,6 +415,15 @@ fn a_download_that_always_begins_again_gives_up() {
     });
 }
 
+#[test]
+fn no_more_is_kept_than_was_listed() {
+    let m = Mac::new("store-longer");
+    let o = Offer { bytes: 10_000, ..m.offer() };
+    let file = m.cache.join("part");
+    stretch(&file, 0, &o, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().len(), 10_001, "enough to tell that it is another file");
+}
+
 /// Gets Google's emulator and `adb` into `VANGI_REAL_GET`.
 #[test]
 #[ignore = "loads 440 MB from Google"]

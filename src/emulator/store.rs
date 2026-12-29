@@ -492,7 +492,8 @@ fn stretch(file: &Path, have: u64, o: &Offer, stop: &AtomicBool, step: &dyn Fn(S
     if o.path == APKSIM { c.args(["-L", "--proto-redir", "=https"]); }
     if have > 0 { c.args(["-C", &have.to_string()]); }
     let mut child = c.arg(&o.url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(says("curl"))?;
-    let mut from = child.stdout.take().expect("piped");
+    // One byte too many is enough to know that it is another file, which may have no end.
+    let mut from = child.stdout.take().expect("piped").take(o.bytes.saturating_sub(have).saturating_add(1));
     let at = AtomicU64::new(have);
     let written = std::thread::scope(|s| {
         let writer = s.spawn(|| -> std::io::Result<()> {
