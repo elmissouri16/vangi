@@ -11,6 +11,9 @@ const SERVICE: &str = "/android.emulation.control.EmulatorController/";
 const WINDOW: u32 = 64 << 20;
 /// The most one message may hold: a picture of the largest display.
 const MAX_MESSAGE: usize = 128 << 20;
+/// The most a frame may hold, and the room there is for a call until the other side says otherwise.
+const MAX_FRAME: usize = 16 << 10;
+const ROOM: i64 = 65_535;
 
 const DATA: u8 = 0;
 const HEADERS: u8 = 1;
@@ -64,8 +67,10 @@ pub struct Conn {
     token: String,
     /// The call under way, or the last one.
     stream: u32,
-    /// What may still be sent before the other side makes room.
-    room: i64,
+    /// What may still be sent before the other side makes room, on the connection and in the call.
+    room: (i64, i64),
+    /// The room that each new call has.
+    first: i64,
     /// Received and not yet given back as room, for the connection and for the call.
     taken: (u32, u32),
     /// Of the call: what has come of its next message, and how it ended.
@@ -79,7 +84,7 @@ impl Conn {
         s.set_nodelay(true).ok();
         s.set_write_timeout(Some(limit)).ok();
         s.set_read_timeout(Some(limit)).ok();
-        let mut c = Conn { s: BufReader::with_capacity(64 << 10, s), token: token.to_owned(), stream: 0, room: 65_535, taken: (0, 0), got: vec![], ended: Some(Ok(())) };
+        let mut c = Conn { s: BufReader::with_capacity(64 << 10, s), token: token.to_owned(), stream: 0, room: (ROOM, ROOM), first: ROOM, taken: (0, 0), got: vec![], ended: Some(Ok(())) };
         // No header table, no pushes, much room for each call.
         let settings: Vec<u8> = [(1u16, 0u32), (2, 0), (4, WINDOW)].iter().flat_map(|(k, v)| k.to_be_bytes().into_iter().chain(v.to_be_bytes())).collect();
         let mut hello = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
@@ -103,7 +108,7 @@ impl Conn {
     pub fn start(&mut self, method: &str, request: &[u8]) -> Result<(), Fail> {
         debug_assert!(self.idle());
         self.stream = if self.stream == 0 { 1 } else { self.stream + 2 };
-        (self.got, self.ended, self.taken.1) = (vec![], None, 0);
+        (self.got, self.ended, self.taken.1, self.room.1) = (vec![], None, 0, self.first);
         let mut head = vec![];
         for (k, v) in [(":method", "POST"), (":scheme", "http"), (":path", &format!("{SERVICE}{method}")), (":authority", "localhost"),
             ("te", "trailers"), ("content-type", "application/grpc"), ("user-agent", "vangi"), ("authorization", &format!("Bearer {}", self.token))] {
@@ -115,12 +120,24 @@ impl Conn {
         let mut body = vec![0];
         body.extend_from_slice(&(request.len() as u32).to_be_bytes());
         body.extend_from_slice(request);
-        // The other side makes room as it reads, so there is always some for these small requests.
-        while self.room < body.len() as i64 { let f = self.read()?; self.take(f)?; }
-        self.room -= body.len() as i64;
         let mut out = vec![];
         frame(&mut out, HEADERS, END_HEADERS, self.stream, &head);
-        frame(&mut out, DATA, END_STREAM, self.stream, &body);
+        // Most fit into one frame. A long text that is pasted does not, and waits until the other side has made room for it.
+        let mut rest = &body[..];
+        while !rest.is_empty() {
+            let n = rest.len().min(MAX_FRAME).min(self.room.0.min(self.room.1).max(0) as usize);
+            if n == 0 {
+                self.send(&std::mem::take(&mut out))?;
+                let f = self.read()?;
+                self.take(f)?;
+                if self.ended.is_some() { return Ok(()); } // refused before it was all there: `next` says why
+                continue;
+            }
+            let (now, later) = rest.split_at(n);
+            frame(&mut out, DATA, if later.is_empty() { END_STREAM } else { 0 }, self.stream, now);
+            self.room = (self.room.0 - n as i64, self.room.1 - n as i64);
+            rest = later;
+        }
         self.send(&out)
     }
 
@@ -200,9 +217,19 @@ impl Conn {
                 if mine && f.flags & END_STREAM != 0 { self.ended = Some(outcome(&headers(&block))); }
             }
             RST_STREAM if mine => self.ended = Some(Err(Fail::Gone(format!("the emulator broke off its answer (code {})", word(&f.body))))),
-            SETTINGS if f.flags & ACK == 0 => { let mut out = vec![]; frame(&mut out, SETTINGS, ACK, 0, &[]); self.send(&out)?; }
+            SETTINGS if f.flags & ACK == 0 => {
+                // The room of a call is the only one of them that matters here. It holds for the one under way too.
+                for s in f.body.chunks_exact(6).filter(|s| s[..2] == [0, 4]) {
+                    let first = i64::from(word(&s[2..]));
+                    self.room.1 += first - self.first;
+                    self.first = first;
+                }
+                let mut out = vec![]; frame(&mut out, SETTINGS, ACK, 0, &[]);
+                self.send(&out)?;
+            }
             PING if f.flags & ACK == 0 => { let mut out = vec![]; frame(&mut out, PING, ACK, 0, &f.body); self.send(&out)?; }
-            WINDOW_UPDATE if f.stream == 0 => self.room += i64::from(word(&f.body) & 0x7fff_ffff),
+            WINDOW_UPDATE if f.stream == 0 => self.room.0 += i64::from(word(&f.body) & 0x7fff_ffff),
+            WINDOW_UPDATE if mine => self.room.1 += i64::from(word(&f.body) & 0x7fff_ffff),
             GOAWAY => return Err(Fail::Gone("the emulator is closing".into())),
             _ => {}
         }

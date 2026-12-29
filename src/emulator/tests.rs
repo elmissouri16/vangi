@@ -71,6 +71,39 @@ fn calls_follow_each_other_on_one_connection() {
     for i in 0..300u32 { assert_eq!(c.call("echo", &i.to_be_bytes()), Ok(i.to_be_bytes().to_vec())); }
 }
 
+/// As strict as the real one: no frame over 16 KB, and none that there is no room for. More room comes only when all is used up.
+#[test]
+fn a_long_request_goes_in_frames_as_there_is_room() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut s = l.accept().unwrap().0;
+        s.read_exact(&mut [0; 24]).unwrap();
+        s.write_all(&frame(4, 0, 0, &[0, 3, 0, 0, 0, 100, 0, 4, 0, 1, 0x86, 0xa0])).unwrap(); // 100 calls at once, 100,000 bytes for each
+        let (mut all, mut mine, mut got) = (65_535i64, 100_000i64, vec![]);
+        loop {
+            let mut h = [0; 9];
+            if s.read_exact(&mut h).is_err() { return; }
+            let mut body = vec![0; u32::from_be_bytes([0, h[0], h[1], h[2]]) as usize];
+            s.read_exact(&mut body).unwrap();
+            let stream = u32::from_be_bytes([h[5], h[6], h[7], h[8]]);
+            if h[3] == 1 { (mine, got) = (100_000, vec![]); }
+            if h[3] != 0 { continue; }
+            (all, mine) = (all - body.len() as i64, mine - body.len() as i64);
+            // As it does: the connection is of no use any more.
+            if body.len() > 16_384 || all < 0 || mine < 0 { return; }
+            got.extend(body);
+            if h[4] & 1 != 0 { s.write_all(&[frame(0, 0, stream, &message(&(got.len() as u32).to_be_bytes())), trailers(stream, "0")].concat()).unwrap(); continue; }
+            if all == 0 { all = 70_000; s.write_all(&frame(8, 0, 0, &70_000u32.to_be_bytes())).unwrap(); }
+            if mine == 0 { mine = 30_000; s.write_all(&frame(8, 0, stream, &30_000u32.to_be_bytes())).unwrap(); }
+        }
+    });
+    let mut c = conn(port);
+    for len in [200_000usize, 10, 16_384, 70_000, 250_000] { assert_eq!(c.call("setClipboard", &vec![7; len]), Ok((len as u32 + 5).to_be_bytes().to_vec()), "{len}"); }
+    drop(c);
+    server.join().unwrap();
+}
+
 #[test]
 fn a_stream_says_when_a_newer_message_is_there() {
     let port = serve(|n, _, _| [message(b"one"), message(b"two"), message(b"three")].iter().map(|m| frame(0, 0, n, m)).chain([trailers(n, "0")]).flatten().collect());
