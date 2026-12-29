@@ -10,6 +10,7 @@ description = "A native console for apksim, built with Rune"
 rune = { git = "https://github.com/anomalyco/rune", rev = "0d37cf922cfcb891d4fad74a70f79cd95b99cd72", features = ["native-file-dialog"] }
 serde_json = { version = "1", features = ["unbounded_depth"] } # deep Compose trees
 png = "0.17"
+raw-window-handle = "0.6" # what Rune hands the place for the map over with
 flate2 = "1" # what png unpacks with too
 roxmltree = "0.21" # Google's lists of Android versions; brings nothing along but memchr
 

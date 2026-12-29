@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::tok::{radius, space, type_};
-use rune::{ClipboardContent, El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, row, text, text_input};
+use rune::tok::{radius, space};
+use rune::{ClipboardContent, El, Key, KeyEvent, PopupMenu, Tx, col, row, text};
 
 use super::apps::{Refusal, Step};
 use super::device::{MOST, TURNS, place};
@@ -37,9 +37,7 @@ pub struct Virtuals {
     pub copied: Option<String>,
     /// How the last use of a clipboard's button went, and whether it was to the phone.
     clip: Option<(bool, Result<String, String>)>,
-    pub place_open: bool,
-    pub place: TextEdit,
-    place_error: Option<String>,
+    pub map: super::map::Picker,
 }
 
 /// An app on its way into a device.
@@ -294,16 +292,6 @@ pub fn done(s: &mut State, port: u16, cmd: String, res: &mut Result<String, Stri
 pub const TABS: [(&str, &str, Tab); 3] = [("tab-emulator", "Device", Tab::Device), ("tab-debug", "App Log", Tab::Debug), ("tab-log", "Commands", Tab::Log)];
 
 const LEVELS: [u8; 6] = [100, 75, 50, 25, 15, 5];
-/// Where every emulator starts, then some on both sides of Greenwich and of the equator.
-const PLACES: [(&str, &str); 8] = [("37.4220, -122.0840", "Mountain View"), ("37.7749, -122.4194", "San Francisco"), ("40.7128, -74.0060", "New York"), ("51.5074, -0.1278", "London"), ("48.8566, 2.3522", "Paris"),
-    ("35.6762, 139.6503", "Tokyo"), ("-33.8688, 151.2093", "Sydney"), ("-23.5505, -46.6333", "São Paulo")];
-const CUSTOM: &str = "custom";
-
-fn same(a: (f64, f64), b: (f64, f64)) -> bool { (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4 }
-
-/// Which of the places on offer it is at.
-fn place_now(s: &State) -> Option<&'static (&'static str, &'static str)> { let now = s.dev.place?; PLACES.iter().find(|p| place(p.0).is_some_and(|p| same(p, now))) }
-
 /// Notes what was accepted, so that its control shows it at once.
 pub fn remember(s: &mut State, verb: &str, rest: &str) {
     let d = &mut s.dev;
@@ -313,13 +301,6 @@ pub fn remember(s: &mut State, verb: &str, rest: &str) {
         ("battery", Some(b)) => match rest.strip_prefix("charging ") { Some(on) => b.charging = on == "on", None => b.level = rest.parse().unwrap_or(b.level) },
         _ => {}
     }
-}
-
-pub(super) fn go_there(s: &mut State) {
-    s.virtuals.place_error = match place(&s.virtuals.place.text) {
-        Some((lat, lon)) => { s.send(format!("location {lat}, {lon}")); None }
-        None => Some("Type latitude and longitude, like 48.8584, 2.2945".into()),
-    };
 }
 
 /// What it can be set to. Nothing until its Android is up.
@@ -335,26 +316,7 @@ fn controls(s: &State, ui: Ui) -> Option<El> {
         }, |s, id| s.send(format!("battery {id}")))));
         rows.push(ui.switch_row("charging", "Charging", b.charging, move |s| s.send(if b.charging { "battery charging off" } else { "battery charging on" })));
     }
-    let name = place_now(s).map(|p| p.1);
-    rows.push(ui.row("Location", Some(ui.note("place", format!("{:.4}, {:.4}", at.0, at.1))), ui.menu("pick-place", "Location", name.unwrap_or("Custom"), |s| {
-        let now = place_now(s).map_or(CUSTOM, |p| p.0);
-        items(PLACES.iter().map(|(at, name)| (*at, (*name).to_owned())).chain([(CUSTOM, "Custom…".to_owned())]), Some(now))
-    }, |s, id| {
-        s.virtuals.place_open = id == CUSTOM;
-        s.virtuals.place_error = None;
-        if id != CUSTOM { s.send(format!("location {id}")); }
-    })));
-    if s.virtuals.place_open {
-        rows.push(col().key("place-row").w_full().px(space::S2).py(space::S2).gap(6.0)
-            .child(row().w_full().gap(space::S2)
-                .child(ui.field(false, text_input(&s.virtuals.place, type_::LABEL).key("place-typed").label("Latitude and longitude").single_line().grow(1.0).color(ui.t.text)
-                    .placeholder("Latitude, longitude", ui.t.text_secondary)
-                    .on_edit(|s: &mut State| &mut s.virtuals.place)
-                    .on_input_change(|s: &mut State, _| s.virtuals.place_error = None)
-                    .on_submit(|s: &mut State, _| go_there(s)), None))
-                .child(ui.button("place-set", "Set", go_there)))
-            .children(s.virtuals.place_error.as_ref().map(|e| ui.error("place-error", e.clone()))));
-    }
+    rows.extend(super::map::rows(s, ui, at));
     Some(ui.section("Device", rows, None).key("emulator-set"))
 }
 

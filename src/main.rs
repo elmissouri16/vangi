@@ -67,6 +67,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if busy && tx.window_visible() { tx.wake_at(now - ahead + 0.5); }
     let changed = s.drain() || step;
     if let Some(text) = s.virtuals.copied.take() { tx.copy(text); }
+    // The map in the panel, which is only ever in the console.
+    let (map, soon) = if own.is_none() && tx.window_visible() { emulator::map::sync(s) } else { (false, false) };
+    if soon { tx.wake_at(now - ahead + 0.03); }
+    let changed = changed || map;
     if changed { tray::sync(s); }
     if let Some(port) = own { detach::name(s, port, tx); }
     if tx.window_visible() {
@@ -229,7 +233,7 @@ fn main() {
                 emulated(s, true);
                 s.select(mock::EMULATOR);
                 for c in ["rotate left", "battery 15", "battery charging off", "location 48.8584, 2.2945"] { s.send(c); }
-                (s.virtuals.place_open, s.virtuals.place) = (true, rune::TextEdit::new("48.8584, 2.2945"));
+                (s.virtuals.map.open, s.virtuals.map.typed) = (true, rune::TextEdit::new("48.8584, 2.2945"));
             }),
             ("emulator-log", |s| { emulated(s, true); s.select(mock::EMULATOR); debug::scene(s, "emulator"); }),
             // An app that apksim cannot run, to be opened in the emulator; and one in the way of another build there.
@@ -284,8 +288,10 @@ fn main() {
         min_size: Some((960.0, 660.0)),
         ..AppSpec::new("Vangi", (1160.0, 720.0), || {
             let mut s = State::default();
-            if std::env::var_os("VANGI_MOCK").is_some() {
-                s.backend = Arc::new(mock::Mock::new());
+            if let Some(with) = std::env::var_os("VANGI_MOCK") {
+                let mock = mock::Mock::new();
+                if with == "emulator" { mock.emulator(true); }
+                s.backend = Arc::new(mock);
             } else {
                 s.misplaced = ctl::misplaced();
                 s.manage.folder = manage::recent::folder(); // read with the first tick, so never for a scene
@@ -295,7 +301,7 @@ fn main() {
     };
     // Without the console the app goes on: simulators have windows of their own, and there is the menu bar.
     let app = menu::install(rune::App::new(spec).titlebar(rune::Titlebar::new(view::BAND))).keep_running()
-        .on_close(|s, _| detach::console_closed(s)).on_quit(|s, _| manage::closing(s));
+        .on_close(|s, _| { s.virtuals.map.put_away(); detach::console_closed(s) }).on_quit(|s, _| manage::closing(s));
     tray::install(&app);
     app.run();
 }

@@ -139,8 +139,11 @@ the sidebar offers **Open in** a virtual device under the reason. An app that cr
 
 **Its panel:**
 
-- **Device:** turn it upright, left or right (**Rotate** under the screen does the same), battery level, charging, and location: a city
-  or your own `latitude, longitude`. All of it is read back from the device.
+- **Device:** turn it upright, left or right (**Rotate** under the screen does the same), battery level, charging, and location. All of
+  it is read back from the device.
+- **Location:** a city from the menu, or the pin beside it for a map. Click the map to move the phone there, or search for a city or an
+  address above it. `latitude, longitude` can be typed there too. The map and the search are Apple's: they need the internet, and Apple
+  gets what you search for and which area is shown.
 - **Clipboard:** click the phone, then ⌘C, ⌘X and ⌘V work between it and the Mac, ⌘A and ⌘Z inside it. The buttons do the same. Nothing
   is shared until you ask, and what you copy is not written to the log. Up to 200,000 characters.
 - **App Log:** the log of the app in front, following along when that changes, or **Everything**; with search, level, pause and clear.

@@ -1,4 +1,4 @@
-//! The only unsafe code here: `kill(pid, 0)`, file locks, the camera's permission (native/camera.m), memory shared with Google's emulator, and apksim's C
+//! The only unsafe code here: `kill(pid, 0)`, file locks, the camera's permission (native/camera.m), Apple's map (native/map.m), memory shared with Google's emulator, and apksim's C
 //! client for `surfacewatch` (native/surfaceclient.h), which hands over an instance's screen as IOSurfaces. Rune
 //! imports those as textures, so a frame reaches the window with no pixel copied by this process.
 
@@ -138,6 +138,89 @@ pub fn camera_can_ask() -> bool { false }
 pub fn camera_ask() {}
 #[cfg(not(target_os = "macos"))]
 pub fn camera_own() -> Option<String> { None }
+
+#[cfg(target_os = "macos")]
+mod map {
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use rune::NativeView;
+
+    type Click = Box<dyn Fn(f64, f64)>;
+
+    unsafe extern "C" {
+        fn vangi_map_new(into: *mut c_void, lat: f64, lon: f64, picked: extern "C" fn(*mut c_void, f64, f64), to: *mut c_void) -> *mut c_void;
+        fn vangi_map_show(map: *mut c_void, lat: f64, lon: f64, span: f64);
+        fn vangi_map_free(map: *mut c_void);
+        fn vangi_map_guess(words: *const c_char) -> *mut c_char;
+        fn vangi_map_find(words: *const c_char) -> *mut c_char;
+        fn free(p: *mut c_void);
+    }
+
+    /// Apple's map in a view of the window. As that view it stays on the main thread, for a pointer cannot be sent.
+    pub struct Map { map: *mut c_void, click: *mut Click }
+
+    extern "C" fn picked(to: *mut c_void, lat: f64, lon: f64) {
+        // SAFETY: `to` is the `Click` of a `Map` that has not been dropped, which is what stops these calls, on this same thread.
+        unsafe { (*to.cast::<Click>())(lat, lon) }
+    }
+
+    impl Map {
+        /// `None` when there is no window to have it in, or no MapKit.
+        pub fn new(into: &NativeView, at: (f64, f64), click: Click) -> Option<Map> {
+            let RawWindowHandle::AppKit(view) = into.window_handle().ok()?.as_raw() else { return None };
+            let click = Box::into_raw(Box::new(click));
+            // SAFETY: the handle is a live NSView and is only given on the main thread. `click` lives until Drop.
+            let map = unsafe { vangi_map_new(view.ns_view.as_ptr(), at.0, at.1, picked, click.cast()) };
+            let made = Map { map, click };
+            (!map.is_null()).then_some(made)
+        }
+
+        pub fn show(&self, at: (f64, f64), span: f64) {
+            // SAFETY: made by `vangi_map_new` on this thread, and not freed yet.
+            unsafe { vangi_map_show(self.map, at.0, at.1, span) }
+        }
+    }
+
+    impl Drop for Map {
+        fn drop(&mut self) {
+            // SAFETY: each was made in `new` and is given back once; after the first line nobody calls `click`.
+            unsafe {
+                if !self.map.is_null() { vangi_map_free(self.map); }
+                drop(Box::from_raw(self.click));
+            }
+        }
+    }
+
+    fn ask(words: &str, of: unsafe extern "C" fn(*const c_char) -> *mut c_char) -> String {
+        let Ok(words) = CString::new(words) else { return String::new() };
+        // SAFETY: a NUL-terminated text goes in, and one that is ours to free comes out.
+        unsafe {
+            let said = of(words.as_ptr());
+            if said.is_null() { return "!".into(); }
+            let text = CStr::from_ptr(said).to_string_lossy().into_owned();
+            free(said.cast());
+            text
+        }
+    }
+    /// Both wait for the main thread, so they are not for it.
+    pub fn map_guess(words: &str) -> String { ask(words, vangi_map_guess) }
+    pub fn map_find(words: &str) -> String { ask(words, vangi_map_find) }
+}
+#[cfg(target_os = "macos")]
+pub use map::{Map, map_find, map_guess};
+
+#[cfg(not(target_os = "macos"))]
+pub struct Map;
+#[cfg(not(target_os = "macos"))]
+impl Map {
+    pub fn new(_: &rune::NativeView, _: (f64, f64), _: Box<dyn Fn(f64, f64)>) -> Option<Map> { None }
+    pub fn show(&self, _: (f64, f64), _: f64) {}
+}
+#[cfg(not(target_os = "macos"))]
+pub fn map_guess(_: &str) -> String { "!".into() }
+#[cfg(not(target_os = "macos"))]
+pub fn map_find(_: &str) -> String { "!".into() }
 
 #[cfg(target_os = "macos")]
 pub use mac::watch;

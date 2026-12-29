@@ -25,6 +25,7 @@ pub mod left;
 pub mod logcat;
 pub mod make;
 pub mod manager;
+pub mod map;
 pub mod parts;
 pub mod screen;
 pub mod store;

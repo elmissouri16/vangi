@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use super::Emulators;
 use super::apps::{self, Refusal, Step};
 use super::camera::{self, Access};
+use super::map::{self, Found};
 use super::disk::{self, Held, What};
 use super::logcat::App;
 use super::make::{self, Setup};
@@ -107,6 +108,8 @@ impl Backend for Fleet {
     fn make(&self, s: &Setup) -> Result<String, String> { make::make(&virt::home().ok_or(NO_HOME)?, s) }
     fn change(&self, id: &str, old: &Setup, new: &Setup) -> Result<(), String> { make::change(&virt::home().ok_or(NO_HOME)?, virt::sdk().as_deref(), id, old, new) }
     fn camera(&self, ask: bool) -> Access { camera::access(ask) }
+    fn guess(&self, words: &str) -> Result<Vec<(String, String)>, String> { map::guess(words) }
+    fn locate(&self, words: &str) -> Result<Option<Found>, String> { map::locate(words) }
     fn start_virtual(&self, id: &str, failed: Box<dyn FnOnce(String) + Send>) -> Result<Option<&'static str>, String> {
         let device = virt::list().into_iter().find(|v| v.id == id);
         let config = device.as_ref().and_then(|v| std::fs::read_to_string(v.dir.join("config.ini")).ok()).unwrap_or_default();

@@ -400,6 +400,7 @@ A release that its author deletes would break new installs. Against that: a copy
     too, and half a second without a change is enough. In one such app a tap went from 3.0 s to 0.9, and opening it from 20 s to 5.
 103. **A swipe on a thing smaller than the swipe** began beside it. It now begins on it, at its edge, and goes as far as before.
 104. **`logcat -T 5000 --uid=…` does not give an app's last 5000 lines:** it counts over everyone's first. On a Google Play phone with 112 000 lines that left 3 of an app's 67. One app's log is now asked for from a time long past, which is as fast; the window keeps the last 5000 of it as before.
+105. **Apple's map costs about 200 MB while it is in sight** (114 MB without, 324 MB with it) and gives it back within ten seconds. So MapKit is not linked but loaded when the map is first opened, and the map is dropped when it goes out of sight. A click counts only after 0.25 s without a second one, so that a double click still zooms, and never on the map's own buttons.
 
 ## AI assistants (MCP)
 

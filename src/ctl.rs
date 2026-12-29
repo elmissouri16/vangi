@@ -15,6 +15,7 @@ use crate::manage::launch::Failure;
 use crate::feed::Feed;
 use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::camera::Access;
+use crate::emulator::map::Found;
 use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
 use crate::emulator::make::Setup;
@@ -108,6 +109,10 @@ pub trait Backend: Send + Sync {
     /// Makes a device. Its id.
     fn make(&self, _: &Setup) -> Result<String, String> { Err("no Android Emulator".into()) }
     fn change(&self, _id: &str, _old: &Setup, _new: &Setup) -> Result<(), String> { Err("no Android Emulator".into()) }
+    /// Names of places that begin like that, and where those are. Waits for the answer.
+    fn guess(&self, _words: &str) -> Result<Vec<(String, String)>, String> { Err("no map".into()) }
+    /// Where a place is.
+    fn locate(&self, _words: &str) -> Result<Option<Found>, String> { Err("no map".into()) }
     /// Whether a device may use the Mac's camera. With `ask` the user is asked if need be: that waits for the answer.
     fn camera(&self, _ask: bool) -> Access { Access::Yes }
     /// Starts one. `failed` hears why it ended, if that was not asked for, then or later. Says why it has a made-up picture

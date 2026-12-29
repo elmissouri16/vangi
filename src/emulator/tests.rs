@@ -346,6 +346,38 @@ fn selected() -> (rune::Runtime<crate::model::State>, Arc<crate::mock::Mock>) {
 }
 
 #[test]
+fn a_place_is_found_by_its_name_or_on_the_map() {
+    let (mut rt, mock) = selected();
+    let n = mock.sent().len();
+    let texts = |rt: &rune::Runtime<crate::model::State>| -> Vec<String> { rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect() };
+    let write = |rt: &mut rune::Runtime<crate::model::State>, words: &str| { rt.update(|s, _| { s.virtuals.map.typed = rune::TextEdit::new(words); super::map::typed(s); }); crate::beside::tests::settle(rt); };
+    click(&mut rt, "map-toggle");
+    write(&mut rt, "par");
+    assert!(texts(&rt).contains(&"Paraguay".to_owned()) && rt.find("guess-2").is_some() && rt.find("guess-3").is_none());
+    write(&mut rt, "zz");
+    assert!(rt.find("guess-0").is_none() && rt.find("place-error").is_some());
+    // Coordinates are not looked up.
+    write(&mut rt, "1.5, 2.5");
+    assert!(rt.find("guess-0").is_none() && rt.find("place-error").is_none());
+    write(&mut rt, "paris, t");
+    click(&mut rt, "guess-0");
+    assert_eq!(rt.state.dev.place, Some((33.660067, -95.555396)));
+    assert!(texts(&rt).contains(&"Paris, TX".to_owned()) && rt.find("guess-0").is_none() && rt.state.virtuals.map.typed.text.is_empty(), "the menu says what it is called");
+    // A click on the map has no name.
+    rt.update(|s, _| super::map::clicked(s, (10.123_456_789, 20.0)));
+    crate::beside::tests::settle(&mut rt);
+    assert!(texts(&rt).contains(&"Custom".to_owned()) && texts(&rt).contains(&"10.1235, 20.0000".to_owned()));
+    assert_eq!(mock.sent()[n..], ["location 33.660067, -95.555396", "location 10.123457, 20"]);
+    click(&mut rt, "map-toggle");
+    assert!(rt.find("map").is_none() && rt.find("place-typed").is_none());
+    // Not for a simulator of apksim's.
+    rt.update(|s, _| s.select(7400));
+    crate::beside::tests::settle(&mut rt);
+    rt.update(|s, _| super::map::clicked(s, (1.0, 1.0)));
+    assert_eq!(mock.sent().iter().filter(|c| c.starts_with("location")).count(), 2);
+}
+
+#[test]
 fn its_settings_are_shown_and_changed_in_the_panel() {
     let (mut rt, mock) = selected();
     let n = mock.sent().len();
@@ -357,13 +389,12 @@ fn its_settings_are_shown_and_changed_in_the_panel() {
     click(&mut rt, "nav-rotate");
     click(&mut rt, "charging");
     assert_eq!(rt.state.dev.battery, Some(device::Battery { level: 80, charging: false }));
-    rt.update(|s, _| (s.virtuals.place_open, s.virtuals.place) = (true, rune::TextEdit::new("here")));
-    crate::beside::tests::settle(&mut rt);
-    click(&mut rt, "place-set");
+    click(&mut rt, "map-toggle");
+    assert!(rt.find("map").is_some());
+    let enter = |rt: &mut rune::Runtime<crate::model::State>, words: &str| { rt.update(|s, _| { s.virtuals.map.typed = rune::TextEdit::new(words); super::map::enter(s); }); crate::beside::tests::settle(rt); };
+    enter(&mut rt, "nowhere at all");
     assert!(rt.find("place-error").is_some());
-    rt.update(|s, _| s.virtuals.place = rune::TextEdit::new("-23.5505 -46.6333"));
-    std::thread::sleep(Duration::from_millis(450));
-    click(&mut rt, "place-set");
+    enter(&mut rt, "-23.5505 -46.6333");
     assert!(rt.find("place-error").is_none() && rt.state.dev.place == Some((-23.5505, -46.6333)));
     assert_eq!(mock.sent()[n..], ["rotate right", "rotate upright", "rotate left", "battery charging off", "location -23.5505, -46.6333"]);
     // Until Android is up there is nothing to set.

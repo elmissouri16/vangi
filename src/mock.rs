@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use crate::ctl::Backend;
 use crate::emulator::apps::{Refusal, Step};
 use crate::emulator::camera::Access;
+use crate::emulator::map::Found;
 use crate::emulator::device::{self, Battery};
 use crate::emulator::disk::{Device, Held, Version, What};
 use crate::emulator::left::{Left, Rest};
@@ -266,6 +267,13 @@ impl Backend for Mock {
         Ok(())
     }
     fn discard(&self, path: &str) -> Result<(), String> { self.sent.lock().unwrap().push(format!("discard {path}")); *self.breaks.lock().unwrap() = None; Ok(()) }
+    fn guess(&self, words: &str) -> Result<Vec<(String, String)>, String> {
+        let all = [("Eiffel Tower", "5 Avenue Anatole France, 75007 Paris, France"), ("Paris", "France"), ("Paris, TX", "United States"), ("Paraguay", "")];
+        Ok(all.iter().filter(|p| p.0.to_lowercase().starts_with(&words.to_lowercase())).map(|p| (p.0.to_owned(), p.1.to_owned())).collect())
+    }
+    fn locate(&self, words: &str) -> Result<Option<Found>, String> {
+        Ok(words.starts_with("Paris, TX").then(|| Found { name: "Paris".into(), at: (33.660067, -95.555396), span: 0.1 }))
+    }
     fn camera(&self, ask: bool) -> Access {
         let mut a = self.camera.lock().unwrap();
         if ask && *a == Access::NotAsked { self.sent.lock().unwrap().push("ask for the camera".into()); *a = Access::Yes; }

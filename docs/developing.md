@@ -7,7 +7,7 @@ The plan and what was found on the way: [PLAN.md](../PLAN.md).
 
 ```sh
 cargo run --release             # the real thing: gets apksim when there is none
-VANGI_MOCK=1 cargo run      # a window against a built-in fake simulator
+VANGI_MOCK=1 cargo run      # a window against a built-in fake simulator; VANGI_MOCK=emulator has a fake emulator too
 ```
 
 `APKSIM_BIN_PATH` names another `apksim` program to use, and `APKSIM_HOME` another folder for what apksim writes. An installed one is never looked for.
