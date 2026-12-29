@@ -212,6 +212,25 @@ fn a_port_is_the_newest_emulators() {
 }
 
 #[test]
+fn one_that_did_not_answer_while_it_started_is_asked_again() {
+    // Its Android is not up at the first question.
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let port = serve(move |n, path, _| {
+        let entry = |k: &str, v: &str| Out::default().text(1, k).text(2, v);
+        let up = path != "getStatus" || asked.fetch_add(1, Ordering::Relaxed) > 0;
+        let body = Out::default().int(3, up.into()).message(5, Out::default().message(1, entry("hw.lcd.width", "1080")).message(1, entry("hw.lcd.height", "2340"))).message(7, entry("androidVersion", "14.0 (U) - API 34")).0;
+        [frame(0, 0, n, &message(&body)), trailers(n, "0")].concat()
+    });
+    let (e, dir) = announced("silent", &format!("grpc.port={port}\ngrpc.token=secret\n"));
+    assert_eq!(e.instances()[0].device, STARTING);
+    *held(&e.get(6554).unwrap().trouble) = Some(Trouble::Silent);
+    let end = Instant::now() + Duration::from_secs(3);
+    while e.instances()[0].device == STARTING && Instant::now() < end { std::thread::sleep(Duration::from_millis(10)); }
+    assert_eq!((e.instances()[0].device.as_str(), e.trouble(6554)), ("Android 14", None));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn one_whose_owner_keeps_it_says_so() {
     let (e, dir) = announced("kept", "grpc.port=8554\n");
     assert_eq!(e.instances()[0].device, "Android Emulator");

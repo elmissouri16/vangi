@@ -70,6 +70,8 @@ struct Emulator {
     trouble: Mutex<Option<Trouble>>,
     /// Android has started. It stays so.
     up: AtomicBool,
+    /// It did not answer, and is being asked again.
+    asking: AtomicBool,
     /// How far the last picture was turned: `screen` says so, for the fingers.
     turned: AtomicU8,
     /// When something was last pasted.
@@ -279,15 +281,23 @@ impl Emulators {
         let all: Vec<(Instance, Arc<Emulator>)> = found.into_iter().map(|(i, of)| {
             // The service comes a moment after the announcement.
             if known.get(&i.port).is_none_or(|e| e.of.grpc != of.grpc || e.of.token != of.token) {
-                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false), turned: AtomicU8::new(0), pasted: Mutex::default(), typed: Mutex::default() }));
+                known.insert(i.port, Arc::new(Emulator { of, conn: Mutex::default(), facts: Mutex::default(), scroll: Mutex::default(), trouble: Mutex::default(), up: AtomicBool::new(false), asking: AtomicBool::new(false), turned: AtomicU8::new(0), pasted: Mutex::default(), typed: Mutex::default() }));
             }
             let e = known[&i.port].clone();
             (i, e)
         }).collect();
         drop(known);
-        // Each is asked until it is up, selected or not. One that does not answer holds up the list only once.
+        // Each is asked until it is up, selected or not. One that does not answer holds up the list only once: from then on it
+        // is asked beside it.
         all.into_iter().map(|(mut i, e)| {
-            if !e.up.load(Ordering::Relaxed) && !e.of.token.is_empty() && *held(&e.trouble) != Some(Trouble::Silent) { e.look().ok(); }
+            if !e.up.load(Ordering::Relaxed) && !e.of.token.is_empty() {
+                let silent = *held(&e.trouble) == Some(Trouble::Silent);
+                if !silent { e.look().ok(); }
+                else if !e.asking.swap(true, Ordering::Relaxed) {
+                    let e = e.clone();
+                    std::thread::spawn(move || { e.look().ok(); e.asking.store(false, Ordering::Relaxed); });
+                }
+            }
             let android = held(&e.facts).as_ref().map(|f| f.android.clone()).unwrap_or_default();
             if e.up.load(Ordering::Relaxed) || e.of.token.is_empty() { i.device = called(&android); }
             i
