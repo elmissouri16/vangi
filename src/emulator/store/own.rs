@@ -39,10 +39,10 @@ pub fn have(dir: &Path, revision: &str) -> Option<PathBuf> { Some(dir.join(revis
 
 /// Gets it. It is never run, nor unpacked, unless it is the very file that this app names.
 pub fn get(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
-    by_turn(dir, o, stop, step, |file, new| {
+    by_turn(dir, o, stop, step, |file, new, lock| {
         // Another copy of this app may have got it meanwhile.
         if !whole(&dir.join(&o.revision), &o.revision) {
-            unpacked(dir, file, new, o, o.bytes * 2, stop, step)?;
+            unpacked(dir, file, new, o, o.bytes * 2, lock, stop, step)?;
             let made = match &folders(new)[..] { [one] => new.join(one), _ => new.to_owned() };
             if !whole(&made, &o.revision) { return Err(Some(format!("What arrived holds no apksim {}.", o.revision))); }
             if stop.load(Ordering::Relaxed) { return Err(None); }

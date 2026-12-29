@@ -328,11 +328,11 @@ pub fn discard(dir: &Path, path: &str) -> Result<(), String> {
 /// Gets a version, or its newer revision. Blocks for as long as that takes; one at a time, whoever asks. `busy` names
 /// the running device that needs the installed one, when there is one.
 pub fn get(sdk: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
-    by_turn(&sdk.join("system-images"), o, stop, step, |file, new| one(sdk, file, new, o, busy, stop, step))
+    by_turn(&sdk.join("system-images"), o, stop, step, |file, new, lock| one(sdk, file, new, o, busy, lock, stop, step))
 }
 
 /// Has `one` load into a file and unpack into a folder, both in a hidden one in `dir`, when it is its turn.
-fn by_turn(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step), one: impl Fn(&Path, &Path) -> Result<(), Ended>) -> Result<(), Ended> {
+fn by_turn(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step), one: impl Fn(&Path, &Path, &File) -> Result<(), Ended>) -> Result<(), Ended> {
     let way = dir.join(WAY);
     let result = turn(&way, stop, step).and_then(|lock| {
         // Only the one whose turn it is unpacks: what is there is left from a crash.
@@ -340,7 +340,7 @@ fn by_turn(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step), one: i
         if is_real_dir(&new) { fs::remove_dir_all(&new).map_err(says("could not tidy up"))?; }
         let file = way.join(part_name(o));
         for (old, _) in arrived(dir).filter(|p| p.1.path == o.path && p.0 != file) { fs::remove_file(old).ok(); }
-        let done = one(&file, &new);
+        let done = one(&file, &new, &lock);
         fs::remove_dir_all(&new).ok();
         // Before it is unlocked. Whoever waits for it notices.
         if fs::read_dir(&way).is_ok_and(|l| l.count() == 1) { fs::remove_file(way.join("lock")).ok(); }
@@ -367,12 +367,12 @@ fn turn(way: &Path, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<File, Ende
     }
 }
 
-fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
+fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option<String>, lock: &File, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
     let images = sdk.join("system-images");
     let in_use = || busy().map_or(Ok(()), |d| Err(Some(format!("{d} is running with it. Quit it first."))));
     in_use()?;
     // Unpacked it is about twice as long, the emulator three times.
-    unpacked(&images, file, new, o, if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 }, stop, step)?;
+    unpacked(&images, file, new, o, if o.tool() { o.bytes * 7 / 2 } else { o.bytes * 5 / 2 }, lock, stop, step)?;
     let (name, main, place) = match o.path.as_str() { EMULATOR => (EMULATOR, "emulator", sdk), ADB => (ADB, "adb", sdk), _ => (ABI, "system.img", images.as_path()) };
     let made = new.join(name);
     if folders(new) != [name] || !made.join(main).is_file() { return Err(Some(format!("What arrived holds no {}.", if o.tool() { &o.name } else { "Android version" }))); }
@@ -386,7 +386,7 @@ fn one(sdk: &Path, file: &Path, new: &Path, o: &Offer, busy: &dyn Fn() -> Option
 }
 
 /// Loads the file, makes sure that it is the right one, and unpacks it into `new`. `takes`: what that may take on the disk.
-fn unpacked(dir: &Path, file: &Path, new: &Path, o: &Offer, takes: u64, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
+fn unpacked(dir: &Path, file: &Path, new: &Path, o: &Offer, takes: u64, lock: &File, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
     let have = fs::metadata(file).map_or(0, |m| m.len());
     // For a while it is beside the file; and a Mac wants some room for itself.
     let needs = o.bytes.saturating_sub(have) + takes + 500_000_000;
@@ -396,7 +396,7 @@ fn unpacked(dir: &Path, file: &Path, new: &Path, o: &Offer, takes: u64, stop: &A
     }
     load(file, o, stop, step)?;
     step(Step::Checking);
-    let out = run(Command::new("/usr/bin/shasum").args(["-a", if o.hash.len() == 64 { "256" } else { "1" }]).arg(file), stop)?;
+    let out = run(Command::new("/usr/bin/shasum").args(["-a", if o.hash.len() == 64 { "256" } else { "1" }]).arg(file), lock, stop)?;
     if out.split_whitespace().next() != Some(&o.hash) {
         fs::remove_file(file).ok();
         return Err(Some(wrong(o)));
@@ -404,7 +404,7 @@ fn unpacked(dir: &Path, file: &Path, new: &Path, o: &Offer, takes: u64, stop: &A
     step(Step::Unpacking);
     fs::create_dir(new).map_err(says("could not unpack it"))?;
     // -S: zeros become holes. The image of a test device is 8 GB long, and nearly all zeros.
-    run(Command::new("/usr/bin/tar").arg("-xSf").arg(file).arg("-C").arg(new), stop).map(drop)
+    run(Command::new("/usr/bin/tar").arg("-xSf").arg(file).arg("-C").arg(new), lock, stop).map(drop)
 }
 
 /// What Google's tools know an installed version by.
@@ -431,10 +431,11 @@ fn free(dir: &Path) -> Option<u64> {
     Some(words.get(at.checked_sub(1)?)?.parse::<u64>().ok()? * 1024)
 }
 
-/// Runs a program until it ends or is stopped. What it said.
-fn run(c: &mut Command, stop: &AtomicBool) -> Result<String, Ended> {
+/// Runs a program until it ends or is stopped. What it said. It is given the lock to hold as well: when this app ends
+/// before it, the next one waits until nothing writes there any more.
+fn run(c: &mut Command, lock: &File, stop: &AtomicBool) -> Result<String, Ended> {
     let name = c.get_program().to_string_lossy().into_owned();
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(says(&name))?;
+    let mut child = c.stdin(lock.try_clone().map_err(says(&name))?).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(says(&name))?;
     let (mut o, mut e) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let (mut out, mut err) = (vec![], vec![]);
     // Heard while it runs: with a full pipe it would wait for ever.

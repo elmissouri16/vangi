@@ -391,12 +391,27 @@ fn googles_programs_arrive_where_its_tools_expect_them() {
 fn a_program_with_much_to_say_is_heard_to_the_end() {
     let (to, from) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let lock = File::create(scratch("store-says").join("lock")).unwrap();
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "head -c 300000 /dev/zero | tr '\\0' '\\n' >&2; echo 'x: No space left on device' >&2; exit 1"]);
-        to.send(run(&mut c, &AtomicBool::new(false))).ok();
+        to.send(run(&mut c, &lock, &AtomicBool::new(false))).ok();
     });
     let said = from.recv_timeout(Duration::from_secs(10)).expect("it ends");
     assert_eq!(why(said.map(drop)), "The disk is full. What has arrived is kept.");
+}
+
+/// This app can be ended while `tar` unpacks, which goes on by itself.
+#[test]
+fn a_program_that_outlives_this_app_keeps_the_others_waiting() {
+    let way = scratch("store-outlives");
+    let go = AtomicBool::new(false);
+    let lock = turn(&way, &go, &|_| {}).unwrap();
+    // What it was given to read, kept by one that goes on.
+    run(Command::new("/bin/sh").args(["-c", "exec 3<&0; sleep 2 >/dev/null 2>&1 &"]), &lock, &go).unwrap();
+    drop(lock);
+    let begun = Instant::now();
+    turn(&way, &go, &|_| {}).unwrap();
+    assert!(begun.elapsed() > Duration::from_secs(1), "{:?}", begun.elapsed());
 }
 
 #[test]
