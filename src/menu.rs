@@ -1,6 +1,7 @@
 //! What the menu bar and its shortcuts do, and APKs opened with the app or dropped on its window. All
 //! shortcuts have Command in them: every other key goes to the device while its screen has the focus.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -97,6 +98,16 @@ fn name(at: SystemTime) -> String {
     format!("apksim-{y}-{m:02}-{d:02}-{:02}{:02}{:02}.png", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// Writes it to the last byte: what fails only when the writers are dropped, as on a full disk, nobody hears of.
+fn encode(shot: &Shot, to: impl std::io::Write) -> Result<(), String> {
+    let mut to = std::io::BufWriter::new(to);
+    let mut enc = png::Encoder::new(&mut to, shot.w, shot.h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| { w.write_image_data(&shot.rgba)?; w.finish() }).map_err(|e| e.to_string())?;
+    to.flush().map_err(|e| e.to_string())
+}
+
 /// A new file: two in one second do not overwrite each other.
 fn write_png(shot: &Shot, dir: &Path) -> Result<PathBuf, String> {
     let say = |e: std::io::Error| format!("{}: {e}", dir.display());
@@ -110,10 +121,8 @@ fn write_png(shot: &Shot, dir: &Path) -> Result<PathBuf, String> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(say(e)),
         };
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), shot.w, shot.h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().and_then(|mut w| w.write_image_data(&shot.rgba)).map_err(|e| e.to_string())?;
+        // Half a picture is of no use.
+        if let Err(e) = encode(shot, file) { std::fs::remove_file(&path).ok(); return Err(e); }
         return Ok(path);
     }
     Err(format!("{}: too many screenshots at once", dir.display()))

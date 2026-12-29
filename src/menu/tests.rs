@@ -62,6 +62,26 @@ fn screenshots_are_dated_and_never_overwrite() {
     assert_eq!(crate::ctl::decode_png(&std::fs::read(b).unwrap()).unwrap().rgba, shot.rgba);
 }
 
+/// A disk with room for so many bytes.
+struct Full(usize);
+impl std::io::Write for Full {
+    fn write(&mut self, of: &[u8]) -> std::io::Result<usize> {
+        let n = of.len().min(self.0);
+        self.0 -= n;
+        if n == 0 { Err(std::io::ErrorKind::StorageFull.into()) } else { Ok(n) }
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+#[test]
+fn a_screenshot_that_was_cut_off_is_not_called_saved() {
+    let shot = Shot::new(4, 4, (0..64).collect());
+    let mut whole = vec![];
+    encode(&shot, &mut whole).unwrap();
+    assert_eq!(crate::ctl::decode_png(&whole).unwrap().rgba, shot.rgba);
+    for room in 0..whole.len() { assert!(encode(&shot, Full(room)).is_err(), "with room for {room} of {} bytes", whole.len()); }
+}
+
 /// Behind a control token: found, given, streamed with, and the screen saved.
 #[test]
 #[ignore = "needs apksim installed and an APK in VANGI_REAL_APK"]
