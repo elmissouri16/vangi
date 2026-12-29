@@ -91,7 +91,8 @@ pub fn asked(s: &mut State, why: QuitReason, tx: &mut Tx) -> QuitResponse {
     if matches!(why, QuitReason::SessionEnd | QuitReason::Update) { return QuitResponse::Quit; }
     if s.quit.window.is_none() {
         look_now(s);
-        if ours(s).is_empty() {
+        // To quit all takes in what was launched a moment ago and is not on the list yet.
+        if ours(s).is_empty() && !(s.quit.choice == Choice::All && manage::coming(s)) {
             if s.quit.choice == Choice::All { s.backend.cool(); }
             return QuitResponse::Quit;
         }
@@ -288,6 +289,26 @@ mod tests {
         assert_eq!(rt.state.instances.len(), 3, "the list is from before");
         assert_eq!(ask(&mut rt, QuitReason::User), QuitResponse::Quit);
         assert!(rt.state.quit.window.is_none());
+    }
+
+    #[test]
+    fn quit_all_waits_for_what_was_just_launched_also_when_nothing_else_runs() {
+        let (mut rt, mock) = asking();
+        for p in [7400, 7401, 7402] { mock.command(p, "quit").unwrap(); }
+        rt.state.refresh_instances();
+        rt.state.quit = Quit { choice: Choice::All, ..Quit::default() };
+        rt.state.apk = Some("/apks/app.apk".into());
+        rt.state.launch();
+        assert!(rt.state.instances.is_empty() && manage::coming(&rt.state), "it takes a second or two");
+        let before = quits(&mock);
+        assert_eq!(ask(&mut rt, QuitReason::User), QuitResponse::Defer, "it would go on without Vangi, unseen");
+        look(&mut rt);
+        assert!(!rt.state.quit.gone && says(&rt, "just launched"));
+        mock.comes();
+        mock.start(&["/apks/app.apk".into()], Box::new(|_| ())).unwrap();
+        rt.state.refresh_instances();
+        for _ in 0..2 { look(&mut rt); }
+        assert_eq!((quits(&mock) - before, rt.state.quit.gone), (1, true), "{:?}", rt.state.instances);
     }
 
     #[test]
