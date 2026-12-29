@@ -258,7 +258,7 @@ fn several_wait_each_once() {
     assert_eq!(crate::manage::rescue::waiting(&rt.state), ["two.apk", "one.apk"]);
     assert_eq!(sent(&mock), ["get apksim"]);
     assert!(has(&rt, "own-pause") && !has(&rt, "own-failed") && !has(&rt, "loading"), "it is said in one place");
-    // As if installed by other means: the next look finds it.
+    // As if another copy of this app got it: the next look finds it.
     rt.update(|s, _| { s.android.get.runs.clear(); s.backend.get(store::own::offer(), &AtomicBool::new(false), &|_| {}).unwrap(); s.refresh_instances(); });
     settle(&mut rt);
     // With what was chosen for each.

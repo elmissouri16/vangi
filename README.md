@@ -23,9 +23,12 @@ else has to be installed.
 
 On the first start it gets apksim, with its Java, from [apksim's own releases](https://github.com/aglose/apksim/releases): 320 MB, once. The window
 shows how far that is; it can be paused, and goes on after a lost connection. An APK opened meanwhile starts as soon as apksim is there. Only the
-exact file that this version of Vangi names, by its SHA-256, is ever unpacked. It goes into `~/Library/Application Support/Vangi/apksim`. When the Mac
-has the same apksim or a newer one already, nothing is loaded and that one is used. A new Vangi loads apksim again only when it was made for a
-newer one; the old one goes on working meanwhile, and is deleted once nothing runs from it.
+exact file that this version of Vangi names, by its SHA-256, is ever unpacked. It goes into `~/Library/Application Support/Vangi/apksim`. A new Vangi
+loads apksim again only when it was made for another release, and deletes the old one once nothing runs from it.
+
+**An apksim that you installed yourself is neither used nor changed.** Vangi runs only the release that it was tried with, and keeps the data of your
+apps apart, in `~/Library/Application Support/Vangi/data`. So apps start fresh in Vangi, `apksim use` and `apksim config` have no effect on it, and
+simulators that you start in the Terminal are not listed. To remove all of it, delete Vangi and `~/Library/Application Support/Vangi`.
 
 For Macs without a network there is a second, large disk image with apksim inside.
 
@@ -45,8 +48,7 @@ cargo run --release             # the real thing: gets apksim when there is none
 VANGI_MOCK=1 cargo run      # a window against a built-in fake simulator
 ```
 
-`APKSIM_HOME` overrides apksim's state folder. The `apksim` program is `APKSIM_BIN_PATH` if set, else the newest of the one that Vangi
-has got and an installed one, which is looked for on `PATH`, in Homebrew's folders and in `~/.local/bin`.
+`APKSIM_BIN_PATH` names another `apksim` program to use, and `APKSIM_HOME` another folder for what apksim writes. An installed one is never looked for.
 
 The screen is apksim's own frames, shared as IOSurfaces (`surfacewatch`) and drawn with no copy in this app; if an
 instance refuses, it polls screenshots instead and says so in the Log tab. `VANGI_STATS=1` prints frame rates.
@@ -221,4 +223,4 @@ sample app's own search field loses letters typed right after a paste. `real_emu
 and its debug build as `VANGI_REAL_APK`. It runs by itself.
 
 The instrumented-test check also needs `VANGI_REAL_TESTS=TEST.apk` and `VANGI_REAL_APP=APP.apk`, else it is skipped. Set
-`APKSIM_HOME` to a scratch folder to keep the checks' data out of your own.
+`APKSIM_HOME` to a scratch folder to keep the checks' data out of Vangi's, and `APKSIM_BIN_PATH` unless Vangi has got apksim on this Mac.

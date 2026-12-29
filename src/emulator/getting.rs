@@ -101,7 +101,7 @@ fn with<'a>(s: &'a State, o: &Offer) -> impl Iterator<Item = &'a Offer> {
     wants.into_iter().filter(|w| w.1).filter_map(|w| offer(s, w.0)).filter(|t| !s.android.get.runs.iter().any(|r| r.offer.path == t.path))
 }
 
-/// Gets apksim itself, by itself, when it is not on this Mac or only an older one is: that one goes on working meanwhile.
+/// Gets apksim itself, by itself, when the release this app was made for is not here.
 pub fn first(s: &mut State) {
     s.background(|b| { let wants = b.wants(); if !wants { b.tidy(); } wants }, |s, wants| { if wants { want(s, APKSIM); } wants });
 }

@@ -18,7 +18,7 @@ use crate::emulator::camera::Access;
 use crate::emulator::disk::{Held, What};
 use crate::emulator::logcat::App;
 use crate::emulator::make::Setup;
-use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting, numbers, own};
+use crate::emulator::store::{Ended, Licence, Offer, Shop, Step as Getting, own};
 use crate::emulator::virt::Virtual;
 use crate::model::{Dev, Instance, Shot};
 use crate::skin::SkinInfo;
@@ -85,7 +85,7 @@ pub trait Backend: Send + Sync {
     fn sdk(&self) -> Option<PathBuf> { None }
     /// What apksim says of an APK before it is started, as JSON.
     fn compat(&self, apk: &str) -> Result<String, String> { self.apksim(&["compat", "--json", apk]) }
-    /// Whether this app has to get apksim: there is none on this Mac, or only an older one than it was made for.
+    /// Whether this app has to get apksim: the release it was made for is not in its folder.
     fn wants(&self) -> bool { false }
     /// Deletes the releases of apksim that this app has got and that are of no use any more.
     fn tidy(&self) {}
@@ -125,11 +125,15 @@ fn told() -> bool { std::env::var_os("APKSIM_BIN_PATH").is_some_and(|p| !p.is_em
 /// The one inside this app, when it was packed with one.
 fn bundled() -> Option<PathBuf> { std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/apksim/apksim"))).filter(|p| runnable(p)) }
 
-/// Where the `apksim` program is: `$APKSIM_BIN_PATH`, else the newest of that in this app, those it has got, and an installed one.
+/// Where the `apksim` program is: `$APKSIM_BIN_PATH`, for work on this app, else the very release that this app was made for and
+/// tried with, which it has got or came with. One that is installed on this Mac may be any other, and is left alone.
 fn program() -> Option<PathBuf> {
-    let installed = find_program(|k| std::env::var_os(k));
-    if told() { return installed; }
-    newer(newer(bundled(), own::dir().and_then(|d| own::newest(&d))), installed)
+    if told() { return std::env::var_os("APKSIM_BIN_PATH").map(PathBuf::from).filter(|p| runnable(p)); }
+    ours(own::dir(), bundled(), &own::offer().revision)
+}
+
+fn ours(dir: Option<PathBuf>, bundled: Option<PathBuf>, revision: &str) -> Option<PathBuf> {
+    dir.and_then(|d| own::have(&d, revision)).or(bundled.filter(|p| p.parent().is_some_and(|root| own::whole(root, revision))))
 }
 
 /// Whether this app runs from a disk image, or from the odd place where macOS puts one that was never moved from Downloads.
@@ -139,19 +143,6 @@ pub fn misplaced() -> bool { bundled().is_some() && std::env::current_exe().is_o
 
 /// The licences of all that is in this app. A build that was not packed has none.
 pub fn licences() -> Option<PathBuf> { Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources/Licences")).filter(|p| p.is_dir()) }
-
-/// Of two as new the installed one, so that both the Terminal and this app use the same startup cache. One that does not
-/// say how new it is, is somebody's own build, and there on purpose.
-fn newer(own: Option<PathBuf>, installed: Option<PathBuf>) -> Option<PathBuf> {
-    let of = |p: &PathBuf| own::release(&root(p)?).map(|r| numbers(&r));
-    match (own, installed) {
-        (Some(o), Some(i)) => Some(if of(&i).is_some_and(|i| of(&o).is_some_and(|o| i < o)) { o } else { i }),
-        (o, i) => o.or(i),
-    }
-}
-
-/// The folder of an apksim release.
-fn root(program: &Path) -> Option<PathBuf> { Some(program.canonicalize().ok()?.parent()?.to_owned()) }
 
 /// Whether running `python3` runs Python. On a Mac without developer tools it opens a window that offers to install them.
 fn python() -> bool {
@@ -163,23 +154,19 @@ fn python() -> bool {
     }
 }
 
-/// An installed `apksim`: `$APKSIM_BIN_PATH`, else on `PATH`, else where Homebrew and apksim's own
-/// installer put it. An app opened from Finder has a `PATH` with none of those folders.
-pub fn find_program(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    // Set, it is meant: a wrong one is an error to see, not to work around.
-    if let Some(p) = var("APKSIM_BIN_PATH").filter(|p| !p.is_empty()) { return Some(p.into()).filter(|p: &PathBuf| runnable(p)); }
-    let path = var("PATH").unwrap_or_default();
-    let local = var("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
-    std::env::split_paths(&path).filter(|d| d.is_absolute())
-        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]).chain(local)
-        .map(|d| d.join("apksim")).find(|p| runnable(p))
+/// Keeps the apksim of this app apart from an installed one: its own folder for the apps' data and the startup cache, which two
+/// releases would take from each other, and nothing of what `apksim use` and `apksim config` set for the Terminal. Also says which
+/// Android SDK is in use here: apksim looks in `~/Library/Android/sdk` alone for the library that Flutter apps draw with.
+pub fn apart(c: &mut Command) -> &mut Command {
+    let told = std::env::var_os("ANDROID_HOME").or_else(|| std::env::var_os("ANDROID_SDK_ROOT")).is_some();
+    apart_in(c, &state_dir(), crate::emulator::virt::sdk().filter(|_| !told))
 }
 
-/// Tells apksim which Android SDK is in use here, unless it is told already. It looks in `~/Library/Android/sdk` alone
-/// for the library that Flutter apps draw with, and an SDK may be anywhere.
-pub fn in_sdk(c: &mut Command) -> &mut Command { sdk_for(c, std::env::var_os("ANDROID_HOME").or_else(|| std::env::var_os("ANDROID_SDK_ROOT")).is_some(), crate::emulator::virt::sdk()) }
-
-fn sdk_for(c: &mut Command, told: bool, sdk: Option<PathBuf>) -> &mut Command { if let (false, Some(sdk)) = (told, sdk) { c.env("ANDROID_HOME", sdk); } c }
+fn apart_in<'a>(c: &'a mut Command, state: &Path, sdk: Option<PathBuf>) -> &'a mut Command {
+    if let Some(sdk) = sdk { c.env("ANDROID_HOME", sdk); }
+    // Set and empty, the profile is none.
+    c.env("APKSIM_HOME", state).env("APKSIM_SKINS_DIR", state.join("skins")).envs([("APKSIM_NO_PIN", "1"), ("APKSIM_NO_DEFAULTS", "1"), ("APKSIM_DEVICE_PROFILE", "")])
+}
 
 pub fn runnable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -286,9 +273,6 @@ pub struct Live {
 impl Live {
     pub fn new() -> Self { Self::at(state_dir()) }
     pub fn at(state: PathBuf) -> Self { Live { state, lines: Mutex::default(), names: Mutex::default(), seen: Mutex::default(), learning: Mutex::default(), program: Mutex::default() } }
-
-    /// Looks for the program anew when it is next needed.
-    pub fn again(&self) { *self.program.lock().unwrap() = None; }
 
     /// What to call the APK at `path`. After `adb install` the instance runs a copy of the new build,
     /// `cache/updates/<id>/base.apk`, on the port it had: it keeps the name it had too.
@@ -456,15 +440,10 @@ fn read_reply(s: &mut Conn, end: Instant) -> Result<String, Fail> {
 
 impl Default for Live { fn default() -> Self { Self::new() } }
 
-/// apksim's state folder: `$APKSIM_HOME`, else the installed release's own.
+/// Where the apksim of this app keeps what it writes: `$APKSIM_HOME`, else a folder of this app.
 fn state_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("APKSIM_HOME") { return home.into(); }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    if cfg!(target_os = "macos") { return home.join("Library/Application Support/apksim"); }
-    match std::env::var_os("XDG_STATE_HOME") {
-        Some(x) => PathBuf::from(x).join("apksim"),
-        None => home.join(".local/state/apksim"),
-    }
+    if let Some(home) = std::env::var_os("APKSIM_HOME").filter(|h| !h.is_empty()) { return home.into(); }
+    crate::manage::recent::folder().unwrap_or_default().join("data")
 }
 
 impl Backend for Live {
@@ -556,7 +535,7 @@ impl Backend for Live {
 
     fn spawn(&self, args: &[&str]) -> Result<Child, String> {
         let program = self.program()?;
-        in_sdk(&mut Command::new(&program)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        apart(&mut Command::new(&program)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))
     }
 
@@ -577,12 +556,7 @@ impl Backend for Live {
 
     fn compat(&self, apk: &str) -> Result<String, String> { if python() { self.apksim(&["compat", "--json", apk]) } else { Err("there is no Python on this Mac".into()) } }
 
-    fn wants(&self) -> bool {
-        if told() { return false; }
-        let Ok(program) = self.program() else { return true };
-        root(&program).and_then(|r| own::release(&r)).is_some_and(|r| numbers(&r) < numbers(&own::offer().revision))
-    }
-
+    fn wants(&self) -> bool { !told() && self.program().is_err() }
     fn tidy(&self) { if let (false, Some(dir), Ok(program)) = (told(), own::dir(), self.program()) { own::tidy(&dir, &program); } }
 
     fn running(&self, inst: &Instance) -> bool { crate::ffi::alive(inst.pid) }
@@ -606,7 +580,7 @@ impl Backend for Live {
         if !std::path::Path::new(apk).is_file() { return Err(format!("no such file: {apk}")); }
         // Flags go before the APK: `apksim APK --control auto` starts the app with no control port.
         let program = self.program()?;
-        let child = in_sdk(&mut Command::new(&program)).args(["--control", "auto"]).arg(apk)
+        let child = apart(&mut Command::new(&program)).args(["--control", "auto"]).arg(apk)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
         reap(child);
@@ -630,7 +604,7 @@ fn reap(mut child: Child) { std::thread::Builder::new().name("reap".into()).stac
 
 /// What a program printed, or why it failed.
 fn output(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = in_sdk(&mut Command::new(program)).args(args).stdin(Stdio::null()).output().map_err(|e| format!("could not run {}: {e}", program.display()))?;
+    let out = apart(&mut Command::new(program)).args(args).stdin(Stdio::null()).output().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     if out.status.success() { return Ok(out.stdout); }
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     Err(format!("{name} {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))

@@ -1,5 +1,6 @@
 //! Getting apksim itself, which this app is of little use without. The app names one release, by its hash. It is loaded
-//! from apksim's own page into a folder of this app, one for each release, and used from there.
+//! from apksim's own page into a folder of this app, one for each release, and used from there. An installed
+//! apksim is neither used nor touched: it may be another release than this app was tried with.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,12 +32,10 @@ pub fn dir() -> Option<PathBuf> { Some(crate::manage::recent::folder()?.join("ap
 /// How new the apksim in this folder is. A build of one's own does not say.
 pub fn release(root: &Path) -> Option<String> { fs::read_to_string(root.join("work/release")).ok().map(|r| r.trim().to_owned()).filter(|r| !r.is_empty()) }
 
-fn whole(root: &Path, revision: &str) -> bool { runnable(&root.join("apksim")) && release(root).as_deref() == Some(revision) }
+pub fn whole(root: &Path, revision: &str) -> bool { runnable(&root.join("apksim")) && release(root).as_deref() == Some(revision) }
 
-/// The program of the newest one here.
-pub fn newest(dir: &Path) -> Option<PathBuf> {
-    folders(dir).into_iter().filter(|v| whole(&dir.join(v), v)).max_by_key(|v| numbers(v)).map(|v| dir.join(v).join("apksim"))
-}
+/// The program of this release, if it is here.
+pub fn have(dir: &Path, revision: &str) -> Option<PathBuf> { Some(dir.join(revision)).filter(|root| whole(root, revision)).map(|root| root.join("apksim")) }
 
 /// Gets it. It is never run, nor unpacked, unless it is the very file that this app names.
 pub fn get(dir: &Path, o: &Offer, stop: &AtomicBool, step: &dyn Fn(Step)) -> Result<(), Ended> {
@@ -78,7 +77,7 @@ pub fn here(dir: Option<&Path>, program: &Path) -> Option<Here> {
     let root = program.parent()?;
     let ours = dir.and_then(|d| d.canonicalize().ok()).is_some_and(|d| root.starts_with(d));
     let inside = std::env::current_exe().ok().and_then(|e| e.parent()?.parent()?.canonicalize().ok()).is_some_and(|a| root.starts_with(a.join("Resources")));
-    let from = if ours { "Loaded by this app" } else if inside { "Came with this app" } else { "Installed on this Mac" };
+    let from = if ours { "Loaded by this app" } else if inside { "Came with this app" } else { "Set by APKSIM_BIN_PATH" };
     Some(Here { release: release(root).unwrap_or_default(), from, bytes: if ours { size(root) } else { 0 } })
 }
 

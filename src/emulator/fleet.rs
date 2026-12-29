@@ -87,7 +87,6 @@ impl Backend for Fleet {
         }
         if o.path == store::APKSIM {
             let got = own::get(&own::dir().ok_or_else(|| Some(NO_HOME.to_owned()))?, o, stop, step);
-            self.sims.again();
             if got.is_ok() { self.tidy(); }
             return got;
         }

@@ -133,8 +133,8 @@ fn one_between_two_processes_is_no_trouble_and_leaves_nothing_in_the_log() {
     let fake = Fake::start(&state, first.id(), None);
     let mut s = window(&state);
     run(&mut s, "a first picture", ready);
-    // The fake one has no frames to stream, which is said once for each process.
-    let faults = |s: &State| s.log.iter().filter(|l| l.reply.is_err() && l.cmd != "frames").map(|l| l.cmd.clone()).collect::<Vec<_>>();
+    // The fake one has no frames to stream, which is said once for each process, and there may be no apksim to ask for skins.
+    let faults = |s: &State| s.log.iter().filter(|l| l.reply.is_err() && !["frames", "apksim skin list"].contains(&&*l.cmd)).map(|l| l.cmd.clone()).collect::<Vec<_>>();
     first.kill().ok();
     first.wait().ok();
     fake.is(CLOSE);

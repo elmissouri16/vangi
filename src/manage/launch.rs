@@ -117,7 +117,7 @@ pub fn failure(output: &str, soon: bool) -> Option<Failure> {
 /// running; a file would grow without limit.
 pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<(), String> {
     let begun = Instant::now();
-    let child = crate::ctl::in_sdk(&mut Command::new("/bin/sh")).args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
+    let child = crate::ctl::apart(&mut Command::new("/bin/sh")).args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     std::thread::spawn(move || {

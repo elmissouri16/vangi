@@ -59,12 +59,12 @@ fn the_release_is_named_in_full() {
 #[test]
 fn it_arrives_and_is_used() {
     let m = Mac::new("arrives");
-    assert_eq!(newest(&m.dir), None);
+    assert_eq!(have(&m.dir, "0.109.0"), None);
     let o = m.offers("0.109.0", "0.109.0");
     let steps = Mutex::new(vec![]);
     get(&m.dir, &o, &AtomicBool::new(false), &|s| steps.lock().unwrap().push(s)).unwrap();
     assert_eq!(steps.lock().unwrap().iter().filter(|s| !matches!(s, Step::Loading { .. })).collect::<Vec<_>>(), [&Step::Waiting, &Step::Checking, &Step::Unpacking]);
-    let program = newest(&m.dir).unwrap();
+    let program = have(&m.dir, "0.109.0").unwrap();
     assert_eq!(program, m.dir.join("0.109.0/apksim"));
     assert_eq!(Command::new(&program).output().unwrap().stdout, b"0.109.0\n");
     assert!(m.tidy() && fs::read_link(m.dir.join("0.109.0/work/jre/link")).is_ok());
@@ -85,7 +85,7 @@ fn a_broken_line_is_gone_on_with() {
     m.get(&o).unwrap();
     let asked = m.hub.asked();
     assert!(asked.len() > 2 && asked[1].ends_with(" 50000"), "{asked:?}");
-    assert!(newest(&m.dir).is_some());
+    assert!(have(&m.dir, "0.109.0").is_some());
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_stop_keeps_what_has_arrived() {
     let stop = AtomicBool::new(false);
     assert_eq!(get(&m.dir, &o, &stop, &|s| if matches!(s, Step::Loading { have, .. } if have > 10_000) { stop.store(true, Ordering::Relaxed); }), Err(None));
     let all = parts(&m.dir);
-    assert!(newest(&m.dir).is_none() && all.len() == 1 && all[0].path == APKSIM && all[0].have > 10_000 && all[0].all == o.bytes, "{all:?}");
+    assert!(have(&m.dir, "0.109.0").is_none() && all.len() == 1 && all[0].path == APKSIM && all[0].have > 10_000 && all[0].all == o.bytes, "{all:?}");
     super::super::discard(&m.dir, APKSIM).unwrap();
     assert!(parts(&m.dir).is_empty());
 }
@@ -112,7 +112,7 @@ fn a_wrong_file_is_never_unpacked() {
     let steps = Mutex::new(vec![]);
     let why = get(&m.dir, &o, &AtomicBool::new(false), &|s| steps.lock().unwrap().push(s)).unwrap_err().unwrap();
     assert!(why.contains("not the apksim that this app expects"), "{why}");
-    assert!(!steps.lock().unwrap().contains(&Step::Unpacking) && newest(&m.dir).is_none() && m.tidy() && parts(&m.dir).is_empty());
+    assert!(!steps.lock().unwrap().contains(&Step::Unpacking) && have(&m.dir, "0.109.0").is_none() && m.tidy() && parts(&m.dir).is_empty());
     // Not there at all.
     let gone = Offer { url: format!("{}nothing", m.hub.base), ..o };
     let why = m.get(&gone).unwrap_err().unwrap();
@@ -123,24 +123,22 @@ fn a_wrong_file_is_never_unpacked() {
     assert!(why.starts_with("The download did not begin: ") && parts(&m.dir).is_empty(), "{why}");
     // The right file, which is not what it is said to be.
     let why = m.get(&m.offers("0.110.0", "0.99.0")).unwrap_err().unwrap();
-    assert!(why.contains("holds no apksim 0.110.0") && newest(&m.dir).is_none(), "{why}");
+    assert!(why.contains("holds no apksim 0.110.0") && have(&m.dir, "0.110.0").is_none(), "{why}");
 }
 
 #[test]
 fn half_of_one_is_replaced() {
     let m = Mac::new("half");
     fs::create_dir_all(m.dir.join("0.109.0/work")).unwrap();
-    assert_eq!(newest(&m.dir), None);
+    assert_eq!(have(&m.dir, "0.109.0"), None);
     m.get(&m.offers("0.109.0", "0.109.0")).unwrap();
-    assert!(newest(&m.dir).is_some());
+    assert!(have(&m.dir, "0.109.0").is_some());
 }
 
 #[test]
 fn old_ones_go_once_nothing_runs_from_them() {
     let m = Mac::new("old");
     for v in ["0.9.0", "0.108.0", "0.109.0", "0.111.0"] { put(&m.dir.join(v)); fs::write(m.dir.join(v).join("work/release"), v).unwrap(); }
-    // As numbers: 9 is before 108.
-    assert_eq!(newest(&m.dir).unwrap(), m.dir.join("0.111.0/apksim"));
     let mut runs = Command::new(m.dir.join("0.108.0/apksim")).arg("wait").spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let used = m.dir.join("0.109.0/apksim");
@@ -165,7 +163,7 @@ fn real_apksim_arrives() {
     let begun = std::time::Instant::now();
     get(&dir, offer(), &AtomicBool::new(false), &|s| { let mut l = last.lock().unwrap(); if l.is_none_or(|l| std::mem::discriminant(&l) != std::mem::discriminant(&s)) { println!("{:?} {s:?}", begun.elapsed()); } *l = Some(s); }).unwrap();
     println!("{:?} done", begun.elapsed());
-    let program = newest(&dir).unwrap();
+    let program = have(&dir, &offer().revision).unwrap();
     let said = Command::new(&program).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), format!("apksim {}", offer().revision));
 }

@@ -314,7 +314,7 @@ Measured before planning:
 Asked for on 2026-12-28: one download that works on a Mac with nothing on it. No Homebrew, Terminal, Android Studio, Java, Python or Xcode.
 Signing with an Apple Developer ID comes later.
 
-- [x] A. **apksim is in the app** (`Contents/Resources/apksim`, with its Java and its test app). A newer one the user installed is used instead.
+- [x] A. **apksim is in the app** (`Contents/Resources/apksim`, with its Java and its test app). An installed one is never used (since 2026-12-29).
       The test app doubles as a sample to open when there is no APK at hand.
 - [x] B. **Google's part comes by itself.** Its licence does not let others pass on the emulator and `adb`, so the app loads them from Google, after showing
       the licence: with the first Android version or device, or alone. An emulator too old for a version is updated with it.
@@ -351,14 +351,16 @@ So only leaving apksim out makes a real difference. Packing its jars anew would 
 
 - [x] A. **The app alone.** `make.sh` leaves apksim out and strips the symbols. `packaging/apksim.txt` names one apksim release, with its size and SHA-256.
 - [x] B. **The first start gets it** from apksim's own GitHub release (320 MB), by itself (`src/emulator/store/own.rs`). The empty stage says how far it is, with Pause, Go On
-      and Try Again. An APK opened meanwhile starts when it is there, with the options chosen for it. A Mac that has the same apksim or a newer one loads nothing.
+      and Try Again. An APK opened meanwhile starts when it is there, with the options chosen for it.
 - [x] C. **Safe to use.** Checked against the SHA-256 before it is unpacked, unpacked beside, and only then put in place, a folder for each release.
-- [x] D. **Updates.** Only when a new version of the app names a newer apksim is that loaded, while the old one goes on working; the old one is
+- [x] D. **Updates.** Only when a new version of the app names another apksim is that loaded; the old one is
       deleted once nothing runs from it. The Android window has a part for apksim.
 - [x] E. **No test app** (the user, 2026-12-29: "we dont need test app"): not packed, not loaded, and no button for it. apksim itself still loads it once, in the
       background after the first launch, to make its later starts faster (`scripts/train.sh`).
 - [x] F. **A second file with apksim in it**, for Macs without a network: `make.sh full`.
 - [x] G. **Tried as on an empty Mac**: an empty home folder, no Homebrew.
+- [x] H. **An apksim of its own** (the user, 2026-12-29): only the release that the app was tried with, never an installed one, and with a folder of its own
+      for the apps' data (`~/Library/Application Support/Vangi/data`).
 
 Tried on 2026-12-29 through the packed app: opened with an APK, it loaded the real 320 MB in about 20 s, went on from the same byte after its `curl` was killed, and
 the APK started by itself. The second start loaded nothing. No network and a 700 MB disk each said so. A wrong file, a missing one and a damaged one are
@@ -367,6 +369,10 @@ covered by tests against a small server. **Not tried:** a disk that fills up hal
 A release that its author deletes would break new installs. Against that: a copy of the file beside our own release, which Apache-2.0 allows, and its address in `apksim.txt`.
 
 88. **GitHub sends the file from elsewhere**, by an address that is good for an hour. Each go asks GitHub again, so a download can go on a day later.
+89. **Two apksims share more than a program.** Their state folder (`APKSIM_HOME`) holds the apps' data and a startup cache that is good for one folder only, so each
+    would throw the other's away. `apksim use` swaps the release, `~/.config/apksim` adds options and a device to every launch. Vangi sets `APKSIM_HOME`,
+    `APKSIM_NO_PIN`, `APKSIM_NO_DEFAULTS` and an empty `APKSIM_DEVICE_PROFILE`. Tried with a pin and with saved options for a tablet: they had no effect, and nothing was written to the
+    installed one's folder. Still shared: `~/.apksim-versions/gles`, Google's library for Flutter apps, whose place is fixed.
 
 ## Rooted emulators (planned for later)
 

@@ -200,31 +200,6 @@ fn a_wrong_token_is_named_by_its_file_and_never_shown() {
 }
 
 #[test]
-fn the_program_is_found_with_the_bare_path_an_app_from_finder_gets() {
-    let home = crate::tests::scratch("bin");
-    let put = |dir: &Path, mode| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("apksim"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(dir.join("apksim"), std::fs::Permissions::from_mode(mode)).unwrap();
-        dir.join("apksim")
-    };
-    let find = |path: &str, over: Option<&Path>| {
-        let (path, over, home) = (path.to_owned(), over.map(PathBuf::from), home.clone());
-        find_program(move |k| match k { "PATH" => Some(path.clone().into()), "HOME" => Some(home.clone().into()), "APKSIM_BIN_PATH" => over.clone().map(Into::into), _ => None })
-    };
-    let on_path = put(&home.join("a"), 0o755);
-    let plain = put(&home.join("b"), 0o644);
-    let dirs = format!("{}:{}:relative", home.join("b").display(), home.join("a").display());
-    assert_eq!(find(&dirs, None), Some(on_path.clone()), "one that cannot be run is passed over");
-    assert_eq!(find("", Some(&on_path)), Some(on_path));
-    assert_eq!(find("/usr/bin:/bin", Some(&plain)), None, "a wrong override is not worked around");
-    let local = put(&home.join(".local/bin"), 0o755);
-    let homebrew = ["/opt/homebrew/bin/apksim", "/usr/local/bin/apksim"].map(PathBuf::from).into_iter().find(|p| p.exists());
-    assert_eq!(find("/usr/bin:/bin:/usr/sbin:/sbin", None), homebrew.or(Some(local)));
-}
-
-#[test]
 fn an_app_installed_over_adb_keeps_its_name() {
     let state = crate::tests::scratch("names");
     let dir = state.join("tmp").join(std::process::id().to_string());
@@ -278,33 +253,39 @@ fn one_between_two_processes_keeps_its_place() {
     for c in &mut runs { c.kill().ok(); c.wait().ok(); }
 }
 
-#[test]
-fn the_newer_apksim_is_used() {
-    let home = crate::tests::scratch("newer");
-    let put = |name: &str, release: Option<&str>| {
-        let dir = home.join(name);
-        std::fs::create_dir_all(dir.join("work")).unwrap();
-        std::fs::write(dir.join("apksim"), "").unwrap();
-        if let Some(r) = release { std::fs::write(dir.join("work/release"), format!("{r}\n")).unwrap(); }
-        dir.join("apksim")
-    };
-    let (own, old, same, new, built) = (put("own", Some("0.109.0")), put("old", Some("0.99.4")), put("same", Some("0.109.0")), put("new", Some("0.110.0")), put("built", None));
-    // Homebrew has a link to it.
-    let link = home.join("link");
-    std::os::unix::fs::symlink(&old, &link).unwrap();
-    for (installed, used) in [(None, &own), (Some(&old), &own), (Some(&link), &own), (Some(&same), &same), (Some(&new), &new), (Some(&built), &built)] {
-        assert_eq!(newer(Some(own.clone()), installed.cloned()).as_ref(), Some(used), "{installed:?}");
-    }
-    assert_eq!((newer(None, Some(old.clone())), newer(None, None)), (Some(old.clone()), None));
-    // Only a release that is older than the one this app was made for is to be replaced.
-    let live = |p: &std::path::Path| { let l = Live::at(home.clone()); *l.program.lock().unwrap() = Some(p.to_owned()); l };
-    let run = |p: &std::path::Path| std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for (p, wants) in [(&old, true), (&same, own::offer().revision != "0.109.0"), (&built, false)] { run(p); assert_eq!(live(p).wants(), wants, "{p:?}"); }
+/// A release as it lies on the disk.
+fn release(root: PathBuf, says: Option<&str>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    std::fs::write(root.join("apksim"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(root.join("apksim"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(r) = says { std::fs::write(root.join("work/release"), format!("{r}\n")).unwrap(); }
+    root.join("apksim")
 }
 
 #[test]
-fn apksim_is_told_where_the_sdk_is() {
-    let told = |told, sdk: Option<&str>| super::sdk_for(&mut std::process::Command::new("x"), told, sdk.map(Into::into)).get_envs().map(|(k, v)| (k.to_owned(), v.unwrap().to_owned())).collect::<Vec<_>>();
-    assert_eq!(told(false, Some("/my/sdk")), [("ANDROID_HOME".into(), "/my/sdk".into())]);
-    assert!(told(true, Some("/my/sdk")).is_empty() && told(false, None).is_empty());
+fn only_the_release_this_app_was_made_for_is_used() {
+    let home = crate::tests::scratch("ours");
+    let (dir, app) = (home.join("own"), home.join("app"));
+    let ours = |bundled: Option<&PathBuf>| super::ours(Some(dir.clone()), bundled.cloned(), "0.109.0");
+    assert_eq!(ours(None), None);
+    for v in ["0.108.0", "0.110.0"] { release(dir.join(v), Some(v)); }
+    assert_eq!(ours(None), None, "neither an older nor a newer one");
+    for says in [Some("0.110.0"), None] { assert_eq!(ours(Some(&release(home.join("other"), says))), None, "{says:?}"); std::fs::remove_dir_all(home.join("other")).unwrap(); }
+    let inside = release(app, Some("0.109.0"));
+    assert_eq!(ours(Some(&inside)), Some(inside.clone()));
+    let got = release(dir.join("0.109.0"), Some("0.109.0"));
+    assert_eq!(ours(Some(&inside)), Some(got), "its folder stays the same when the app moves");
+}
+
+#[test]
+fn it_is_kept_apart_from_an_installed_one() {
+    let told = |sdk: Option<&str>| {
+        let mut c = Command::new("x");
+        super::apart_in(&mut c, Path::new("/my state"), sdk.map(Into::into));
+        c.get_envs().map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.unwrap().to_string_lossy())).collect::<Vec<_>>()
+    };
+    let all = ["ANDROID_HOME=/my/sdk", "APKSIM_DEVICE_PROFILE=", "APKSIM_HOME=/my state", "APKSIM_NO_DEFAULTS=1", "APKSIM_NO_PIN=1", "APKSIM_SKINS_DIR=/my state/skins"];
+    assert_eq!(told(Some("/my/sdk")), all);
+    assert_eq!(told(None), all[1..]);
 }

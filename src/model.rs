@@ -944,7 +944,7 @@ impl State {
                     let why = self.backend.program().err();
                     changed |= why != self.no_program;
                     self.no_program = why;
-                    // It may also have been installed by other means meanwhile.
+                    // It may also have been got by another copy of this app meanwhile.
                     if self.no_program.is_none() { crate::manage::rescue::begin(self); }
                 }
                 if let Some((_, dev)) = info.filter(|(p, _)| self.selected == Some(*p)) { changed |= self.set_dev(dev); }
