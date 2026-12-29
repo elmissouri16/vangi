@@ -295,6 +295,22 @@ fn events_are_turned_on_once_read_by_number_and_never_turned_off() {
 }
 
 #[test]
+fn an_event_told_twice_is_listed_once() {
+    // Another simulator and back, before the first question was answered: both that and the new one bring all there is.
+    let mut s = State { backend: Arc::new(Mock::new()), sync: false, auto: false, ..State::default() };
+    s.instances = s.backend.instances();
+    (s.selected, s.tab, s.debug.part) = (Some(7400), Tab::Debug, Part::Events);
+    sync(&mut s);
+    s.selected = Some(7401);
+    switched(&mut s);
+    s.selected = Some(7400);
+    switched(&mut s);
+    std::thread::sleep(Duration::from_millis(300));
+    s.drain();
+    assert_eq!(s.debug.events.list.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
 fn the_recorders_state_is_read_as_apksim_sends_it() {
     let off = record::parse("rec: off; window 120 s; checkpoints every 30 s | input 0 events, screen 0 frames (0 KB) | checkpoints: none").unwrap();
     assert_eq!((off.channels.as_str(), off.window, off.last), ("", 120, None));

@@ -86,6 +86,9 @@ impl Events {
                 if next < self.next { *self = Events { asked: true, ..Events::default() }; return true; }
                 (self.on, self.error, self.next) = (Some(true), None, next);
                 if !self.list.is_empty() { self.missed += missed; }
+                // Two answers may tell the same, when another simulator was looked at between the questions.
+                let last = self.list.back().map_or(0, |e| e.seq);
+                let list: Vec<Event> = list.into_iter().filter(|e| self.list.is_empty() || e.seq > last).collect();
                 news = list.len();
                 self.list.extend(list);
                 let extra = self.list.len().saturating_sub(KEEP);
