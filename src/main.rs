@@ -17,6 +17,7 @@ mod fold;
 mod ffi;
 mod inspect;
 mod manage;
+mod mcp;
 mod menu;
 mod mock;
 mod model;
@@ -101,6 +102,8 @@ fn streamed(s: &mut State) {
 }
 
 fn main() {
+    // For AI assistants: no window, and nothing but answers on the standard output.
+    if std::env::args().nth(1).as_deref() == Some("mcp") { return mcp::serve(); }
     let spec = AppSpec::<State> {
         scenes: &[
             ("empty", |s| { s.auto = false; }),

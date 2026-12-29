@@ -15,6 +15,14 @@ VANGI_MOCK=1 cargo run      # a window against a built-in fake simulator
 The screen is apksim's own frames, shared as IOSurfaces (`surfacewatch`) and drawn with no copy in this app; if an
 instance refuses, it polls screenshots instead and says so in the Log tab. `VANGI_STATS=1` prints frame rates.
 
+## The server for AI assistants
+
+`vangi mcp` is the same program without a window (`src/mcp.rs`): JSON-RPC over its standard input and output. By hand, against the fake simulator:
+
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phones"}}' | VANGI_MOCK=1 cargo run -q -- mcp
+```
+
 ## Check it headlessly
 
 No display, no simulator needed:

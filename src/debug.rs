@@ -14,7 +14,7 @@ mod mocked;
 mod record;
 mod runs;
 
-pub use log::{Line, cut};
+pub use log::{Line, cut, parse as line};
 pub use mocked::{command as mock, logcat as mock_logcat, open as mock_open, spawn as mock_spawn};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]

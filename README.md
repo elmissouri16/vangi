@@ -39,6 +39,7 @@ but you don't need Android Studio for it: Vangi finds the AVDs you already have,
 - **Try** phones, tablets, dark mode, languages, text sizes, slow networks and permissions with a click.
 - **Look inside** with the layout inspector, logs, screenshots and recordings.
 - **Develop** with `adb` and `flutter run`, including hot reload.
+- **Let an AI assistant do it**: Claude and others can open your app, tap through it and tell you what broke. [Set it up](docs/guide.md#ai-assistants) with one line.
 - **Get help** when an app won't start: Vangi says why, and tries a fix or offers the emulator.
 
 ## Install

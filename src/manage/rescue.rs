@@ -37,10 +37,10 @@ pub enum Fix {
 }
 
 impl Fix {
-    fn flags(&self) -> Vec<String> {
+    pub fn flags(&self) -> Vec<String> {
         match self { Fix::Skip(l) => vec!["--skip-library".into(), l.clone()], Fix::Move => vec!["--move-shared-data".into()] }
     }
-    fn how(&self) -> String { match self { Fix::Skip(l) => format!("without lib{l}.so"), Fix::Move => "with its libraries rearranged for the Mac".into() } }
+    pub fn how(&self) -> String { match self { Fix::Skip(l) => format!("without lib{l}.so"), Fix::Move => "with its libraries rearranged for the Mac".into() } }
     fn name(&self) -> String { match self { Fix::Skip(l) => format!("skip {l}"), Fix::Move => "move".into() } }
     fn named(s: &str) -> Option<Fix> { if s == "move" { Some(Fix::Move) } else { s.strip_prefix("skip ").filter(|l| plain(l)).map(|l| Fix::Skip(l.into())) } }
 
@@ -243,6 +243,9 @@ fn recall(folder: &Path, apk: &Path) -> Option<Known> {
     let v = read(folder).into_iter().find(|v| v["path"].as_str().is_some_and(|p| Path::new(p) == apk) && v["stamp"] == stamp.as_str())?;
     Some(Known { checked: v["checked"] == true, fixes: v["fixes"].as_array().into_iter().flatten().filter_map(|f| Fix::named(f.as_str()?)).collect() })
 }
+
+/// The arguments of the fixes that a file is known to need.
+pub fn kept(folder: &Path, apk: &Path) -> Vec<String> { recall(folder, apk).map(|k| k.fixes.iter().flat_map(Fix::flags).collect()).unwrap_or_default() }
 
 /// Changes what is known of a file, in the list on disk as it is now. Newest first.
 fn remember(folder: &Path, apk: &Path, change: impl FnOnce(&mut Known)) -> io::Result<()> {

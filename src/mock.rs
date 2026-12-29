@@ -36,7 +36,7 @@ const BEZEL: u32 = 24;
 const CORNER: u32 = 57;
 
 /// Each instance has its own settings.
-pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, without: Mutex<bool>, cut: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access> }
+pub struct Mock { dev: Mutex<HashMap<u16, Dev>>, sent: Mutex<Vec<String>>, gone: Mutex<Vec<u16>>, copies: Mutex<Vec<u16>>, leases: Mutex<HashMap<u16, Option<bool>>>, emulators: Mutex<(bool, bool)>, phone: Mutex<Phone>, deleted: Mutex<Vec<String>>, got: Mutex<Vec<Offer>>, agreed: Mutex<Vec<String>>, bare: Mutex<bool>, without: Mutex<bool>, cut: Mutex<bool>, breaks: Mutex<Option<Offer>>, made: Mutex<Vec<(String, Setup)>>, fresh: Mutex<Vec<String>>, camera: Mutex<Access>, comes: Mutex<Option<Vec<Instance>>> }
 
 /// What the emulator is set to, its clipboard, and the app in front of it.
 struct Phone { turn: u8, battery: Battery, place: (f64, f64), clipboard: String, front: Option<App> }
@@ -76,6 +76,7 @@ impl Mock {
             made: Mutex::default(),
             fresh: Mutex::default(),
             camera: Mutex::new(Access::NotAsked),
+            comes: Mutex::default(),
         }
     }
 
@@ -84,6 +85,10 @@ impl Mock {
 
     /// What macOS says to the camera, or once it has asked would.
     pub fn eye(&self, a: Access) { *self.camera.lock().unwrap() = a; }
+
+    /// From now on what is launched comes up, or fails, as its name says.
+    #[cfg(test)]
+    pub fn comes(&self) { *self.comes.lock().unwrap() = Some(vec![]); }
 
     /// Another program takes control of a simulator, or gives it up.
     pub fn others(&self, port: u16, control: bool) { self.leases.lock().unwrap().insert(port, control.then_some(false)); }
@@ -146,7 +151,7 @@ impl Backend for Mock {
             inst(48211, 7400, "ComposeApp-debug.apk", "phone", "checkout tests"),
             inst(48377, 7401, "rn-demo-release.apk", "phone", ""),
             inst(48590, 7402, "flutter-gallery.apk", "tablet", "claude · session 3f9a"),
-        ].into_iter().filter(|i| !self.gone.lock().unwrap().contains(&i.port))
+        ].into_iter().chain(self.comes.lock().unwrap().iter().flatten().cloned()).filter(|i| !self.gone.lock().unwrap().contains(&i.port))
             .map(|i| if self.copies.lock().unwrap().contains(&i.port) { Instance { apk: "ComposeApp-debug.apk".into(), ..i } } else { i })
             .chain(self.emulators.lock().unwrap().0.then(|| Instance { dir: "/avd/pixel_9.avd".into(), emulated: true, ..inst(48900, EMULATOR, "Pixel 9", "Starting…", "") })).collect()
     }
@@ -163,6 +168,12 @@ impl Backend for Mock {
     fn logcat(&self, _: u16, of: Option<&App>, after: u64) -> Result<std::net::TcpStream, String> {
         self.sent.lock().unwrap().push(format!("logcat {} {after}", of.map_or("-", |a| &a.package)));
         crate::debug::mock_logcat(of.is_none())
+    }
+
+    fn shell(&self, _: u16, line: &str) -> Result<String, String> {
+        self.sent.lock().unwrap().push(format!("shell {line}"));
+        if line.contains("uiautomator") { return Ok(SCREEN.into()); }
+        Ok(if line.contains("nobody://") { "Error: Activity not started, unable to resolve Intent".into() } else { String::new() })
     }
 
     fn virtuals(&self) -> Vec<Virtual> {
@@ -328,6 +339,9 @@ impl Backend for Mock {
             ("lock" | "home", _) => d.behind = if verb == "lock" { "lock" } else { "home" },
             ("unlock" | "resume", _) => d.behind = "none",
             ("locale", a) if !a.is_empty() => d.locale = a.to_owned(),
+            ("settle", _) => return Ok("settled in 1 ms".into()),
+            ("ui", "find") => return Ok(found(d.scroll)),
+            ("type64" | "rotate", _) => {}
             ("ui", "tree") => return Ok(crate::inspect::mock_tree(&d.ui, &tree_json(d.scroll))),
             ("ui", "at") => {
                 let n: Vec<i64> = cmd.split_whitespace().skip(2).filter_map(|x| x.parse().ok()).collect();
@@ -407,8 +421,17 @@ impl Backend for Mock {
         Ok(Shot::new(w, h, px))
     }
 
-    fn start(&self, args: &[String], _: Box<dyn FnOnce(crate::manage::launch::Failure) + Send>) -> Result<String, String> {
+    fn start(&self, args: &[String], failed: Box<dyn FnOnce(crate::manage::launch::Failure) + Send>) -> Result<String, String> {
+        use crate::manage::{launch::Failure, rescue::Fix};
         self.sent.lock().unwrap().push(format!("apksim {}", args.join(" ")));
+        if let Some(up) = &mut *self.comes.lock().unwrap() {
+            let name = args.last().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
+            let fix = name.starts_with("fix").then(|| Fix::Skip("foo".into()));
+            if name.starts_with("crash") || fix.as_ref().is_some_and(|f| !args.contains(&f.flags()[0])) {
+                failed(Failure { why: "it crashed: java.lang.IllegalStateException: no key".into(), fix, crashed: true, soon: true, ..Failure::default() });
+            } else { let n = up.len() as u16; up.push(inst(50000 + u32::from(n), 7403 + n, name, "phone", "")); }
+            return Ok("Launching…".into());
+        }
         self.launch(args.last().map_or("", String::as_str))
     }
 
@@ -446,6 +469,25 @@ fn draw(d: &Dev) -> Shot {
     }
     rect(&mut px, (400, 1040, 500, 1140), fab);
     Shot::new(W, H, px)
+}
+
+/// What Android says is on the emulator's screen.
+const SCREEN: &str = "UI hierchary dumped to: /data/local/tmp/vangi-ui.xml\n<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node text=\"Trips\" class=\"android.widget.TextView\" package=\"dev.apksim.composeapp\" clickable=\"false\" enabled=\"true\" bounds=\"[24,92][180,124]\" /><node text=\"\" content-desc=\"Add\" class=\"android.widget.Button\" package=\"dev.apksim.composeapp\" clickable=\"true\" enabled=\"true\" bounds=\"[400,1040][500,1140]\" /></hierarchy>";
+
+/// The same screen as `ui find visible=true` tells it.
+fn found(scroll: i32) -> String {
+    fn walk(n: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        let click = matches!(n["name"].as_str(), Some("Card" | "IconButton" | "FloatingActionButton"));
+        let list = n["name"] == "LazyColumn";
+        let mut m = serde_json::json!({ "id": n["id"], "bounds": n["bounds"], "role": "View", "clickable": click, "enabled": true, "field": false, "actions": if click { vec!["click"] } else if list { vec!["scroll"] } else { vec![] } });
+        for k in ["text", "desc", "testTag"] { if n[k].is_string() { m[k] = n[k].clone(); } }
+        out.push(m);
+        for k in n["children"].as_array().into_iter().flatten() { walk(k, out); }
+    }
+    let tree: serde_json::Value = serde_json::from_str(&tree_json(scroll)).unwrap_or_default();
+    let mut all = vec![];
+    for w in tree["windows"].as_array().into_iter().flatten() { for k in w["children"].as_array().into_iter().flatten() { walk(k, &mut all); } }
+    serde_json::json!({ "count": all.len(), "nodes": all }).to_string()
 }
 
 pub fn tree_json(scroll: i32) -> String {

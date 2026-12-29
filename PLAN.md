@@ -26,6 +26,7 @@ recorded under "Findings" below, not assumed.
 | Rooted emulators | planned for later, not started |
 | One app to install, with all it needs | done; signing left for later |
 | A small download, apksim on first start | done |
+| AI assistants (MCP) | done |
 
 **Not yet tried in a real window** (all of it is tested headlessly, most of it against a real apksim): the trackpad pinch, the
 menu bar and its shortcuts, files dropped from Finder, the Debug tab's file dialogs, a click on the menu bar item and an APK dropped on it, giving up control when the window closes,
@@ -380,6 +381,27 @@ A release that its author deletes would break new installs. Against that: a copy
     turned, 468 wide, in a window as it first opens. Now both are about 350 long there. Phones of one shape stand as before.
 92. **A phone's own window opens as large as the one sized last.** A simulator that is launched anew has another port, so nothing was known of its window and it
     opened at the standard size, small beside an emulator's that had been made larger. Upright on the stage the two were equal all along (tried with real ones).
+93. **apksim has an MCP server, but not for every Mac:** it is a Python script, and Macs without developer tools have no Python. It also knows only
+    the simulators it launched itself, and ends them with the assistant. So Vangi has its own.
+94. **An emulator tells its screen only through `uiautomator dump`:** 2 s each time, half of it waiting for the screen to stand still. `/dev/tty` as its file
+    works only with a terminal; a file in `/data/local/tmp` does. An app that never stands still cannot be read, only photographed.
+95. **Ctrl+A, then Delete, needs a pause in the emulator:** sent at once, a Compose field lost its last letter only. 400 ms was enough each time.
+96. **A child in the same process group dies with it.** Assistants end their servers by the group, so simulators are now started in one of their own.
+97. **apksim crashes on a path with `..` in it** ("Failed adding asset path"). Assistants write such paths, so they are resolved first.
+98. **Tried** with a real apksim 0.109.0 and a real Android 17 for tests, in both: open, tap, type, replace, swipe, turn, dark, logs, links, closing, and a second session going
+    on with the phone of the first. A simulator answers in 0.4 to 1.2 s, the emulator in 2 to 5 s. Claude Code 2 connects to it.
+
+## AI assistants (MCP)
+
+Asked for on 2026-12-29: assistants manage Vangi. Done, in `src/mcp.rs` and `src/mcp/`.
+
+- [x] A. **`vangi mcp`**, the same program without a window, on its standard input and output. Protocol 2026-07-28 and the four with a handshake before it.
+      It uses the window's own backend, so both see the same phones; what it starts lives on when the assistant goes.
+- [x] B. **17 tools** for simulators and emulators alike: phones, open_app, start_phone, quit_phone, screen, screenshot, tap, type_text, swipe, press,
+      change_setting, phone_info, open_link, logs, android_versions, get_android, make_phone.
+- [x] C. **What stays the user's:** licences, deleting, the Mac's camera, and control of a simulator they have claimed.
+- [x] D. **Setup** copied from the Help menu, one line for Claude Code and JSON for others.
+- [ ] Not built, none of it asked for: the inspector's tree, recordings, two fingers, faster reading of an emulator's screen (a helper app on the device would do it).
 
 ## Rooted emulators (planned for later)
 

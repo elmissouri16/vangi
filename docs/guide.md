@@ -155,6 +155,41 @@ Accented letters are typed as keys. Other scripts and emoji go through the phone
 - **Location:** Android itself gives apps in the background a new place only every half hour.
 - **Not for it:** the inspector, network conditions and recordings. They are for apksim's simulators.
 
+## AI assistants
+
+An assistant such as Claude can use the same phones as you: open an app, read the screen, tap, type, swipe, take screenshots, change settings and read the
+log. It works through [MCP](https://modelcontextprotocol.io), whether Vangi's window is open or not. What it opens appears in the window too.
+
+**To set it up,** choose **Help > Copy Setup for Claude Code** and paste it into Terminal. It is this line:
+
+```sh
+claude mcp add --scope user vangi -- /Applications/Vangi.app/Contents/MacOS/vangi mcp
+```
+
+For other assistants, **Help > Copy Setup for Other AI Assistants** copies what goes into their MCP settings. Move Vangi to Applications first, for the
+setup names the place where it is. Then ask, for example:
+
+> Open ~/Downloads/shop.apk in Vangi, put something in the cart, and tell me what looks wrong in dark mode.
+
+> Build the app, open the new build in place of the old one, and check that the back button works on every screen.
+
+**What it can do**
+
+| | |
+|---|---|
+| Phones | list, start and close them; open an app in the simulator or in a virtual device; make a virtual device |
+| Screen | read what is on it, wait for a text, take a screenshot |
+| Input | tap, long press, type, swipe, keys, open a link |
+| Settings | dark mode, text size, rotation, network, language, time zone, permissions, device, battery, location |
+| Help | the app's log, why it crashed, Android versions to download |
+
+**What it cannot do:** agree to Google's licences, delete devices or Android versions, or use the Mac's camera. Those stay with you, in the window. If you take
+control of a simulator (**App** tab), an assistant can look at it but not change it. Most assistants also ask you before they use a tool; that is set there.
+
+Good to know: opening an app with "fresh", or replacing one that is signed with another key, erases what that app has stored. In the emulator each step takes 2 to
+5 seconds, for Android needs that long to tell what is on the screen; in the simulator it is about one. A device that an assistant starts belongs to the
+assistant's app as far as macOS is concerned, so a question about the local network may show that app's name.
+
 ## The sidebar
 
 A click on Simulators, Android Emulator, Launch or Recent folds that part away, and it stays so the next time. Folded, Launch (⌥⌘L) is one line:

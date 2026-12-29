@@ -1,5 +1,6 @@
 //! Starting a simulator: its options as `apksim` takes them, and what apksim says when it fails.
 
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -118,7 +119,7 @@ pub fn failure(output: &str, soon: bool) -> Option<Failure> {
 pub fn start(program: &std::path::Path, args: &[String], failed: Box<dyn FnOnce(Failure) + Send>) -> Result<(), String> {
     let begun = Instant::now();
     let child = crate::ctl::apart(&mut Command::new("/bin/sh")).args(["-c", r#"{ "$@" 2>&1; echo "status $?"; } | tail -n 200"#, "sh"]).arg(program).args(args)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0) // it outlives whoever ends this app
         .spawn().map_err(|e| format!("could not run {}: {e}", program.display()))?;
     std::thread::spawn(move || {
         let Ok(out) = child.wait_with_output() else { return };

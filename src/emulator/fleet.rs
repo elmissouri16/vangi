@@ -26,10 +26,13 @@ const NO_SDK: &str = "There is no Android SDK on this Mac.";
 /// Longer than any start: the first one of a new device takes about a minute.
 const UP: Duration = Duration::from_secs(240);
 
-pub struct Fleet { sims: Live, emulators: Emulators }
+pub struct Fleet { sims: Live, emulators: Emulators, /** Nobody is there to be asked for the Mac's camera. */ quiet: bool }
 
 impl Fleet {
-    pub fn new() -> Self { Fleet { sims: Live::new(), emulators: Emulators::default() } }
+    pub fn new() -> Self { Fleet { sims: Live::new(), emulators: Emulators::default(), quiet: false } }
+    /// One that never shows a question of macOS's, and so starts no device with the Mac's camera: the program that runs this
+    /// would be the one that is asked about, and not this app.
+    pub fn quiet() -> Self { Fleet { quiet: true, ..Fleet::new() } }
 
     /// Waits until Android is up on the device of this folder. The port of its console.
     fn up(&self, dir: &Path, stop: &AtomicBool) -> Result<u16, String> {
@@ -63,6 +66,11 @@ impl Backend for Fleet {
     fn trouble(&self, port: u16) -> Option<Trouble> { if self.emulators.has(port) { self.emulators.trouble(port) } else { self.sims.trouble(port) } }
     fn front(&self, port: u16) -> Result<Option<App>, String> { self.emulators.front(port) }
     fn logcat(&self, port: u16, of: Option<&App>, after: u64) -> Result<TcpStream, String> { self.emulators.logcat(port, of, after) }
+    fn shell(&self, port: u16, line: &str) -> Result<String, String> {
+        if !self.emulators.has(port) { return Err("the emulator has quit".into()); }
+        adb::reach(adb::server(), port)?;
+        adb::shell(adb::server(), port, line)
+    }
     fn virtuals(&self) -> Vec<Virtual> { virt::list() }
     fn sdk(&self) -> Option<PathBuf> { virt::sdk() }
     fn held(&self) -> Held {
@@ -103,7 +111,7 @@ impl Backend for Fleet {
         let device = virt::list().into_iter().find(|v| v.id == id);
         let config = device.as_ref().and_then(|v| std::fs::read_to_string(v.dir.join("config.ini")).ok()).unwrap_or_default();
         let of = |k| virt::value(&config, k).unwrap_or_default();
-        let (cameras, lacks) = camera::at_start(&of("hw.camera.back"), &of("hw.camera.front"), device.as_ref().is_some_and(|v| camera::scene(&v.dir)), || camera::access(true), crate::ffi::camera_own, virt::webcams);
+        let (cameras, lacks) = camera::at_start(&of("hw.camera.back"), &of("hw.camera.front"), device.as_ref().is_some_and(|v| camera::scene(&v.dir)), || if self.quiet { Access::CannotAsk } else { camera::access(true) }, crate::ffi::camera_own, virt::webcams);
         // Those of others are left as they are: a test may count on it.
         if let Some(v) = device.filter(|v| v.bare) { self.emulators.wake(v.dir); }
         virt::start(id, &cameras, failed).map(|()| lacks)

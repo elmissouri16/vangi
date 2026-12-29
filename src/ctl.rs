@@ -79,6 +79,8 @@ pub trait Backend: Send + Sync {
     fn front(&self, _port: u16) -> Result<Option<App>, String> { Err("no Android Emulator".into()) }
     /// An emulator's log, as `logcat` writes it: this app's, or all of it, from the line with the time `after` on.
     fn logcat(&self, _port: u16, _of: Option<&App>, _after: u64) -> Result<TcpStream, String> { Err("no Android Emulator".into()) }
+    /// Runs a line in an emulator's shell. What it printed.
+    fn shell(&self, _port: u16, _line: &str) -> Result<String, String> { Err("no Android Emulator".into()) }
     /// The virtual devices Google's emulator could run here.
     fn virtuals(&self) -> Vec<Virtual> { vec![] }
     /// Google's SDK, which the emulator is part of.
