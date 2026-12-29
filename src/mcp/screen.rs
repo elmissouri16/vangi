@@ -19,13 +19,28 @@ const FEW: usize = 5;
 /// The texts that one thing to tap may have in it. One with more is a part of the screen, not a button.
 const TEXTS: usize = 6;
 
+/// How an element is set.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Set {
+    on: Option<bool>,
+    /// It can be on or off, but the phone does not say which.
+    unsure: bool,
+    selected: bool,
+    slider: bool,
+    /// What it says of itself: where a slider stands, or a state of the app's own making.
+    value: String,
+}
+
+impl Set { fn any(&self) -> bool { *self != Set::default() } }
+
 /// One element, as the phone tells it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Raw { id: String, at: Box4, label: String, hint: String, tag: String, tap: bool, field: bool, password: bool, checked: Option<bool>, off: bool, scrolls: bool }
+pub struct Raw { id: String, at: Box4, label: String, hint: String, tag: String, tap: bool, field: bool, password: bool, off: bool, scrolls: bool, set: Set }
 
 /// One thing on the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Node { pub id: String, at: Box4, labels: Vec<String>, /** Where these stand. */ spots: Vec<Box4>, hint: String, tag: String, pub tap: bool, field: bool, password: bool, checked: Option<bool>, off: bool, scrolls: bool }
+pub struct Node { pub id: String, at: Box4, labels: Vec<String>, /** Where these stand. */ spots: Vec<Box4>, hint: String, tag: String, pub tap: bool, field: bool, password: bool, off: bool, scrolls: bool, set: Set,
+    /** The row that this button is in, when it does not say itself what it is for. */ row: String }
 
 fn area(b: Box4) -> i64 { i64::from((b[2] - b[0]).max(0)) * i64::from((b[3] - b[1]).max(0)) }
 fn holds(b: Box4, i: Box4) -> bool { i[0] >= b[0] && i[1] >= b[1] && i[2] <= b[2] && i[3] <= b[3] }
@@ -35,15 +50,26 @@ impl Node {
     pub fn label(&self) -> String { self.labels.join(" | ") }
     fn acts(&self) -> bool { self.tap || self.field }
 
+    /// What it is and how it is set: `tap on`.
+    fn kind(&self) -> String {
+        let Set { on, unsure, selected, slider, value } = &self.set;
+        let mut out = vec![];
+        for (is, word) in [(self.password, "password"), (self.field, "field"), (self.tap && !self.field, "tap"), (*slider, "slider"), (*on == Some(true), "on"), (*on == Some(false), "off"), (on.is_none() && *unsure, "(on or off: see a screenshot)"),
+            (*selected, "selected"), (self.off, "disabled"), (self.scrolls, "scrolls")] { if is { out.push(word.to_owned()); } }
+        if *slider && value.is_empty() { out.push("(where it stands: see a screenshot)".into()); }
+        if !value.is_empty() { out.push(if *slider { short(value) } else { format!("state {:?}", short(value)) }); }
+        out.join(" ")
+    }
+
     /// `c12 "Item 1 | Lisbon" tap`
     fn line(&self) -> String {
         let mut out = self.id.clone();
         if !self.labels.is_empty() { out += &format!(" {:?}", short(&self.label())); }
         if !self.hint.is_empty() && !self.labels.contains(&self.hint) { out += &format!(" hint {:?}", short(&self.hint)); }
         if !self.tag.is_empty() { out += &format!(" #{}", self.tag); }
-        for (is, word) in [(self.password, "password"), (self.field, "field"), (self.tap && !self.field, "tap"), (self.checked == Some(true), "on"), (self.checked == Some(false), "off"), (self.off, "disabled"), (self.scrolls, "scrolls")] {
-            if is { out.push(' '); out += word; }
-        }
+        let kind = self.kind();
+        if !kind.is_empty() { out += &format!(" {kind}"); }
+        if !self.row.is_empty() { out += &format!(" in {}", self.row); }
         out
     }
 
@@ -69,9 +95,11 @@ fn ask(b: &dyn Backend, i: &Instance) -> Result<(Vec<Raw>, String), String> {
         const DUMP: &str = "f=/data/local/tmp/vangi-ui.xml; uiautomator dump $f 2>&1; cat $f; rm -f $f";
         return android(&b.shell(i.port, DUMP)?);
     }
-    let mut said = b.ask(i.port, &["ui find visible=true limit=2000", "info"]).into_iter();
-    let raw = simulator(&said.next().ok_or("no answer")??)?;
-    Ok((raw, front(&said.next().and_then(Result::ok).unwrap_or_default())))
+    // `ui find` knows what can be seen, `ui tree` how it is set.
+    let mut said = b.ask(i.port, &["ui find visible=true limit=2000", "ui tree", "info", "permission"]).into_iter();
+    let raw = simulator(&said.next().ok_or("no answer")??, &said.next().and_then(Result::ok).unwrap_or_default())?;
+    let mut next = || said.next().and_then(Result::ok).unwrap_or_default();
+    Ok((raw, front(&next()) + &asks(&next())))
 }
 
 /// From what `info` says: `MainActivity`, and whether something covers it.
@@ -86,16 +114,52 @@ fn front(info: &str) -> String {
     }
 }
 
-fn simulator(said: &str) -> Result<Vec<Raw>, String> {
+/// The app's question for a permission, from what `permission` says. apksim asks it beside the screen, not on it.
+fn asks(said: &str) -> String {
+    match said.strip_prefix("waiting: ").and_then(|w| w.split(';').next()).map(str::trim) {
+        None | Some("" | "none") => String::new(),
+        Some(what) => format!("{ASKS}{what}. Answer with change_setting, permission: allow or deny."),
+    }
+}
+/// Stands on a line of its own below what is in front.
+const ASKS: &str = "\nThe app asks for a permission and waits: ";
+
+fn simulator(said: &str, tree: &str) -> Result<Vec<Raw>, String> {
     let v: Value = serde_json::from_str(said).map_err(|e| format!("what is on the screen cannot be read: {e}"))?;
+    let set = states(tree);
     let of = |n: &Value, k: &str| n[k].as_str().unwrap_or_default().to_owned();
     Ok(v["nodes"].as_array().into_iter().flatten().filter_map(|n| {
         let at: Vec<i32> = n["bounds"].as_array()?.iter().filter_map(|x| x.as_i64()?.try_into().ok()).collect();
-        let can = |what: &str| n["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == what));
         let label = Some(of(n, "text")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| of(n, "desc"));
-        Some(Raw { id: of(n, "id"), at: at.try_into().ok()?, label, hint: of(n, "hint"), tag: Some(of(n, "testTag")).filter(|t| !t.is_empty()).unwrap_or_else(|| tag(&of(n, "resId"))),
-            tap: n["clickable"] == true, field: n["field"] == true, password: false, checked: None, off: n["enabled"] == false, scrolls: can("scroll") })
+        let id = of(n, "id");
+        // One that is selected takes taps too, though it no longer says so.
+        let (mut set, taps) = set.get(&id).cloned().unwrap_or_default();
+        let role = n["role"].as_str().unwrap_or_default();
+        set.slider = role == "SeekBar";
+        // apksim tells this for Compose (c12), not for Android's older controls (v12). A ToggleButton has it in its text.
+        set.unsure = id.starts_with('v') && matches!(role, "Switch" | "SwitchCompat" | "MaterialSwitch" | "CheckBox" | "RadioButton" | "CheckedTextView");
+        let scrolls = !set.slider && n["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "scroll"));
+        Some(Raw { id, at: at.try_into().ok()?, label, hint: of(n, "hint"), tag: Some(of(n, "testTag")).filter(|t| !t.is_empty()).unwrap_or_else(|| tag(&of(n, "resId"))),
+            tap: n["clickable"] == true || taps && set.selected, field: n["field"] == true, password: false, off: n["enabled"] == false, scrolls, set })
     }).collect())
+}
+
+/// How each element is set, by its id, and whether it takes taps, from `ui tree`.
+fn states(tree: &str) -> HashMap<String, (Set, bool)> {
+    fn walk(v: &Value, out: &mut HashMap<String, (Set, bool)>) {
+        let s = &v["semantics"];
+        let on = match s["toggle"].as_str() { Some("On") => Some(true), Some("Off") => Some(false), _ => None };
+        let value = if s["toggle"] == "Indeterminate" { "partly on" } else { s["stateDesc"].as_str().unwrap_or_default() };
+        let set = Set { on, selected: s["selected"] == true || v["selected"] == true, value: value.into(), ..Set::default() };
+        if let Some(id) = v["id"].as_str().filter(|_| set.any()) { out.insert(id.into(), (set, s["clickable"] == true)); }
+        for k in ["windows", "children"] { for c in v[k].as_array().into_iter().flatten() { walk(c, out); } }
+    }
+    // Two levels of JSON a node: a deep screen goes past the usual limit.
+    let mut de = serde_json::Deserializer::from_str(tree);
+    de.disable_recursion_limit();
+    let mut out = HashMap::new();
+    if let Some(Ok(v)) = de.into_iter::<Value>().next() { walk(&v, &mut out); }
+    out
 }
 
 /// What Android's own `uiautomator dump` writes. Its elements have no names of their own.
@@ -114,8 +178,11 @@ fn android(said: &str) -> Result<(Vec<Raw>, String), String> {
         let at: Vec<i32> = of("bounds").split(['[', ']', ',']).filter_map(|x| x.parse().ok()).collect();
         match apps.iter_mut().find(|a| a.0 == of("package")) { Some(a) => a.1 += 1, None => apps.push((of("package"), 1)) }
         let label = if of("text").trim().is_empty() { of("content-desc") } else { of("text") };
-        Some(Raw { id: String::new(), at: at.try_into().ok()?, label: label.into(), hint: of("hint").into(), tag: tag(of("resource-id")), tap: is("clickable"), field: of("class").ends_with("EditText"), password: is("password"),
-            checked: is("checkable").then(|| is("checked")), off: !is("enabled"), scrolls: is("scrollable") })
+        // Compose takes the tap from the tab that is selected, and leaves it without a text of its own.
+        let tab = is("selected") && is("focusable") && label.trim().is_empty();
+        let slider = of("class").ends_with("SeekBar");
+        Some(Raw { id: String::new(), at: at.try_into().ok()?, label: label.into(), hint: of("hint").into(), tag: tag(of("resource-id")), tap: is("clickable") || tab, field: of("class").ends_with("EditText"), password: is("password"),
+            off: !is("enabled"), scrolls: is("scrollable") && !slider, set: Set { on: is("checkable").then(|| is("checked")), selected: is("selected"), slider, ..Set::default() } })
     }).collect();
     Ok((all, apps.into_iter().max_by_key(|a| a.1).map(|a| a.0.to_owned()).unwrap_or_default()))
 }
@@ -128,18 +195,20 @@ fn fold(raw: &[Raw]) -> Vec<Node> {
     let acts = |r: &Raw| r.tap || r.field;
     // One about as large as the screen catches the taps beside everything else.
     let ground = |b: Box4| area(b) * 10 >= whole * 7;
-    // The smallest thing to tap that each text is in; of two alike, the inner one.
+    // The smallest thing to tap that each text, and each switch that only shows a state, is in; of two alike, the inner one.
     let within: Vec<Option<usize>> = raw.iter().enumerate().map(|(i, r)| {
-        if acts(r) || r.scrolls || r.label.trim().is_empty() { return None; }
+        if acts(r) || r.scrolls || r.set.slider || r.label.trim().is_empty() && r.set.on.is_none() && !r.set.unsure { return None; }
         raw.iter().enumerate().filter(|(n, b)| *n != i && acts(b) && !ground(b.at) && holds(b.at, r.at)).min_by_key(|(n, b)| (area(b.at), usize::MAX - n)).map(|x| x.0)
     }).collect();
     let mut count: HashMap<usize, usize> = HashMap::new();
-    for w in within.iter().flatten() { *count.entry(*w).or_default() += 1; }
-    let taken = |i: usize| within[i].filter(|w| count[w] <= TEXTS);
-    raw.iter().enumerate().filter_map(|(i, r)| {
+    for (r, w) in raw.iter().zip(&within) { if let Some(w) = w.filter(|_| !r.label.trim().is_empty()) { *count.entry(w).or_default() += 1; } }
+    let taken = |i: usize| within[i].filter(|w| count.get(w).is_none_or(|n| *n <= TEXTS));
+    let mut all: Vec<Node> = raw.iter().enumerate().filter_map(|(i, r)| {
         if area(r.at) == 0 || taken(i).is_some() { return None; }
-        let mut n = Node { id: r.id.clone(), at: r.at, labels: vec![], spots: vec![], hint: r.hint.clone(), tag: r.tag.clone(), tap: r.tap, field: r.field, password: r.password, checked: r.checked, off: r.off && acts(r), scrolls: r.scrolls };
+        let mut n = Node { id: r.id.clone(), at: r.at, labels: vec![], spots: vec![], hint: r.hint.clone(), tag: r.tag.clone(), tap: r.tap, field: r.field, password: r.password, off: r.off && acts(r), scrolls: r.scrolls, set: r.set.clone(), row: String::new() };
         for t in std::iter::once(r).chain(raw.iter().enumerate().filter(|(k, _)| taken(*k) == Some(i)).map(|x| x.1)) {
+            if n.set.on.is_none() { n.set.on = t.set.on; }
+            n.set.unsure |= t.set.unsure;
             let said = t.label.trim();
             if said.is_empty() { continue; }
             n.spots.push(t.at);
@@ -148,14 +217,40 @@ fn fold(raw: &[Raw]) -> Vec<Node> {
             if n.tag.is_empty() { n.tag = t.tag.clone(); }
         }
         let bare = n.labels.is_empty() && n.hint.is_empty();
-        (!bare || n.scrolls || n.acts() && !ground(n.at)).then_some(n)
-    }).collect()
+        (!bare || n.scrolls || n.set.slider || n.set.on.is_some() || !n.set.value.is_empty() || n.acts() && !ground(n.at)).then_some(n)
+    }).collect();
+    let names: Vec<Option<String>> = all.iter().map(|n| beside(n, &all)).collect();
+    for (n, name) in all.iter_mut().zip(names) { n.labels.extend(name); }
+    all
+}
+
+/// The text that a switch or slider without one belongs to: on the same line, else, for a slider, just above.
+fn beside(n: &Node, all: &[Node]) -> Option<String> {
+    if !n.labels.is_empty() || !n.hint.is_empty() || !(n.set.slider || n.set.on.is_some() || n.set.unsure) { return None; }
+    let texts = || all.iter().filter(|t| !t.acts() && !t.scrolls && !t.set.slider && !t.labels.is_empty());
+    let [left, top, right, bottom] = n.at;
+    let line = texts().filter(|t| (top..bottom).contains(&middle(t.at).1)).min_by_key(|t| ((left - t.at[2]).max(t.at[0] - right).max(0), t.at[1]));
+    let above = || texts().filter(|t| n.set.slider && t.at[1] < top && top - t.at[3] < 2 * (bottom - top) && t.at[0] < right && t.at[2] > left).max_by_key(|t| t.at[3]);
+    line.or_else(above).map(Node::label)
+}
+
+/// Says of a button which row it is in, unless its own words do: every row may have one that says "Saved".
+fn rows(all: &mut [Node]) {
+    let row: Vec<String> = all.iter().map(|n| {
+        if !n.tap { return String::new(); }
+        let of = all.iter().filter(|r| r.tap && r.id != n.id && !r.labels.is_empty() && holds(r.at, n.at) && area(r.at) > area(n.at)).min_by_key(|r| area(r.at));
+        let told = |r: &&Node| r.labels.iter().any(|l| l.chars().count() > 2 && n.labels.iter().any(|m| m.contains(l.as_str())));
+        of.filter(|r| !told(r)).map(|r| r.id.clone()).unwrap_or_default()
+    }).collect();
+    for (n, r) in all.iter_mut().zip(row) { n.row = r; }
 }
 
 /// What an assistant last saw of a phone.
 #[derive(Default)]
 pub struct Seen {
     pub nodes: Vec<Node>,
+    /// The screen before the one that is there now, such as the one below a menu.
+    past: Vec<Node>,
     /// The next name to give, where the phone has none.
     next: u32,
     /// How many of the screen's pixels one of the last screenshot's is.
@@ -168,6 +263,7 @@ impl Seen {
         let (raw, front) = ask(b, i)?;
         let mut new = fold(&raw);
         if i.emulated { self.name(&mut new); }
+        rows(&mut new);
         self.nodes = new;
         Ok(front)
     }
@@ -175,7 +271,8 @@ impl Seen {
     /// Gives names to things that have none: the one it had, where it is sure to be the same.
     fn name(&mut self, new: &mut [Node]) {
         let kind = |n: &Node| (n.tag.clone(), n.tap, n.field, n.scrolls);
-        let mut free: Vec<&Node> = self.nodes.iter().collect();
+        // Of the screen before too, for closing a menu brings it back.
+        let mut free: Vec<&Node> = self.nodes.iter().chain(self.past.iter().filter(|p| !self.nodes.iter().any(|n| n.id == p.id))).collect();
         let mut give = |same: &dyn Fn(&Node, &Node) -> bool, new: &mut [Node]| {
             for k in 0..new.len() {
                 if !new[k].id.is_empty() { continue; }
@@ -189,7 +286,8 @@ impl Seen {
         // Where it was; then anywhere, for lists move; then with another text in the same place, for counters count.
         give(&|a, b| kind(a) == kind(b) && a.labels == b.labels && a.at == b.at, new);
         give(&|a, b| kind(a) == kind(b) && a.labels == b.labels && !a.labels.is_empty(), new);
-        give(&|a, b| kind(a) == kind(b) && a.at[..2] == b.at[..2], new);
+        let past: std::collections::HashSet<&str> = self.past.iter().map(|p| p.id.as_str()).collect();
+        give(&|a, b| !past.contains(a.id.as_str()) && kind(a) == kind(b) && a.at[..2] == b.at[..2], new);
         for n in new.iter_mut().filter(|n| n.id.is_empty()) { self.next += 1; n.id = format!("e{}", self.next); }
     }
 
@@ -205,11 +303,20 @@ impl Seen {
         if found.is_empty() { found = is(&|l| l.contains(&want)); }
         // A heading with the same words as a button is not what is meant.
         if found.len() > 1 && found.iter().any(|n| n.acts()) { found.retain(|n| n.acts()); }
+        // Nor is the slider below it: a tap would move that to its middle.
+        if found.len() > 1 && found.iter().any(|n| !n.set.slider) { found.retain(|n| !n.set.slider); }
         match found[..] {
             [n] => Ok(n.point(&self.nodes)),
             [] => Err(format!("Nothing on the screen says {want:?}. There is:\n{}", self.list(None))),
             _ => Err(format!("{} things say {want:?}. Take one by its ref:\n{}", found.len(), found.iter().take(20).map(|n| n.line()).collect::<Vec<_>>().join("\n"))),
         }
+    }
+
+    /// The slider that these words name, for a swipe that starts on them.
+    pub fn slider(&self, text: &str) -> Option<&str> {
+        let want = text.trim().to_lowercase();
+        let mut found = self.nodes.iter().filter(|n| n.set.slider && n.label().to_lowercase().contains(&want));
+        found.next().filter(|_| found.next().is_none()).map(|n| n.id.as_str())
     }
 
     pub fn says(&self, text: &str) -> bool { let t = text.trim().to_lowercase(); self.nodes.iter().any(|n| n.label().to_lowercase().contains(&t)) }
@@ -222,24 +329,34 @@ impl Seen {
         capped(lines)
     }
 
-    /// What is different from `old`, or the whole screen when most of it is.
-    pub fn since(&self, old: &[Node]) -> String {
-        if old.is_empty() || self.nodes.is_empty() { return self.list(None); }
+    /// What is different from `old`, or from the screen before that when it is back, or the whole screen when it is a new one.
+    pub fn since(&mut self, old: &[Node]) -> String {
+        let told = |lines: Vec<String>, none: &str| if lines.is_empty() { none.to_owned() } else { capped(lines) };
+        if let Some(lines) = self.changes(old) { return told(lines, "Nothing changed that can be read. If something should have, take a screenshot."); }
+        let past = std::mem::replace(&mut self.past, old.to_vec());
+        if let Some(lines) = self.changes(&past) { return format!("Back on the screen before. Since then:\n{}", told(lines, "nothing changed.")); }
+        format!("The screen is now:\n{}", self.list(None))
+    }
+
+    /// A line for each difference, unless less than half is as it was.
+    fn changes(&self, old: &[Node]) -> Option<Vec<String>> {
+        if old.is_empty() || self.nodes.is_empty() { return None; }
         let before: HashMap<&str, &Node> = old.iter().map(|n| (n.id.as_str(), n)).collect();
         let now: HashMap<&str, &Node> = self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let (mut lines, mut same) = (vec![], 0);
         for n in &self.nodes {
             match before.get(n.id.as_str()) {
                 None => lines.push(format!("+ {}", n.line())),
-                Some(o) if o.line() != n.line() => lines.push(format!("~ {}, was {:?}", n.line(), short(&o.label()))),
+                Some(o) if o.labels != n.labels => lines.push(format!("~ {}, was {:?}", n.line(), short(&o.label()))),
+                Some(o) if o.line() != n.line() => lines.push(format!("~ {}, was {}", n.line(), Some(o.kind()).filter(|k| !k.is_empty() && *k != n.kind()).unwrap_or_else(|| "different".into()))),
                 Some(_) => same += 1,
             }
         }
-        if same * 2 < self.nodes.len() { return format!("The screen is now:\n{}", self.list(None)); }
+        if same * 2 < self.nodes.len() { return None; }
         let gone: Vec<&Node> = old.iter().filter(|o| !now.contains_key(o.id.as_str())).collect();
         if gone.len() <= FEW { lines.extend(gone.iter().map(|o| format!("- {}", o.line()))); }
         else { lines.push(format!("- {} things are gone: {}", gone.len(), gone.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join(" "))); }
-        if lines.is_empty() { "Nothing changed that can be read.".into() } else { capped(lines) }
+        Some(lines)
     }
 }
 
@@ -318,14 +435,77 @@ mod tests {
         let old = fold(&list());
         let mut raw = list();
         raw[4].label = "Item 1 (saved)".into();
-        let now = Seen { nodes: fold(&raw), ..Seen::default() };
+        let mut now = Seen { nodes: fold(&raw), ..Seen::default() };
         assert_eq!(now.since(&old), "~ c10 \"1 | Item 1 (saved) | Lisbon\" tap, was \"1 | Item 1 | Lisbon\"");
-        assert_eq!(Seen { nodes: old.clone(), ..Seen::default() }.since(&old), "Nothing changed that can be read.");
-        let other = Seen { nodes: fold(&[raw_field()]), ..Seen::default() };
+        assert_eq!(Seen { nodes: old.clone(), ..Seen::default() }.since(&old), "Nothing changed that can be read. If something should have, take a screenshot.");
+        let mut other = Seen { nodes: fold(&[raw_field()]), ..Seen::default() };
         assert_eq!(other.since(&old), "The screen is now:\nc50 \"Search\" field");
     }
 
     fn raw_field() -> Raw { Raw { field: true, ..raw("c50", [0, 0, 500, 90], "Search", true) } }
+
+    /// Parts of what apksim 0.109.0 said of its sample app and of one with Android's older controls.
+    const FOUND: &str = r#"{"nodes":[
+        {"id":"v3","bounds":[0,0,822,1782],"role":"FrameLayout","actions":[],"clickable":false,"enabled":true},
+        {"id":"c530","bounds":[72,312,646,360],"text":"Notifications","role":"TextView","actions":[],"clickable":false,"enabled":true},
+        {"id":"c531","bounds":[646,288,750,384],"role":"View","actions":["click"],"clickable":true,"enabled":true},
+        {"id":"c276","bounds":[72,460,268,524],"text":"Budget: $500","role":"TextView","actions":[],"clickable":false,"enabled":true},
+        {"id":"c277","bounds":[52,528,770,616],"role":"SeekBar","actions":["scroll"],"clickable":false,"enabled":true},
+        {"id":"c117","bounds":[32,948,790,1092],"role":"View","actions":["click"],"clickable":true,"enabled":true},
+        {"id":"c135","bounds":[168,976,264,1024],"text":"Item 2","role":"TextView","actions":[],"clickable":false,"enabled":true},
+        {"id":"c1000000125","bounds":[598,980,678,1060],"role":"CheckBox","actions":[],"clickable":false,"enabled":true},
+        {"id":"c125","bounds":[598,980,678,1060],"role":"View","actions":["click"],"clickable":true,"enabled":true},
+        {"id":"c126","bounds":[614,996,662,1044],"desc":"Saved","role":"ImageView","actions":[],"clickable":false,"enabled":true},
+        {"id":"c127","bounds":[678,980,758,1060],"role":"View","actions":["click"],"clickable":true,"enabled":true},
+        {"id":"c128","bounds":[694,996,742,1044],"desc":"Open Item 2","role":"ImageView","actions":[],"clickable":false,"enabled":true},
+        {"id":"c350","bounds":[410,1606,615,1734],"role":"View","actions":[],"clickable":false,"enabled":true},
+        {"id":"c357","bounds":[464,1690,561,1722],"text":"Settings","role":"TextView","actions":[],"clickable":false,"enabled":true},
+        {"id":"v6","bounds":[0,1800,700,1860],"text":"Wi-Fi","role":"TextView","actions":[],"clickable":false,"enabled":true},
+        {"id":"v7","bounds":[728,1780,822,1880],"role":"Switch","actions":["click"],"clickable":true,"enabled":true},
+        {"id":"v17","bounds":[0,1900,135,1974],"text":"Map","role":"TextView","actions":["click"],"clickable":true,"enabled":true}]}"#;
+    const TREE: &str = r#"{"windows":[{"id":"w1","children":[{"id":"v3","children":[
+        {"id":"c531","semantics":{"role":"Switch","toggle":"On","clickable":true}},{"id":"c277","semantics":{"stateDesc":"500.0"}},
+        {"id":"c117","semantics":{"clickable":true},"children":[{"id":"c125","semantics":{"role":"Checkbox","toggle":"On","clickable":true}}]},
+        {"id":"c350","semantics":{"role":"Tab","selected":true,"clickable":true}},{"id":"v7","class":"android.widget.Switch"},{"id":"v17","selected":true}]}]}]}"#;
+
+    fn told(tree: &str) -> Seen { let mut nodes = fold(&simulator(FOUND, tree).unwrap()); rows(&mut nodes); Seen { nodes, ..Seen::default() } }
+    /// With the first switch turned off.
+    fn off() -> String { TREE.replacen(r#""On""#, r#""Off""#, 1) }
+
+    #[test]
+    fn how_things_are_set_is_said() {
+        let s = told(TREE);
+        assert_eq!(s.list(None).lines().collect::<Vec<_>>(), [r#"c530 "Notifications""#, r#"c531 "Notifications" tap on"#, r#"c276 "Budget: $500""#, r#"c277 "Budget: $500" slider 500.0"#,
+            r#"c117 "Item 2" tap"#, r#"c125 "Saved" tap on in c117"#, r#"c127 "Open Item 2" tap"#, r#"c350 "Settings" tap selected"#,
+            r#"v6 "Wi-Fi""#, r#"v7 "Wi-Fi" tap (on or off: see a screenshot)"#, r#"v17 "Map" tap selected"#]);
+        assert_eq!(s.find(None, Some("notifications")).unwrap(), (698, 336), "the switch, not its name");
+        assert_eq!(s.find(None, Some("budget")).unwrap(), (170, 492), "a tap on the slider would move it");
+        assert_eq!(s.slider("budget"), Some("c277"));
+        assert_eq!(s.slider("item"), None);
+        // Without the tree all is as before, only less is known.
+        assert!(told("error: busy").list(None).contains("\nc531 tap\n"));
+        // Only the state is another: this is no "nothing changed".
+        let mut now = told(&off().replace("500.0", "900.0"));
+        assert_eq!(now.since(&s.nodes), "~ c531 \"Notifications\" tap off, was tap on\n~ c277 \"Budget: $500\" slider 900.0, was slider 500.0");
+    }
+
+    #[test]
+    fn the_screen_below_a_menu_is_not_told_twice() {
+        let mut s = told(TREE);
+        let below = std::mem::replace(&mut s.nodes, fold(&[raw("m1", [0, 0, 90, 90], "About", true), raw("m2", [0, 90, 90, 180], "Reset", true)]));
+        assert_eq!(s.since(&below), "The screen is now:\nm1 \"About\" tap\nm2 \"Reset\" tap");
+        let menu = std::mem::replace(&mut s.nodes, told(&off()).nodes);
+        assert_eq!(s.since(&menu), "Back on the screen before. Since then:\n~ c531 \"Notifications\" tap off, was tap on");
+        let page = std::mem::replace(&mut s.nodes, menu);
+        assert_eq!(s.since(&page), "Back on the screen before. Since then:\nnothing changed.");
+    }
+
+    #[test]
+    fn a_row_has_the_state_of_the_switch_in_it() {
+        let list = |on| Seen { nodes: fold(&[raw("r", [0, 0, 1000, 100], "", true), raw("t", [10, 20, 300, 80], "Dark theme", false),
+            Raw { set: Set { on: Some(on), ..Set::default() }, ..raw("s", [800, 20, 900, 80], "", false) }, raw("all", [0, 0, 1000, 2000], "", false)]), ..Seen::default() }.list(None);
+        assert_eq!((list(true).as_str(), list(false).as_str()), ("r \"Dark theme\" tap on", "r \"Dark theme\" tap off"));
+    }
 
     const DUMP: &str = r#"UI hierchary dumped to: /data/local/tmp/vangi-ui.xml
 <?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node text="" resource-id="" class="android.widget.FrameLayout" package="com.a" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" scrollable="false" password="false" bounds="[0,0][1080,2340]"><node text="Count: 1" resource-id="com.a:id/count" class="android.widget.TextView" package="com.a" clickable="false" enabled="true" bounds="[100,200][500,260]" /><node text="Add" resource-id="" class="android.widget.Button" package="com.a" clickable="true" enabled="true" bounds="[800,2000][1000,2200]" /><node text="" content-desc="Dark" class="android.widget.Switch" package="com.a" checkable="true" checked="true" clickable="true" enabled="true" bounds="[800,300][1000,400]" /><node text="••" class="android.widget.EditText" package="com.a" password="true" clickable="true" enabled="false" bounds="[100,500][900,600]" /></node></hierarchy>"#;
@@ -353,8 +533,23 @@ mod tests {
     }
 
     #[test]
+    fn an_emulators_screen_below_a_menu_has_its_names_again() {
+        let mut s = Seen::default();
+        let menu = [raw("", [600, 90, 990, 190], "About", true), raw("", [600, 190, 990, 290], "Reset", true)];
+        for (all, is) in [(android(DUMP).unwrap().0, "The screen is now:\ne1 \"Count: 1\" #count\ne2"), (menu.to_vec(), "The screen is now:\ne5 \"About\" tap\ne6 \"Reset\" tap"),
+            (android(&DUMP.replace("checked=\"true\"", "checked=\"false\"")).unwrap().0, "Back on the screen before. Since then:\n~ e3 \"Dark\" tap off, was tap on")] {
+            let mut nodes = fold(&all);
+            s.name(&mut nodes);
+            let old = std::mem::replace(&mut s.nodes, nodes);
+            assert!(s.since(&old).starts_with(is), "{:?}", s.nodes);
+        }
+    }
+
+    #[test]
     fn what_covers_the_app_is_said() {
         assert_eq!(front("width=8 activity=com.a.MainActivity behind=none"), "MainActivity");
+        assert_eq!(asks("waiting: none; granted: CAMERA"), "");
+        assert!(asks("waiting: CAMERA; granted: none").contains("waits: CAMERA. Answer"));
         assert!(front("activity=com.a.MainActivity behind=lock").contains("unlock") && front("activity=none behind=none").contains("press app"));
     }
 

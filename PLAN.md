@@ -390,6 +390,12 @@ A release that its author deletes would break new installs. Against that: a copy
 97. **apksim crashes on a path with `..` in it** ("Failed adding asset path"). Assistants write such paths, so they are resolved first.
 98. **Tried** with a real apksim 0.109.0 and a real Android 17 for tests, in both: open, tap, type, replace, swipe, turn, dark, logs, links, closing, and a second session going
     on with the phone of the first. A simulator answers in 0.4 to 1.2 s, the emulator in 2 to 5 s. Claude Code 2 connects to it.
+99. **`ui find` does not say how a thing is set; `ui tree` does,** for Compose: `toggle`, `selected`, `stateDesc` (a slider's number). A fresh Claude that tested an app
+    was told "nothing changed" after each switch. Both are read now, 3 ms together. For Android's older controls apksim says it nowhere on its control port, so
+    the answer sends to a screenshot. An emulator says it for both kinds.
+100. **What apksim shares goes only to its own output** (`[apksim] shared: …`): not into the log, nor into `events`. A Share button looks dead there.
+101. **An app's question for a permission is not on the screen that is read.** apksim keeps it by itself, so `permission` is asked with every reading and
+    each answer says so until it is allowed or denied.
 
 ## AI assistants (MCP)
 

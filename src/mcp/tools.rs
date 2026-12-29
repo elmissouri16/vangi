@@ -114,7 +114,7 @@ fn tools() -> Vec<Tool> {
                 "replace_installed": yes("emulator only: if another build is in the way, remove it and all it has stored. Only after the user agreed") }), &["path"], phones::open),
         tool("start_phone", "Start a phone", Does::Acts, "Starts a virtual device in Google's emulator and waits until its Android is up: seconds, or a minute the first time.", json!({ "phone": words("id from `phones`") }), &["phone"], phones::start_phone),
         tool("quit_phone", "Close a phone", Does::Ends, "Closes a running phone. Only for those that you opened, unless the user asks for it.", json!({ "phone": words("id from `phones`") }), &["phone"], |d, a, _| phones::quit(d, a)),
-        tool("screen", "Read the screen", Does::Looks, "What is on the screen, a line for each thing: ref, \"text\", then what it is (tap, field, scrolls, on, off, disabled). Can wait for a text first. Cheaper than a screenshot.",
+        tool("screen", "Read the screen", Does::Looks, "What is on the screen, a line for each thing: ref, \"text\", then what it is (tap, field, slider and where it stands, scrolls, on, off, selected, disabled), and the row it is in. Can wait for a text first. Cheaper than a screenshot.",
             of(json!({ "find": words("only lines with this in them"), "wait_for": words("wait until this text is on the screen"), "gone": yes("wait until it is gone instead"), "seconds": whole("the longest to wait, usually 10") })), &[], look),
         tool("screenshot", "Take a screenshot", Does::Looks, "A picture of the screen. Positions in it are what x and y mean in tap and swipe.", of(json!({ "size": whole("the longer side in pixels, usually 1000") })), &[], picture),
         tool("tap", "Tap", Does::Acts, "Taps something by its ref or its text, or a place by x and y in the last screenshot. Answers with what changed: + new, ~ different, - gone.",
@@ -122,7 +122,7 @@ fn tools() -> Vec<Tool> {
         tool("type_text", "Type", Does::Acts, "Types into the field that has the focus, or into one named by `ref` or `into`. Never for passwords.",
             of(json!({ "text": words("what to type; a line break presses Enter"), "ref": words("the field, by its ref"), "into": words("the field, by the text on it"), "replace": yes("empty the field first"), "enter": yes("press Enter at the end") })), &["text"], write),
         tool("swipe", "Swipe or scroll", Does::Acts, "Moves a finger over the screen. up shows what is further down. Starts in the middle, or on something, or goes from x, y to to_x, to_y of the last screenshot.",
-            of(json!({ "direction": choice(&["up", "down", "left", "right"]), "ref": words("start on this"), "text": words("start on what says this"), "x": whole(""), "y": whole(""), "to_x": whole(""), "to_y": whole("") })), &[], swipe),
+            of(json!({ "direction": choice(&["up", "down", "left", "right"]), "ref": words("start on this"), "text": words("start on what says this, or on the slider of this name"), "x": whole(""), "y": whole(""), "to_x": whole(""), "to_y": whole("") })), &[], swipe),
         tool("press", "Press a key", Does::Acts, "Presses a key. app brings the app back from the home screen; delete is Backspace.", of(json!({ "key": choice(&KEYS), "times": whole("1 to 50") })), &["key"], press),
         tool("change_setting", "Change a setting", Does::Acts, &format!("Changes how the phone is set. {SETTINGS}"),
             of(json!({ "setting": choice(&["appearance", "text_size", "rotation", "network", "language", "time_zone", "device", "animations", "memory", "permission", "process_death", "battery", "charging", "location"]), "value": words("see above") })), &["setting", "value"], change),
@@ -251,7 +251,8 @@ fn swipe(desk: &Desk, a: &Args, _: &Call) -> Result<Answer, String> {
     let (way, id, text) = (a.text("direction")?, a.text("ref")?, a.text("text")?);
     let (from, to) = ((a.number("x")?, a.number("y")?), (a.number("to_x")?, a.number("to_y")?));
     act(desk, a, |b, i, s| {
-        let start = target(b, i, s, id, text, from)?;
+        let mut start = target(b, i, s, id, text, from)?;
+        if let Some(id) = text.filter(|_| id.is_none()).and_then(|t| s.slider(t)) { start = Some(s.find(Some(id), None)?); }
         let (p, q) = match (way, to) {
             (Some(way), (None, None)) => {
                 let (w, h) = size(b, i)?;

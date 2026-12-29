@@ -140,6 +140,15 @@ fn in_an_emulator_too() {
 }
 
 #[test]
+fn a_question_for_a_permission_is_told_until_it_is_answered() {
+    let m = single();
+    m.ask(7400, &["CAMERA"]);
+    let r = calls(&m, &[("tap", json!({ "text": "Kyoto" })), ("screen", json!({})), ("change_setting", json!({ "setting": "permission", "value": "deny" })), ("screen", json!({}))]);
+    let told: Vec<bool> = r.iter().map(|a| a.as_ref().unwrap().contains("waits: CAMERA. Answer with change_setting")).collect();
+    assert_eq!(told, [true, true, false, false], "{r:?}");
+}
+
+#[test]
 fn typing_and_settings_in_a_simulator() {
     let m = single();
     let r = calls(&m, &[("type_text", json!({ "text": "héllo", "into": "Trips", "replace": true })), ("press", json!({ "key": "back", "times": 2 })), ("change_setting", json!({ "setting": "language", "value": "fr" })),
